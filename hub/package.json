@@ -1,0 +1,14 @@
+{
+  "name": "gemini-bridge-hub",
+  "version": "3.8.1",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "start": "node --no-warnings src/server.mjs",
+    "import-auth": "node --no-warnings scripts/import-local-auth.mjs",
+    "test": "node --no-warnings scripts/self-test.mjs"
+  }
+}

@@ -1,0 +1,611 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+  <meta id="metaThemeColor" name="theme-color" content="#ffffff" />
+  <link rel="icon" href="/icon.svg?v=3.8.0" type="image/svg+xml" />
+  <link rel="icon" href="/icon-192.png?v=3.8.0" sizes="192x192" type="image/png" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=3.8.0" />
+  <link rel="manifest" href="/manifest.webmanifest?v=3.8.0" />
+  <title>Google AI Studio</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Google+Sans+Text:wght@400;500&family=Inter:wght@400;500;600&family=Inter+Tight:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css?v=3.8.1" />
+</head>
+<body>
+  <!-- Shared Gemini Brand Gradient SVG Defs -->
+  <svg width="0" height="0" style="position:absolute;pointer-events:none" aria-hidden="true">
+    <defs>
+      <linearGradient id="geminiBrandGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stop-color="#4285f4" />
+        <stop offset="52%" stop-color="#9b72cb" />
+        <stop offset="100%" stop-color="#d96570" />
+      </linearGradient>
+    </defs>
+  </svg>
+
+  <div id="studioShell" class="studio-shell">
+    <div id="drawerBackdrop" class="drawer-backdrop"></div>
+
+    <!-- Left Navigation Rail -->
+    <aside class="left-rail" aria-label="Navigation">
+      <div class="rail-header">
+        <div class="studio-wordmark">
+          <svg class="spark-logo" viewBox="0 0 24 24" aria-hidden="true">
+            <path fill="currentColor" d="M9.921 4.196H6.328A2.705 2.705 0 003.623 6.9v11.362a2.705 2.705 0 002.705 2.705h11.363a2.705 2.705 0 002.705-2.705v-4.756l1.623-1.113v5.87a4.329 4.329 0 01-4.328 4.328H6.328A4.329 4.329 0 012 18.263V6.901a4.328 4.328 0 014.328-4.329h4.545l-.952 1.624z"/>
+            <path fill="url(#geminiBrandGrad)" d="M17.82 0c.145 0 .268.104.299.246a7 7 0 001.9 3.484 7 7 0 003.485 1.901c.142.031.246.154.246.3a.308.308 0 01-.246.298A7 7 0 0020.02 8.13a7 7 0 00-1.912 3.535.297.297 0 01-.288.238.297.297 0 01-.288-.238A7 7 0 0015.62 8.13a7 7 0 00-3.535-1.912.297.297 0 01-.238-.288c0-.14.1-.26.238-.288A7 7 0 0015.62 3.73 7.001 7.001 0 0017.521.246.308.308 0 0117.82 0z"/>
+          </svg>
+          <span class="google-g">Google</span>
+          <span id="brandSubTitle" class="studio-sub">AI Studio</span>
+        </div>
+        <button id="collapseLeftBtn" class="icon-button" type="button" title="Collapse navigation">
+          <svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 18h13v-2H3v2zm0-5h10v-2H3v2zm0-7v2h13V6H3zm18 9.59L17.42 12 21 8.41 19.59 7l-5 5 5 5L21 15.59z"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="rail-section">
+        <button id="newChatRailBtn" class="rail-new-btn" type="button">
+          <svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/>
+          </svg>
+          <span id="newPromptBtnLabel">New chat</span>
+        </button>
+      </div>
+
+      <div class="rail-section">
+        <div class="rail-section-label">Workspace</div>
+        <button id="navPlaygroundBtn" class="rail-nav-item" type="button">
+          <svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H5.17L4 17.17V4h16v12zm-6.5-9.5c.22 2.18 1.82 3.78 4 4-2.18.22-3.78 1.82-4 4-.22-2.18-1.82-3.78-4-4 2.18-.22 3.78-1.82 4-4z"/>
+          </svg>
+          <span>Playground</span>
+        </button>
+        <button id="navBuildBtn" class="rail-nav-item" type="button">
+          <svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M13 13v8h8v-8h-8zM3 21h8v-8H3v8zM3 3v8h8V3H3zm13.66-1.31L11 7.34 16.66 13l5.66-5.66-5.66-5.65zM15 15h4v4h-4v-4zM5 15h4v4H5v-4zM5 5h4v4H5V5zm11.66-.51L19.49 7.34 16.66 10.17 13.83 7.34l2.83-2.85z"/>
+          </svg>
+          <span>Build (Apps)</span>
+        </button>
+        <button id="navGeminiBtn" class="rail-nav-item" type="button">
+          <svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 2C12.38 7.32 16.68 11.62 22 12C16.68 12.38 12.38 16.68 12 22C11.62 16.68 7.32 12.38 2 12C7.32 11.62 11.62 7.32 12 2Z"/>
+          </svg>
+          <span>Gemini Web</span>
+        </button>
+      </div>
+
+      <div class="rail-history-head">
+        <span class="rail-section-label" style="padding:0">History</span>
+        <button id="syncHistoryBtn" class="history-sync-btn" type="button" title="Sync existing sessions from Gemini Web, Playground &amp; Build">
+          <svg class="ui-svg xs" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M17.65 6.35A7.958 7.958 0 0 0 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/>
+          </svg>
+          <span id="syncHistoryBtnLabel">Sync</span>
+        </button>
+      </div>
+      <div class="rail-search-wrap">
+        <svg class="ui-svg search-inline-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/>
+        </svg>
+        <input id="convSearchInput" class="rail-search" type="search" placeholder="Search prompts &amp; chats…" />
+      </div>
+      <div id="historyFilterBar" class="history-filter-bar" role="tablist" aria-label="Filter history by source">
+        <button type="button" class="history-filter-pill active" data-hist-filter="all">All</button>
+        <button type="button" class="history-filter-pill" data-hist-filter="chat">Playground</button>
+        <button type="button" class="history-filter-pill" data-hist-filter="apps">Build</button>
+        <button type="button" class="history-filter-pill" data-hist-filter="gemini">Gemini</button>
+      </div>
+
+      <div id="historyList" class="history-list"></div>
+
+      <!-- Real Google Account Switcher Trigger -->
+      <div class="rail-footer">
+        <button id="chromeBadge" class="account-footer-btn" type="button" title="Switch Google Account or set default account">
+          <span class="account-avatar-wrap">
+            <img id="accountAvatarImg" class="account-avatar-img" alt="" referrerpolicy="no-referrer" hidden />
+            <span id="accountAvatarFallback" class="account-avatar-fallback">G</span>
+            <span id="chromeDot" class="status-dot avatar-status-dot"></span>
+          </span>
+          <span class="account-meta">
+            <span id="accountEmailText" class="account-email-text">Connecting…</span>
+            <span id="chromeText" class="account-sub-status">Checking Chrome bridge…</span>
+          </span>
+          <span id="accountTag" class="ultra-tag" hidden>ULTRA</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Center Studio Workspace -->
+    <main class="center-stage">
+      <header class="stage-toolbar">
+        <div class="toolbar-left">
+          <button id="openLeftBtn" class="icon-button open-left-btn" type="button" title="Open navigation (or swipe right)">
+            <svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3 18h18v-2H3v2zm0-5h18v-2H3v2zm0-7v2h18V6H3z"/>
+            </svg>
+          </button>
+          <span id="toolbarConvTitle" class="conv-heading" title="Click to rename">Untitled prompt</span>
+          <span id="toolbarModelSummary" class="toolbar-subchip" hidden></span>
+          <span id="toolbarTokenBadge" class="toolbar-token-chip" hidden></span>
+          <div id="statusAlertBanner" class="status-alert-banner" hidden></div>
+        </div>
+
+        <div class="toolbar-right">
+          <button id="toolbarNewChatBtn" class="icon-button" type="button" title="New chat">
+            <svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/>
+            </svg>
+          </button>
+          <button id="toolbarSyncBtn" class="icon-button" type="button" title="Sync Chrome &amp; MCP state">
+            <svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M17.65 6.35A7.958 7.958 0 0 0 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/>
+            </svg>
+          </button>
+          <button id="toggleRightBtn" class="icon-button" type="button" title="Toggle Run settings (or swipe left)">
+            <svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z"/>
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="stage-viewport-wrap">
+        <section id="chatScroll" class="chat-scroll">
+          <div id="chatColumn" class="chat-column"></div>
+        </section>
+
+        <!-- Minimal Right-Edge Conversation Turn Timeline Rail -->
+        <nav id="turnTimeline" class="turn-timeline" aria-label="Conversation timeline" style="display:none">
+          <div id="turnTimelineTrack" class="turn-timeline-track"></div>
+          <div id="turnTimelineCard" class="turn-timeline-card" hidden></div>
+        </nav>
+
+        <button id="jumpBottomBtn" class="jump-fab" type="button">
+          <svg class="ui-svg sm" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M20 12l-1.41-1.41L13 16.17V4h-2v12.17l-5.58-5.59L4 12l8 8 8-8z"/>
+          </svg>
+          <span>Latest</span>
+        </button>
+      </div>
+
+      <footer class="composer-dock">
+        <div class="prompt-box-anchor">
+          <!-- Upward-Anchored Floating Popover for Bottom Composer Chips -->
+          <div id="composerPopover" class="composer-popover" hidden></div>
+          <!-- Upward-Anchored @ Mention Autocomplete Menu (Skills & Connectors) -->
+          <div id="mentionPopover" class="mention-popover" role="listbox" aria-label="Skills and connectors" hidden></div>
+
+          <div id="promptBox" class="prompt-box">
+            <div id="attachmentStrip" class="attachment-strip" hidden></div>
+
+            <div
+              id="promptTextarea"
+              class="prompt-textarea is-empty"
+              contenteditable="true"
+              role="textbox"
+              aria-multiline="true"
+              aria-label="Enter a prompt"
+              spellcheck="true"
+              data-placeholder="Ask Gemini…"
+            ></div>
+
+            <div class="prompt-bottom-row">
+              <div class="prompt-bottom-left">
+                <input
+                  id="filePickerInput"
+                  type="file"
+                  multiple
+                  accept="image/*,.pdf,.txt,.md,.csv,.json,.js,.ts,.tsx,.jsx,.py,.go,.rs,.java,.c,.cpp,.h,.html,.css,.xml,.yaml,.yml,.toml,.sh,.ps1,.sql,.log,.zip"
+                  hidden
+                />
+                <button
+                  id="attachFileBtn"
+                  class="attach-circle-btn"
+                  type="button"
+                  title="Choose images or files"
+                  aria-label="Choose images or files"
+                >
+                  <svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/>
+                  </svg>
+                </button>
+                <div id="composerChips" class="prompt-chips-scroll"></div>
+              </div>
+
+              <button id="runOrStopBtn" class="run-circle-btn" type="button" title="Send (Enter / Ctrl+Enter)" aria-label="Send">
+                <svg id="runSendSvg" class="run-arrow-svg" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M4 12l1.41 1.41L11 7.83V20h2V7.83l5.58 5.59L20 12l-8-8-8 8z"/>
+                </svg>
+                <span id="runStopGlyph" class="run-stop-glyph" hidden></span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </footer>
+    </main>
+
+    <!-- Right "Run settings" Panel -->
+    <aside class="right-panel" aria-label="Run settings">
+      <div class="panel-header">
+        <span>Run settings</span>
+        <button id="closeRightBtn" class="icon-button" type="button" title="Close Run settings">
+          <svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="panel-scroll" id="runSettingsScroll">
+        <!-- Provider & Mode Switcher (3-way segmented slider — AI Studio First) -->
+        <div class="m3-segmented cols-3" role="group" aria-label="Provider and workspace mode">
+          <button id="segChatBtn" class="m3-seg-btn active" type="button">Playground</button>
+          <button id="segAppsBtn" class="m3-seg-btn" type="button">Build</button>
+          <button id="segGeminiBtn" class="m3-seg-btn" type="button">Gemini Web</button>
+        </div>
+
+        <!-- Model Selector Card -->
+        <div id="modelCard" class="settings-card clickable">
+          <div id="modelCardHead">
+            <div class="model-card-title">
+              <span id="modelCardName">Gemini 4 Neon</span>
+              <svg class="ui-svg sm muted" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 5.83L15.17 9l1.41-1.41L12 3 7.41 7.59 8.83 9 12 5.83zm0 12.34L8.83 15l-1.41 1.41L12 21l4.59-4.59L15.17 15 12 18.17z"/>
+              </svg>
+            </div>
+            <div id="modelCardSlug" class="model-card-slug">gemini-4-neon</div>
+            <div id="modelCardDesc" class="model-card-desc">
+              Frontier-level intelligence with fast end-to-end task completion across complex software engineering workflows.
+            </div>
+          </div>
+          <div id="modelPickerList" class="model-picker-list"></div>
+        </div>
+
+        <!-- System Instructions Card -->
+        <div class="settings-card">
+          <div id="sysCardHeader" class="sys-card-header">
+            <div>
+              <div class="sys-card-title">System instructions</div>
+              <div id="sysHintLabel" class="sys-card-sub">Optional workflow &amp; tone instructions</div>
+            </div>
+            <svg class="ui-svg sm muted" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M16.59 8.59L12 13.17 7.41 8.59 6 10l6 6 6-6z"/>
+            </svg>
+          </div>
+          <div id="sysEditorWrap" style="display:none">
+            <textarea
+              id="sysInstructionsInput"
+              class="sys-textarea"
+              placeholder="Enter optional system instructions…"
+            ></textarea>
+          </div>
+        </div>
+
+        <!-- Build Mode 3-Option Slider (Default / Plan / Max) OR Custom M3 Thinking Level Dropdown -->
+        <div class="submode-section" id="subModeGroup">
+          <div class="thinking-dropdown-block" id="thinkingSelectRow">
+            <div class="field-row">
+              <span id="subModeLabel" class="field-label">Thinking level</span>
+              <div id="thinkingDropdownWrap" class="m3-dropdown-wrap">
+                <button
+                  id="thinkingDropdownBtn"
+                  class="m3-dropdown-btn"
+                  type="button"
+                  aria-haspopup="listbox"
+                  aria-expanded="false"
+                >
+                  <span id="thinkingDropdownValue">High</span>
+                  <svg class="ui-svg xs muted m3-dropdown-caret" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M7 10l5 5 5-5z"/>
+                  </svg>
+                </button>
+                <div id="thinkingDropdownMenu" class="m3-dropdown-menu" role="listbox" hidden></div>
+              </div>
+            </div>
+          </div>
+
+          <div id="buildSliderWrap" class="build-slider-wrap" hidden>
+            <div class="submode-slider-head">
+              <span class="field-label">Agent mode (Build)</span>
+              <span id="buildModeHintText" class="build-mode-hint">Autonomous multi-file Build</span>
+            </div>
+            <div id="buildModeSlider" class="m3-segmented cols-3 build-mode-slider" role="radiogroup" aria-label="Build agent mode">
+              <button type="button" class="m3-seg-btn" data-build-mode="Default">Default</button>
+              <button type="button" class="m3-seg-btn" data-build-mode="Plan">Plan</button>
+              <button type="button" class="m3-seg-btn active" data-build-mode="Max">Max</button>
+            </div>
+          </div>
+        </div>
+
+        <hr class="panel-divider" />
+
+        <!-- Tools Section (Native Google Tools + Dynamic MCP Servers) -->
+        <div id="toolsSection">
+          <div class="section-header-row" style="margin-bottom:8px">
+            <span>Tools</span>
+            <span id="enabledMcpSummary" class="mcp-count-pill accent">0/0 MCP</span>
+          </div>
+
+          <!-- Google Native Tools -->
+          <div id="nativeToolsBlock" style="margin-bottom:12px">
+            <div id="nativeToolsHeader" class="sub-group-title">
+              <span>Google Native</span>
+              <span id="nativeToolsModeHint"></span>
+            </div>
+
+            <div class="tool-toggle-row">
+              <div class="tool-toggle-info">
+                <span class="tool-toggle-name">Grounding with Google Search</span>
+                <span class="tool-toggle-sub">Real-time web search citations</span>
+              </div>
+              <button id="swGoogleSearch" class="m3-switch" type="button" role="switch" aria-checked="false"></button>
+            </div>
+
+            <div class="tool-toggle-row">
+              <div class="tool-toggle-info">
+                <span class="tool-toggle-name">URL context</span>
+                <span class="tool-toggle-sub">Fetch &amp; ground URLs in prompt</span>
+              </div>
+              <button id="swUrlContext" class="m3-switch" type="button" role="switch" aria-checked="false"></button>
+            </div>
+
+            <div class="tool-toggle-row">
+              <div class="tool-toggle-info">
+                <span class="tool-toggle-name">Code execution</span>
+                <span class="tool-toggle-sub">Google Python sandbox</span>
+              </div>
+              <button id="swCodeExecution" class="m3-switch" type="button" role="switch" aria-checked="false"></button>
+            </div>
+          </div>
+
+          <!-- Dynamic Remote MCP Servers & Individual Tools -->
+          <div>
+            <div class="sub-group-title">
+              <span>MCP servers</span>
+              <span class="sub-group-icon-actions">
+                <button
+                  id="mcpToggleAllBtn"
+                  class="panel-icon-btn is-on"
+                  type="button"
+                  title="Disable all MCP servers"
+                  aria-label="Toggle all MCP servers"
+                >
+                  <svg class="ui-svg xs" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M13 3h-2v10h2V3zm4.83 2.17l-1.42 1.42C17.99 7.86 19 9.81 19 12c0 3.87-3.13 7-7 7s-7-3.13-7-7c0-2.19 1.01-4.14 2.58-5.42L6.17 5.17C4.23 6.82 3 9.26 3 12c0 4.97 4.03 9 9 9s9-4.03 9-9c0-2.74-1.23-5.18-3.17-6.83z"/>
+                  </svg>
+                </button>
+                <button
+                  id="addMcpServerBtn"
+                  class="panel-icon-btn primary"
+                  type="button"
+                  title="Add remote MCP server"
+                  aria-label="Add remote MCP server"
+                >
+                  <svg class="ui-svg sm" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/>
+                  </svg>
+                </button>
+              </span>
+            </div>
+            <div id="mcpServersContainer"></div>
+          </div>
+        </div>
+
+        <hr class="panel-divider" />
+
+        <!-- Appearance & Worklog Settings -->
+        <details id="advancedWorklogDetails" class="panel-details" open>
+          <summary class="panel-details-summary">
+            <span>Appearance &amp; worklog</span>
+            <svg class="ui-svg sm muted details-chevron" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M16.59 8.59L12 13.17 7.41 8.59 6 10l6 6 6-6z"/>
+            </svg>
+          </summary>
+          <div class="workflow-settings-box">
+            <div class="tool-toggle-row">
+              <div class="tool-toggle-info">
+                <span class="tool-toggle-name">Appearance</span>
+                <span id="appearanceModeSub" class="tool-toggle-sub">System default</span>
+              </div>
+              <div id="themeSegGroup" class="m3-segmented cols-3 icon-seg" role="radiogroup" aria-label="Appearance theme">
+                <button type="button" class="m3-seg-btn active" data-theme-opt="auto" title="System theme" aria-label="System theme">
+                  <svg class="ui-svg xs" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M12 22c5.52 0 10-4.48 10-10S17.52 2 12 2 2 6.48 2 12s4.48 10 10 10zm1-17.93c3.94.49 7 3.85 7 7.93s-3.05 7.44-7 7.93V4.07z"/>
+                  </svg>
+                </button>
+                <button type="button" class="m3-seg-btn" data-theme-opt="light" title="Light theme" aria-label="Light theme">
+                  <svg class="ui-svg xs" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M6.76 4.84l-1.8-1.79-1.41 1.41 1.79 1.79 1.42-1.41zM4 10.5H1v2h3v-2zm9-9.95h-2V3.5h2V.55zm7.45 3.91l-1.41-1.41-1.79 1.79 1.41 1.41 1.79-1.79zm-3.21 13.7l1.79 1.8 1.41-1.41-1.8-1.79-1.4 1.4zM20 10.5v2h3v-2h-3zm-8-5c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6-2.69-6-6-6zm-1 16.95h2V19.5h-2v2.95zm-7.45-3.91l1.41 1.41 1.79-1.8-1.41-1.41-1.79 1.8z"/>
+                  </svg>
+                </button>
+                <button type="button" class="m3-seg-btn" data-theme-opt="dark" title="Dark theme" aria-label="Dark theme">
+                  <svg class="ui-svg xs" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M12 3c-4.97 0-9 4.03-9 9s4.03 9 9 9 9-4.03 9-9c0-.46-.04-.92-.1-1.36-.98 1.37-2.58 2.26-4.4 2.26-2.98 0-5.4-2.42-5.4-5.4 0-1.81.89-3.42 2.26-4.4-.44-.06-.9-.1-1.36-.1z"/>
+                  </svg>
+                </button>
+              </div>
+            </div>
+
+            <div class="tool-toggle-row">
+              <div class="tool-toggle-info">
+                <span class="tool-toggle-name">Fold finished work</span>
+                <span class="tool-toggle-sub">Collapse thoughts &amp; tool steps when done</span>
+              </div>
+              <button id="swFoldFinishedWork" class="m3-switch" type="button" role="switch" aria-checked="true"></button>
+            </div>
+
+            <div class="tool-toggle-row">
+              <div class="tool-toggle-info">
+                <span class="tool-toggle-name">Gemini Web native MCP</span>
+                <span class="tool-toggle-sub">Use server-side @Executor &amp; @Gemini Dev (1x prompt quota)</span>
+              </div>
+              <button id="swGeminiPreferNative" class="m3-switch" type="button" role="switch" aria-checked="true"></button>
+            </div>
+
+            <div class="tool-toggle-row">
+              <div class="tool-toggle-info">
+                <span id="maxToolRoundsLabel" class="tool-toggle-name">Max tool rounds</span>
+                <span id="maxToolRoundsSub" class="tool-toggle-sub">Auto-synthesize summary when limit is reached</span>
+              </div>
+              <input id="maxToolRoundsInput" class="rounds-number-input" type="number" min="1" max="100" value="25" />
+            </div>
+          </div>
+        </details>
+
+        <hr class="panel-divider" />
+
+        <!-- Accounts, Bridge & Auth -->
+        <details id="bridgeConnectionDetails" class="panel-details">
+          <summary class="panel-details-summary">
+            <span>Accounts &amp; bridge</span>
+            <svg class="ui-svg sm muted details-chevron" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M16.59 8.59L12 13.17 7.41 8.59 6 10l6 6 6-6z"/>
+            </svg>
+          </summary>
+          <div class="bridge-details-body">
+            <button id="openAccountModalBtn" class="tonal-btn primary-tonal" type="button" style="width:100%">
+              Switch Google Account
+            </button>
+
+            <div class="tool-toggle-row">
+              <div class="tool-toggle-info">
+                <span class="tool-toggle-name">Auto-disable Temporary chat</span>
+                <span class="tool-toggle-sub">Keep conversation URLs persistent across devices</span>
+              </div>
+              <button id="swAutoDisableTempChat" class="m3-switch" type="button" role="switch" aria-checked="true"></button>
+            </div>
+
+            <div id="boundTabUrlHint" class="bound-url-hint"></div>
+
+            <div style="display:flex;gap:6px">
+              <button id="reloadMcpServersBtn" class="tonal-btn" type="button" style="flex:1">Reload MCP</button>
+              <button id="reloadChromeExtBtn" class="tonal-btn" type="button" style="flex:1">Reload Extension</button>
+            </div>
+
+            <div>
+              <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:4px">Access token (BRIDGE_TOKEN)</div>
+              <div style="display:flex;gap:6px">
+                <input id="tokenField" class="token-input" type="password" placeholder="Enter BRIDGE_TOKEN" />
+                <button id="saveTokenBtn" class="tonal-btn" type="button">Save</button>
+              </div>
+            </div>
+          </div>
+        </details>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Generic Custom M3 Modal Dialog (Rename / Delete) -->
+  <div id="studioModalBackdrop" class="studio-modal-backdrop" hidden>
+    <div class="studio-modal-card" role="dialog" aria-modal="true" aria-labelledby="studioModalTitle">
+      <div class="studio-modal-head">
+        <h2 id="studioModalTitle" class="studio-modal-title">Confirm</h2>
+        <button id="studioModalCloseBtn" class="icon-button" type="button" aria-label="Close dialog">
+          <svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/>
+          </svg>
+        </button>
+      </div>
+      <p id="studioModalDesc" class="studio-modal-desc" hidden></p>
+      <div id="studioModalInputWrap" class="studio-modal-input-wrap" hidden>
+        <input id="studioModalInput" class="studio-modal-input" type="text" autocomplete="off" />
+      </div>
+      <div class="studio-modal-actions">
+        <button id="studioModalCancelBtn" class="modal-btn ghost" type="button">Cancel</button>
+        <button id="studioModalConfirmBtn" class="modal-btn primary" type="button">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Google Multi-Account Switcher & Default Account Modal -->
+  <div id="accountModalBackdrop" class="studio-modal-backdrop" hidden>
+    <div class="studio-modal-card wide" role="dialog" aria-modal="true" aria-labelledby="accountModalTitle">
+      <div class="studio-modal-head">
+        <h2 id="accountModalTitle" class="studio-modal-title">Google Accounts</h2>
+        <button id="accountModalCloseBtn" class="icon-button" type="button" aria-label="Close account chooser">
+          <svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/>
+          </svg>
+        </button>
+      </div>
+      <p class="studio-modal-desc">
+        Select any signed-in Chrome Google Account to switch your active workspace immediately, or pin a Default account for new sessions.
+      </p>
+      <div id="accountListContainer" class="account-chooser-list"></div>
+      <div class="studio-modal-actions between">
+        <button id="scanAccountsBtn" class="modal-btn tonal" type="button">Scan signed-in Chrome accounts</button>
+        <button id="accountModalDoneBtn" class="modal-btn ghost" type="button">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Dynamic MCP Server Add / Edit Modal -->
+  <div id="mcpModalBackdrop" class="studio-modal-backdrop" hidden>
+    <div class="studio-modal-card wide" role="dialog" aria-modal="true" aria-labelledby="mcpModalTitle">
+      <div class="studio-modal-head">
+        <h2 id="mcpModalTitle" class="studio-modal-title">Add remote MCP server</h2>
+        <button id="mcpModalCloseBtn" class="icon-button" type="button" aria-label="Close MCP configuration">
+          <svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="mcp-form-grid">
+        <label class="form-field">
+          <span class="form-label">Server name (e.g. <code>executor</code>, <code>cloudflare</code>)</span>
+          <input id="mcpFormName" class="studio-modal-input" type="text" placeholder="my-mcp-server" autocomplete="off" />
+        </label>
+
+        <label class="form-field">
+          <span class="form-label">Remote MCP HTTP/SSE URL</span>
+          <input id="mcpFormUrl" class="studio-modal-input" type="url" placeholder="https://example.com/mcp" autocomplete="off" />
+        </label>
+
+        <label class="form-field">
+          <span class="form-label">Authentication</span>
+          <select id="mcpFormAuthType" class="studio-modal-input">
+            <option value="auto">Auto-detect (OAuth 2.1 / Bearer)</option>
+            <option value="oauth2">OAuth 2.1 Web Sign-in (Dynamic Registration + PKCE)</option>
+            <option value="bearer">Static Bearer Token</option>
+            <option value="headers">Custom HTTP Headers (JSON)</option>
+            <option value="none">None (Public)</option>
+          </select>
+        </label>
+
+        <label id="mcpBearerRow" class="form-field">
+          <span class="form-label">Bearer Token (leave blank to keep existing or use OAuth)</span>
+          <input id="mcpFormBearer" class="studio-modal-input" type="password" placeholder="Optional static Bearer token" autocomplete="off" />
+        </label>
+
+        <label id="mcpScopesRow" class="form-field">
+          <span class="form-label">OAuth Scopes (leave blank to auto-discover from .well-known)</span>
+          <input id="mcpFormScopes" class="studio-modal-input" type="text" placeholder="e.g. mcp offline_access" autocomplete="off" />
+        </label>
+
+        <label id="mcpHeadersRow" class="form-field" hidden>
+          <span class="form-label">Custom HTTP Headers (JSON)</span>
+          <textarea id="mcpFormHeaders" class="sys-textarea" placeholder='{"X-API-Key": "..."}'></textarea>
+        </label>
+      </div>
+
+      <div class="studio-modal-actions between">
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button id="mcpModalDeleteBtn" class="modal-btn danger" type="button" hidden>Delete</button>
+          <button id="mcpModalReauthBtn" class="modal-btn tonal" type="button" hidden>Re-authorize OAuth</button>
+        </div>
+        <div style="display:flex;gap:8px;margin-left:auto">
+          <button id="mcpModalCancelBtn" class="modal-btn ghost" type="button">Cancel</button>
+          <button id="mcpModalSaveBtn" class="modal-btn primary" type="button">Save &amp; connect</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="studioToast" class="studio-toast"></div>
+  <script type="module" src="/app.js?v=3.8.1"></script>
+</body>
+</html>

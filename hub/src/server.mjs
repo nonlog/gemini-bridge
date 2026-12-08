@@ -1,0 +1,1084 @@
+// Gemini & AI Studio Remote Bridge - Hub HTTP + WebSocket Server v3.0.0
+// - Dynamic SQLite-backed MCP Server Management (CRUD + OAuth 2.1 PKCE + Bearer + Custom Headers)
+// - Multi-Account Chrome Google Account Discovery, Switching & Default Account Sync
+import http from "node:http";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { upgradeToWebSocket } from "./ws.mjs";
+import { BridgeDb, isConcreteAiStudioSessionUrl } from "./db.mjs";
+import { McpPool, importLocalMcpCredentials } from "./mcp-client.mjs";
+import { BridgeOrchestrator, DEFAULT_RECONNECT_GRACE_MS, normalizeExtractedDomTurns } from "./orchestrator.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const HUB_ROOT = path.resolve(__dirname, "..");
+const PUBLIC_DIR = path.join(HUB_ROOT, "public");
+const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(HUB_ROOT, "data"));
+export const HUB_VERSION = "3.8.1";
+
+const MIME_TYPES = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".pdf": "application/pdf",
+  ".txt": "text/plain; charset=utf-8",
+  ".md": "text/markdown; charset=utf-8",
+  ".csv": "text/csv; charset=utf-8",
+  ".webmanifest": "application/manifest+json; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+};
+
+function escapeHtmlBasic(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function renderOAuthCallbackPage({ ok, serverName = "", toolCount = 0, error = "" }) {
+  const payloadJson = JSON.stringify({
+    type: "mcp_oauth_complete",
+    ok: Boolean(ok),
+    serverName,
+    toolCount,
+    error,
+  });
+  const title = ok ? `Authorization complete · ${escapeHtmlBasic(serverName)}` : "OAuth authorization failed";
+  const subtitle = ok
+    ? `Connected to MCP server "${escapeHtmlBasic(serverName)}" with ${Number(toolCount)} tools ready.`
+    : escapeHtmlBasic(error || "An error occurred during OAuth authorization. Please return and try again.");
+  const badgeBg = ok ? "#d3e3fd" : "#fce8e6";
+  const badgeFg = ok ? "#0b57d0" : "#c5221f";
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>${title}</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body {
+      margin: 0; min-height: 100dvh; display: grid; place-items: center; padding: 24px;
+      font-family: "Google Sans Text", Inter, -apple-system, BlinkMacSystemFont, sans-serif;
+      background: #f0f4f9; color: #1f1f1f;
+    }
+    @media (prefers-color-scheme: dark) {
+      body { background: #131314; color: #e3e3e3; }
+      .card { background: #1e1f20 !important; border-color: #333537 !important; }
+      .sub { color: #c4c7c5 !important; }
+      .btn { background: #a8c7fa !important; color: #062e6f !important; }
+    }
+    .card {
+      max-width: 420px; width: 100%; background: #ffffff; border: 1px solid #dde3ea;
+      border-radius: 24px; padding: 28px 24px; text-align: center;
+      box-shadow: 0 12px 36px rgba(0,0,0,0.12);
+    }
+    .pill {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 48px; height: 48px; border-radius: 999px; font-size: 22px; font-weight: 700;
+      background: ${badgeBg}; color: ${badgeFg}; margin-bottom: 14px;
+    }
+    h1 { margin: 0 0 8px; font-size: 19px; font-weight: 600; }
+    .sub { margin: 0 0 22px; font-size: 14px; line-height: 1.6; color: #444746; word-break: break-word; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center;
+      height: 40px; padding: 0 22px; border-radius: 999px; border: none;
+      background: #0b57d0; color: #ffffff; font-size: 14px; font-weight: 500;
+      text-decoration: none; cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="pill">${ok ? "✓" : "!"}</div>
+    <h1>${title}</h1>
+    <p class="sub">${subtitle}</p>
+    <a class="btn" href="/" id="backBtn">Return to workspace</a>
+  </div>
+  <script>
+    const payload = ${payloadJson};
+    try {
+      if (navigator.vibrate) navigator.vibrate(payload.ok ? [12, 40, 12] : [25, 45, 25]);
+    } catch (_) {}
+    try {
+      if (window.opener && !window.opener.closed) {
+        window.opener.postMessage(payload, "*");
+        if (payload.ok) {
+          setTimeout(() => window.close(), 900);
+        }
+      }
+    } catch (_) {}
+    document.getElementById("backBtn").addEventListener("click", (e) => {
+      if (window.opener && !window.opener.closed) {
+        e.preventDefault();
+        window.close();
+      }
+    });
+  </script>
+</body>
+</html>`;
+}
+
+function createDisconnectedExtensionState() {
+  return {
+    connected: false,
+    reconnecting: false,
+    provider: "aistudio",
+    activeProvider: "aistudio",
+    accounts: [],
+    providers: {
+      aistudio: {
+        provider: "aistudio",
+        tabId: null,
+        url: "",
+        ready: false,
+        busy: false,
+        mode: "none",
+        model: "",
+        subMode: "",
+        accountPrefix: "",
+        accountEmail: "",
+        accountName: "",
+        accountAvatar: "",
+        accountTier: "",
+      },
+      gemini: {
+        provider: "gemini",
+        tabId: null,
+        url: "",
+        ready: false,
+        busy: false,
+        mode: "chat",
+        model: "",
+        subMode: "",
+        accountPrefix: "",
+        accountEmail: "",
+        accountName: "",
+        accountAvatar: "",
+        accountTier: "",
+      },
+    },
+    tabId: null,
+    url: "",
+    title: "",
+    accountPrefix: "",
+    accountEmail: "",
+    accountName: "",
+    accountAvatar: "",
+    accountTier: "",
+    mode: "none",
+    model: "",
+    availableModels: [],
+    subMode: "",
+    availableSubModes: [],
+    nativeTools: {
+      googleSearch: false,
+      urlContext: false,
+      codeExecution: false,
+    },
+    temporaryChat: false,
+    legacyMcpDetected: false,
+    tokenCount: 0,
+    tokenText: "",
+    turnCount: 0,
+    directIntercept: false,
+    ready: false,
+    busy: false,
+  };
+}
+
+export async function createHubServer(options = {}) {
+  const host = options.host || process.env.HOST || "0.0.0.0";
+  const port = Number(options.port ?? process.env.PORT ?? 8787);
+  const bridgeToken = (options.bridgeToken ?? process.env.BRIDGE_TOKEN ?? "").trim();
+  const reconnectGraceMs = Number(
+    options.reconnectGraceMs ?? process.env.RECONNECT_GRACE_MS ?? DEFAULT_RECONNECT_GRACE_MS
+  );
+  const dataDir = path.resolve(options.dataDir || process.env.DATA_DIR || DATA_DIR);
+  const uploadsDir = path.join(dataDir, "uploads");
+  fs.mkdirSync(uploadsDir, { recursive: true });
+  const dbPath = options.dbPath || process.env.DB_PATH || path.join(dataDir, "bridge.sqlite");
+  const tokenStoreFile = options.tokenStoreFile || process.env.TOKEN_STORE_FILE || path.join(dataDir, "mcp-tokens.json");
+
+  // Optional initial MCP seeds from environment variables (empty by default; add any remote MCP server in the UI)
+  const defaultMcpSeeds = [];
+  if (process.env.DEFAULT_MCP_SERVERS) {
+    try {
+      const parsedSeeds = JSON.parse(process.env.DEFAULT_MCP_SERVERS);
+      if (Array.isArray(parsedSeeds)) {
+        for (const item of parsedSeeds) {
+          if (item && item.name && item.url) defaultMcpSeeds.push(item);
+        }
+      }
+    } catch (_) {}
+  }
+  if (process.env.EXECUTOR_MCP_URL) {
+    defaultMcpSeeds.push({
+      name: "executor",
+      url: process.env.EXECUTOR_MCP_URL.trim(),
+      authType: "oauth2",
+    });
+  }
+  if (process.env.GEMINI_WORKSPACE_MCP_URL) {
+    defaultMcpSeeds.push({
+      name: "gemini-workspace",
+      url: process.env.GEMINI_WORKSPACE_MCP_URL.trim(),
+      authType: "auto",
+    });
+  }
+
+  const db = new BridgeDb(dbPath);
+  const mcpConfigs = options.mcpServers || db.seedDefaultMcpServers(defaultMcpSeeds);
+  const mcpPool = new McpPool(mcpConfigs, tokenStoreFile);
+
+  let extensionConn = null;
+  let extensionState = createDisconnectedExtensionState();
+
+  const clientConns = new Set();
+
+  function broadcastToClients(payload) {
+    for (const c of clientConns) {
+      if (c.isOpen) c.sendJson(payload);
+    }
+  }
+
+  function sendToExtension(payload) {
+    if (extensionConn && extensionConn.isOpen) {
+      return extensionConn.sendJson(payload);
+    }
+    return false;
+  }
+
+  function syncAccountPrefsToExtension() {
+    const hs = db.getHubSettings();
+    sendToExtension({
+      type: "sync_account_prefs",
+      defaultAccountEmail: hs.defaultAccountEmail || "",
+      defaultAccountByProvider: hs.defaultAccountByProvider || {},
+    });
+  }
+
+  function applyExtensionStatusMsg(msg) {
+    const nextProvider =
+      msg.provider === "gemini" || msg.provider === "aistudio"
+        ? msg.provider
+        : extensionState.provider || "aistudio";
+    const nextActiveProvider =
+      msg.activeProvider === "gemini" || msg.activeProvider === "aistudio"
+        ? msg.activeProvider
+        : nextProvider;
+    extensionState = {
+      connected: true,
+      reconnecting: false,
+      provider: nextProvider,
+      activeProvider: nextActiveProvider,
+      accounts: Array.isArray(msg.accounts) ? msg.accounts : extensionState.accounts || [],
+      providers:
+        msg.providers && typeof msg.providers === "object"
+          ? {
+              aistudio: { ...(extensionState.providers?.aistudio || {}), ...(msg.providers.aistudio || {}) },
+              gemini: { ...(extensionState.providers?.gemini || {}), ...(msg.providers.gemini || {}) },
+            }
+          : extensionState.providers,
+      tabId: msg.tabId ?? extensionState.tabId ?? null,
+      url: msg.url ?? extensionState.url ?? "",
+      title: msg.title ?? extensionState.title ?? "",
+      accountPrefix: msg.accountPrefix ?? extensionState.accountPrefix ?? "",
+      accountEmail: msg.accountEmail !== undefined ? msg.accountEmail : extensionState.accountEmail || "",
+      accountName: msg.accountName !== undefined ? msg.accountName : extensionState.accountName || "",
+      accountAvatar: msg.accountAvatar !== undefined ? msg.accountAvatar : extensionState.accountAvatar || "",
+      accountTier: msg.accountTier !== undefined ? msg.accountTier : extensionState.accountTier || "",
+      mode: msg.mode || extensionState.mode || "unknown",
+      model: msg.model !== undefined ? msg.model : extensionState.model,
+      availableModels:
+        Array.isArray(msg.availableModels) && msg.availableModels.length > 0
+          ? msg.availableModels
+          : extensionState.availableModels,
+      subMode: msg.subMode !== undefined ? msg.subMode : extensionState.subMode,
+      availableSubModes: Array.isArray(msg.availableSubModes)
+        ? msg.availableSubModes
+        : extensionState.availableSubModes,
+      nativeTools:
+        msg.nativeTools && typeof msg.nativeTools === "object"
+          ? { ...extensionState.nativeTools, ...msg.nativeTools }
+          : extensionState.nativeTools,
+      temporaryChat:
+        msg.temporaryChat !== undefined ? Boolean(msg.temporaryChat) : Boolean(extensionState.temporaryChat),
+      legacyMcpDetected:
+        msg.legacyMcpDetected !== undefined
+          ? Boolean(msg.legacyMcpDetected)
+          : Boolean(extensionState.legacyMcpDetected),
+      tokenCount: typeof msg.tokenCount === "number" ? msg.tokenCount : extensionState.tokenCount || 0,
+      tokenText: msg.tokenText !== undefined ? String(msg.tokenText) : extensionState.tokenText || "",
+      turnCount: typeof msg.turnCount === "number" ? msg.turnCount : extensionState.turnCount,
+      directIntercept: msg.directIntercept !== undefined ? Boolean(msg.directIntercept) : extensionState.directIntercept,
+      isTaskSession: msg.isTaskSession !== undefined ? Boolean(msg.isTaskSession) : Boolean(extensionState.isTaskSession),
+      ready: Boolean(msg.ready),
+      busy: Boolean(msg.busy),
+    };
+  }
+
+  const orchestrator = new BridgeOrchestrator({
+    db,
+    mcpPool,
+    sendToExtension,
+    broadcastToClients,
+    getExtensionState: () => extensionState,
+    reconnectGraceMs,
+  });
+
+  function getBridgeStatePayload() {
+    return {
+      type: "bridge_state",
+      version: HUB_VERSION,
+      extension: extensionState,
+      mcp: mcpPool.getSummaries(),
+      mcpServers: mcpPool.getAllToolsByServer(),
+      mentions: mcpPool.getMentionCatalog(),
+      hubSettings: db.getHubSettings(),
+      activeRun: orchestrator.getActiveRun(),
+    };
+  }
+
+  function broadcastBridgeState() {
+    broadcastToClients(getBridgeStatePayload());
+  }
+
+  function isAuthorizedRequest(req, parsedUrl) {
+    if (!bridgeToken) return true;
+    const authHeader = req.headers.authorization || "";
+    if (authHeader === `Bearer ${bridgeToken}`) return true;
+    if (parsedUrl.searchParams.get("token") === bridgeToken) return true;
+    return false;
+  }
+
+  function getPublicOrigin(req) {
+    const xfProto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim();
+    const xfHost = String(req.headers["x-forwarded-host"] || req.headers.host || `localhost:${port}`)
+      .split(",")[0]
+      .trim();
+    const proto = xfProto || (/^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(xfHost) ? "http" : "https");
+    return `${proto}://${xfHost}`;
+  }
+
+  async function readJsonBody(req) {
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of req) {
+      size += chunk.length;
+      if (size > 45 * 1024 * 1024) throw new Error("Request body too large (max 45 MB)");
+      chunks.push(chunk);
+    }
+    const raw = Buffer.concat(chunks).toString("utf8").trim();
+    return raw ? JSON.parse(raw) : {};
+  }
+
+  function sendJson(res, status, obj) {
+    res.writeHead(status, {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+    });
+    res.end(JSON.stringify(obj));
+  }
+
+  function sendHtml(res, status, html) {
+    res.writeHead(status, {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+    });
+    res.end(html);
+  }
+
+  const server = http.createServer(async (req, res) => {
+    const httpBase = "http:" + "//" + (req.headers.host || "0.0.0.0");
+    const parsedUrl = new URL(req.url || "/", httpBase);
+    const pathname = parsedUrl.pathname;
+
+    try {
+      if (pathname === "/api/health" && req.method === "GET") {
+        return sendJson(res, 200, {
+          ok: true,
+          service: "gemini-aistudio-bridge-hub",
+          version: HUB_VERSION,
+          reconnectGraceMs,
+        });
+      }
+
+      // Public OAuth 2.1 browser redirect callback (protected by one-time cryptographic `state`)
+      if (pathname === "/api/mcp/oauth/callback" && req.method === "GET") {
+        const state = parsedUrl.searchParams.get("state") || "";
+        const code = parsedUrl.searchParams.get("code") || "";
+        const error = parsedUrl.searchParams.get("error") || "";
+        const errorDescription = parsedUrl.searchParams.get("error_description") || "";
+
+        try {
+          const out = await mcpPool.completeOAuthFlow({ state, code, error, errorDescription });
+          broadcastBridgeState();
+          return sendHtml(
+            res,
+            200,
+            renderOAuthCallbackPage({
+              ok: out.summary.connected,
+              serverName: out.serverName,
+              toolCount: out.summary.toolCount,
+              error: out.summary.error || "",
+            })
+          );
+        } catch (oauthErr) {
+          const msg = oauthErr instanceof Error ? oauthErr.message : String(oauthErr);
+          return sendHtml(res, 400, renderOAuthCallbackPage({ ok: false, error: msg }));
+        }
+      }
+
+      if (pathname.startsWith("/api/")) {
+        if (!isAuthorizedRequest(req, parsedUrl)) {
+          return sendJson(res, 401, { ok: false, error: "Unauthorized (BRIDGE_TOKEN mismatch)" });
+        }
+
+        const uploadMatch = pathname.match(/^\/api\/uploads\/([A-Za-z0-9._-]+)$/);
+        if (uploadMatch && req.method === "GET") {
+          const safeName = path.basename(uploadMatch[1]);
+          const filePath = path.resolve(uploadsDir, safeName);
+          if (!filePath.startsWith(uploadsDir) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+            return sendJson(res, 404, { ok: false, error: "Attachment not found" });
+          }
+          const ext = path.extname(filePath).toLowerCase();
+          res.writeHead(200, {
+            "Content-Type": MIME_TYPES[ext] || "application/octet-stream",
+            "Cache-Control": "private, max-age=86400",
+          });
+          fs.createReadStream(filePath).pipe(res);
+          return;
+        }
+
+        if (req.method === "GET" && pathname === "/api/state") {
+          return sendJson(res, 200, {
+            ok: true,
+            ...getBridgeStatePayload(),
+            conversations: db.listConversations(),
+          });
+        }
+
+        if (req.method === "PUT" && pathname === "/api/settings") {
+          const body = await readJsonBody(req);
+          const hubSettings = db.updateHubSettings(body);
+          if (body.defaultAccountEmail !== undefined || body.defaultAccountByProvider !== undefined) {
+            syncAccountPrefsToExtension();
+          }
+          broadcastToClients({ type: "hub_settings_updated", hubSettings });
+          return sendJson(res, 200, { ok: true, hubSettings });
+        }
+
+        if (req.method === "GET" && pathname === "/api/mentions") {
+          return sendJson(res, 200, {
+            ok: true,
+            mentions: mcpPool.getMentionCatalog(),
+          });
+        }
+
+        if (req.method === "GET" && pathname === "/api/mcp/tools") {
+          return sendJson(res, 200, {
+            ok: true,
+            servers: mcpPool.getAllToolsByServer(),
+            mentions: mcpPool.getMentionCatalog(),
+            hubSettings: db.getHubSettings(),
+          });
+        }
+
+        if (req.method === "POST" && pathname === "/api/mcp/reload") {
+          const summaries = await mcpPool.refreshAll();
+          broadcastBridgeState();
+          return sendJson(res, 200, {
+            ok: true,
+            mcp: summaries,
+            mcpServers: mcpPool.getAllToolsByServer(),
+            mentions: mcpPool.getMentionCatalog(),
+          });
+        }
+
+        // --- Dynamic MCP Server Management & Web OAuth API ---
+        if (pathname === "/api/mcp/servers" && req.method === "GET") {
+          return sendJson(res, 200, {
+            ok: true,
+            mcp: mcpPool.getSummaries(),
+            mcpServers: mcpPool.getAllToolsByServer(),
+          });
+        }
+
+        if (pathname === "/api/mcp/servers" && req.method === "POST") {
+          const body = await readJsonBody(req);
+          if (!options.mcpServers && db.getMcpServer(body.name)) {
+            return sendJson(res, 409, { ok: false, error: `MCP server "${body.name}" already exists` });
+          }
+          const saved = options.mcpServers
+            ? {
+                name: String(body.name || "").trim(),
+                url: String(body.url || "").trim(),
+                authType: body.authType || "auto",
+                bearerToken: body.bearerToken || "",
+                headers: body.headers || {},
+                oauthScopes: body.oauthScopes || "",
+              }
+            : db.upsertMcpServer(body);
+          const summary = await mcpPool.upsertServer(saved);
+          broadcastBridgeState();
+          return sendJson(res, 201, {
+            ok: true,
+            server: summary,
+            mcp: mcpPool.getSummaries(),
+            mcpServers: mcpPool.getAllToolsByServer(),
+          });
+        }
+
+        const mcpActionMatch = pathname.match(/^\/api\/mcp\/servers\/([^/]+)\/(reload|oauth\/start)$/);
+        if (mcpActionMatch && req.method === "POST") {
+          const srvName = decodeURIComponent(mcpActionMatch[1]);
+          const subAction = mcpActionMatch[2];
+
+          if (subAction === "reload") {
+            const summary = await mcpPool.refreshServer(srvName);
+            broadcastBridgeState();
+            return sendJson(res, 200, {
+              ok: true,
+              server: summary,
+              mcp: mcpPool.getSummaries(),
+              mcpServers: mcpPool.getAllToolsByServer(),
+            });
+          }
+
+          if (subAction === "oauth/start") {
+            const body = await readJsonBody(req).catch(() => ({}));
+            const callbackUrl =
+              typeof body.callbackUrl === "string" && body.callbackUrl
+                ? body.callbackUrl
+                : `${getPublicOrigin(req)}/api/mcp/oauth/callback`;
+            const flow = await mcpPool.startOAuthFlow(srvName, callbackUrl);
+            return sendJson(res, 200, { ok: true, ...flow, callbackUrl });
+          }
+        }
+
+        const mcpItemMatch = pathname.match(/^\/api\/mcp\/servers\/([^/]+)$/);
+        if (mcpItemMatch) {
+          const srvName = decodeURIComponent(mcpItemMatch[1]);
+          if (req.method === "PATCH") {
+            const body = await readJsonBody(req);
+            const saved = options.mcpServers
+              ? {
+                  name: String(body.name || srvName).trim(),
+                  url: String(body.url || "").trim(),
+                  authType: body.authType || "auto",
+                  bearerToken: body.bearerToken || "",
+                  headers: body.headers || {},
+                  oauthScopes: body.oauthScopes || "",
+                }
+              : db.upsertMcpServer(body, srvName);
+            const summary = await mcpPool.upsertServer(saved, srvName);
+            broadcastBridgeState();
+            return sendJson(res, 200, {
+              ok: true,
+              server: summary,
+              mcp: mcpPool.getSummaries(),
+              mcpServers: mcpPool.getAllToolsByServer(),
+            });
+          }
+
+          if (req.method === "DELETE") {
+            if (!options.mcpServers) {
+              db.deleteMcpServer(srvName);
+            }
+            mcpPool.removeServer(srvName, true);
+            broadcastBridgeState();
+            return sendJson(res, 200, {
+              ok: true,
+              mcp: mcpPool.getSummaries(),
+              mcpServers: mcpPool.getAllToolsByServer(),
+              hubSettings: db.getHubSettings(),
+            });
+          }
+        }
+
+        if (req.method === "POST" && pathname === "/api/control") {
+          const body = await readJsonBody(req);
+          const action = String(body.action || "");
+          if (!action) return sendJson(res, 400, { ok: false, error: "Missing control action" });
+          if (action === "switch_account" && body.setAsDefault && body.email) {
+            const hs = db.updateHubSettings({ defaultAccountEmail: String(body.email).trim() });
+            broadcastToClients({ type: "hub_settings_updated", hubSettings: hs });
+          }
+          const timeoutMs =
+            action === "discover_official_sessions"
+              ? 42000
+              : action === "discover_accounts" || action === "extract_session_history"
+              ? 32000
+              : 22000;
+          const result = await orchestrator.sendControlCommand(body, timeoutMs);
+          if (result && result.state) {
+            applyExtensionStatusMsg(result.state);
+            broadcastBridgeState();
+          }
+          return sendJson(res, 200, {
+            ok: true,
+            result,
+            extension: extensionState,
+            hubSettings: db.getHubSettings(),
+          });
+        }
+
+        if (req.method === "POST" && pathname === "/api/conversations") {
+          const body = await readJsonBody(req);
+          const preferredProvider =
+            body.provider === "gemini" || body.provider === "aistudio"
+              ? body.provider
+              : extensionState.provider === "gemini"
+              ? "gemini"
+              : "aistudio";
+          const preferredMode =
+            preferredProvider === "gemini"
+              ? "chat"
+              : body.mode === "chat" || body.mode === "apps"
+              ? body.mode
+              : extensionState.mode === "chat"
+              ? "chat"
+              : "apps";
+          const conv = db.createConversation({
+            title: body.title || "New chat",
+            provider: preferredProvider,
+            mode: preferredMode,
+            model: extensionState.model || "",
+          });
+          broadcastToClients({ type: "conversation_updated", conversation: conv });
+
+          if (body.openFreshTab !== false && extensionState.connected && !orchestrator.getActiveRun()) {
+            const hs = db.getHubSettings();
+            const preferredEmail =
+              body.accountEmail ||
+              hs.defaultAccountByProvider?.[preferredProvider] ||
+              hs.defaultAccountEmail ||
+              "";
+            orchestrator
+              .sendControlCommand(
+                {
+                  action: "new_session",
+                  provider: preferredProvider,
+                  targetMode: preferredMode,
+                  accountEmail: preferredEmail,
+                },
+                20000
+              )
+              .then((resState) => {
+                if (resState?.state) {
+                  applyExtensionStatusMsg(resState.state);
+                  broadcastBridgeState();
+                }
+              })
+              .catch(() => {});
+          }
+
+          return sendJson(res, 201, { ok: true, conversation: conv });
+        }
+
+        const convMatch = pathname.match(/^\/api\/conversations\/([^/]+)$/);
+        if (convMatch) {
+          const id = decodeURIComponent(convMatch[1]);
+          if (req.method === "GET") {
+            const conv = db.getConversation(id);
+            if (!conv) return sendJson(res, 404, { ok: false, error: "Not found" });
+            return sendJson(res, 200, {
+              ok: true,
+              conversation: conv,
+              messages: db.getMessages(id),
+            });
+          }
+          if (req.method === "PATCH") {
+            const body = await readJsonBody(req);
+            const updated = db.updateConversation(id, {
+              title: body.title,
+              provider: body.provider,
+              mode: body.mode,
+              touch: false,
+            });
+            if (!updated) return sendJson(res, 404, { ok: false, error: "Not found" });
+            broadcastToClients({ type: "conversation_updated", conversation: updated });
+            return sendJson(res, 200, { ok: true, conversation: updated });
+          }
+          if (req.method === "DELETE") {
+            db.deleteConversation(id);
+            broadcastToClients({ type: "conversation_deleted", conversationId: id });
+            return sendJson(res, 200, { ok: true });
+          }
+        }
+
+        if (req.method === "POST" && pathname === "/api/sessions/sync") {
+          const result = await orchestrator.sendControlCommand({ action: "discover_official_sessions" }, 42000);
+          if (result?.state) {
+            applyExtensionStatusMsg(result.state);
+          }
+          const synced = db.syncDiscoveredSessions(result?.sessions || []);
+          broadcastBridgeState();
+          return sendJson(res, 200, {
+            ok: true,
+            addedCount: synced.addedCount,
+            updatedCount: synced.updatedCount,
+            discoveredCount: Array.isArray(result?.sessions) ? result.sessions.length : 0,
+            debug: result?.debug || null,
+            conversations: synced.conversations,
+          });
+        }
+
+        const hydrateMatch = pathname.match(/^\/api\/conversations\/([^/]+)\/hydrate$/);
+        if (hydrateMatch && req.method === "POST") {
+          const id = decodeURIComponent(hydrateMatch[1]);
+          const conv = db.getConversation(id);
+          if (!conv) return sendJson(res, 404, { ok: false, error: "Conversation not found" });
+          if (!conv.aistudio_url || !isConcreteAiStudioSessionUrl(conv.aistudio_url)) {
+            return sendJson(res, 200, {
+              ok: true,
+              conversation: conv,
+              messages: db.getMessages(id),
+              insertedCount: 0,
+            });
+          }
+          if (orchestrator.getActiveRun()) {
+            return sendJson(res, 409, {
+              ok: false,
+              error: "A run is currently in progress. Wait for it to finish before syncing history.",
+            });
+          }
+
+          const extRes = await orchestrator.sendControlCommand(
+            {
+              action: "extract_session_history",
+              provider: conv.provider || "aistudio",
+              url: conv.aistudio_url,
+            },
+            34000
+          );
+          if (extRes?.state) {
+            applyExtensionStatusMsg(extRes.state);
+          }
+          const normalized = normalizeExtractedDomTurns(extRes?.turns || []);
+          const hydrated = db.hydrateConversationMessages(id, normalized.messages, {
+            title: extRes?.title || "",
+            model: extRes?.model || "",
+            mode: extRes?.mode || "",
+            tools_injected: normalized.toolsInjectedDetected,
+          });
+          if (hydrated?.conversation) {
+            broadcastToClients({ type: "conversation_updated", conversation: hydrated.conversation });
+          }
+          broadcastBridgeState();
+          return sendJson(res, 200, {
+            ok: true,
+            conversation: hydrated?.conversation || conv,
+            messages: hydrated?.messages || db.getMessages(id),
+            insertedCount: hydrated?.insertedCount || 0,
+            hasBuildWorkspace: Boolean(extRes?.hasBuildWorkspace),
+            isTaskSession: Boolean(extRes?.isTaskSession),
+          });
+        }
+
+        const sendMatch = pathname.match(/^\/api\/conversations\/([^/]+)\/send$/);
+        if (sendMatch && req.method === "POST") {
+          const id = decodeURIComponent(sendMatch[1]);
+          const body = await readJsonBody(req);
+          const text = String(body.text || "").trim();
+          const rawAtts = Array.isArray(body.attachments) ? body.attachments.slice(0, 10) : [];
+          if (!text && rawAtts.length === 0) {
+            return sendJson(res, 400, { ok: false, error: "Prompt or attachment required" });
+          }
+          if (orchestrator.getActiveRun()) {
+            return sendJson(res, 409, { ok: false, error: "A run is already in progress." });
+          }
+
+          const dispatchAttachments = [];
+          const storedAttachmentMetas = [];
+          for (const att of rawAtts) {
+            if (!att || typeof att.dataUrl !== "string" || !att.dataUrl.startsWith("data:")) continue;
+            const m = att.dataUrl.match(/^data:([^;,]+)?(?:;base64)?,([\s\S]+)$/);
+            if (!m) continue;
+            const mimeType = String(att.mimeType || m[1] || "application/octet-stream").trim();
+            const b64 = m[2].replace(/\s+/g, "");
+            const buf = Buffer.from(b64, "base64");
+            const origName = String(att.name || "attachment").replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 64) || "file";
+            let ext = path.extname(origName);
+            if (!ext) {
+              if (mimeType === "image/png") ext = ".png";
+              else if (mimeType === "image/jpeg") ext = ".jpg";
+              else if (mimeType === "image/webp") ext = ".webp";
+              else if (mimeType === "image/gif") ext = ".gif";
+              else if (mimeType === "application/pdf") ext = ".pdf";
+              else ext = ".bin";
+            }
+            const baseNoExt = ext ? origName.slice(0, origName.length - path.extname(origName).length) || "file" : origName;
+            const storedFile = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${baseNoExt}${ext}`;
+            fs.writeFileSync(path.join(uploadsDir, storedFile), buf);
+            dispatchAttachments.push({
+              name: origName.endsWith(ext) ? origName : origName + ext,
+              mimeType,
+              size: buf.length,
+              dataUrl: att.dataUrl,
+            });
+            storedAttachmentMetas.push({
+              name: String(att.name || origName),
+              mimeType,
+              size: buf.length,
+              url: `/api/uploads/${storedFile}`,
+            });
+          }
+
+          orchestrator
+            .runUserMessage(id, text, {
+              attachments: dispatchAttachments,
+              attachmentMetas: storedAttachmentMetas,
+            })
+            .catch(() => {});
+          return sendJson(res, 202, { ok: true });
+        }
+
+        if (req.method === "POST" && pathname === "/api/cancel") {
+          const stopped = orchestrator.cancelActiveRun();
+          return sendJson(res, 200, { ok: true, stopped });
+        }
+
+        return sendJson(res, 404, { ok: false, error: "Unknown API endpoint" });
+      }
+
+      const relPath = pathname === "/" ? "index.html" : pathname.slice(1);
+      const safeFile = path.resolve(PUBLIC_DIR, relPath);
+      if (!safeFile.startsWith(PUBLIC_DIR) || !fs.existsSync(safeFile) || fs.statSync(safeFile).isDirectory()) {
+        res.writeHead(404);
+        res.end("Not Found");
+        return;
+      }
+      const ext = path.extname(safeFile).toLowerCase();
+      res.writeHead(200, {
+        "Content-Type": MIME_TYPES[ext] || "application/octet-stream",
+        "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+        "CDN-Cache-Control": "no-store",
+      });
+      fs.createReadStream(safeFile).pipe(res);
+    } catch (err) {
+      sendJson(res, 500, { ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  server.on("upgrade", (req, socket, head) => {
+    const httpBase = "http:" + "//" + (req.headers.host || "0.0.0.0");
+    const parsedUrl = new URL(req.url || "/", httpBase);
+    if (!isAuthorizedRequest(req, parsedUrl)) {
+      socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+
+    if (parsedUrl.pathname === "/ws/extension") {
+      const conn = upgradeToWebSocket(req, socket, head);
+      if (!conn) return;
+
+      const prevConn = extensionConn;
+      const wasDisconnectedOrActive =
+        Boolean(extensionState.reconnecting) || Boolean(orchestrator.getActiveRun());
+      let connHandshakeReconciled = false;
+      extensionConn = conn;
+      if (prevConn && prevConn !== conn) {
+        prevConn.close(1000, "Replaced by newer extension connection");
+      }
+      extensionState = { ...extensionState, connected: true };
+      orchestrator.pauseDisconnectTimerOnUpgrade();
+      syncAccountPrefsToExtension();
+      broadcastBridgeState();
+
+      conn.on("json", (msg) => {
+        if (!msg || typeof msg !== "object") return;
+        if (msg.type === "ping") {
+          conn.sendJson({ type: "pong", ts: msg.ts || Date.now() });
+          return;
+        }
+        if (msg.type === "hello" || msg.type === "bridge_status") {
+          applyExtensionStatusMsg(msg);
+          if (!connHandshakeReconciled) {
+            connHandshakeReconciled = true;
+            syncAccountPrefsToExtension();
+            if (wasDisconnectedOrActive || orchestrator.pendingRequests.size > 0 || orchestrator.pendingControls.size > 0) {
+              orchestrator.onExtensionReconnected(extensionState);
+            }
+          }
+          broadcastBridgeState();
+          return;
+        }
+        if (msg.type === "reconcile_missing") {
+          orchestrator.onReconcileMissing(msg);
+          return;
+        }
+        if (msg.type === "control_result") {
+          if (msg.state) {
+            applyExtensionStatusMsg(msg.state);
+            broadcastBridgeState();
+          }
+          orchestrator.onControlResult(msg);
+          return;
+        }
+        if (msg.type === "native_user_submit") {
+          const text = String(msg.text || "").trim();
+          const reqId = msg.requestId || "";
+          if (!text) {
+            if (reqId) conn.sendJson({ type: "native_submit_ack", requestId: reqId, ok: false, error: "Prompt is empty." });
+            return;
+          }
+          if (orchestrator.getActiveRun()) {
+            if (reqId) {
+              conn.sendJson({
+                type: "native_submit_ack",
+                requestId: reqId,
+                ok: false,
+                error: "MCP Bridge Hub is currently busy with another run.",
+              });
+            }
+            return;
+          }
+          const submitProv = msg.provider === "gemini" ? "gemini" : "aistudio";
+          let conv = msg.url ? db.findConversationByAiStudioUrl(msg.url) : null;
+          if (!conv) {
+            const cleanPageTitle = String(msg.title || "")
+              .replace(/\s*[-|·]\s*Google\s+(?:Gemini|AI\s+Studio).*$/i, "")
+              .trim();
+            const useTitle =
+              cleanPageTitle && !/^(?:gemini|google\s+gemini|google\s+ai\s+studio|new\s+chat|untitled)$/i.test(cleanPageTitle)
+                ? cleanPageTitle.slice(0, 80)
+                : text.replace(/\s+/g, " ").slice(0, 42) || (submitProv === "gemini" ? "Gemini chat" : "AI Studio chat");
+            conv = db.createConversation({
+              title: useTitle,
+              provider: submitProv,
+              mode: submitProv === "gemini" ? "chat" : msg.mode === "chat" ? "chat" : "apps",
+              model: msg.model || extensionState.model || "",
+              aistudio_url: isConcreteAiStudioSessionUrl(msg.url) ? msg.url : "",
+            });
+            broadcastToClients({ type: "conversation_updated", conversation: conv });
+          }
+          if (reqId) {
+            conn.sendJson({
+              type: "native_submit_ack",
+              requestId: reqId,
+              ok: true,
+              conversationId: conv.id,
+            });
+          }
+          orchestrator
+            .runUserMessage(conv.id, text, {
+              fromNativeTab: true,
+              targetTabId: typeof msg.tabId === "number" ? msg.tabId : null,
+            })
+            .catch(() => {});
+          return;
+        }
+        if (msg.type === "turn_stream") {
+          extensionState.busy = true;
+          if (typeof msg.tokenCount === "number") extensionState.tokenCount = msg.tokenCount;
+          if (msg.tokenText !== undefined) extensionState.tokenText = String(msg.tokenText);
+          orchestrator.onExtensionStream(msg);
+          return;
+        }
+        if (msg.type === "turn_complete") {
+          extensionState.busy = false;
+          if (msg.provider) extensionState.provider = msg.provider;
+          if (msg.url) extensionState.url = msg.url;
+          if (msg.model) extensionState.model = msg.model;
+          if (msg.subMode) extensionState.subMode = msg.subMode;
+          if (msg.accountEmail) extensionState.accountEmail = msg.accountEmail;
+          if (msg.accountName) extensionState.accountName = msg.accountName;
+          if (msg.accountAvatar) extensionState.accountAvatar = msg.accountAvatar;
+          if (msg.accountTier) extensionState.accountTier = msg.accountTier;
+          if (msg.nativeTools) extensionState.nativeTools = msg.nativeTools;
+          if (msg.temporaryChat !== undefined) extensionState.temporaryChat = Boolean(msg.temporaryChat);
+          if (msg.legacyMcpDetected !== undefined) extensionState.legacyMcpDetected = Boolean(msg.legacyMcpDetected);
+          if (typeof msg.tokenCount === "number") extensionState.tokenCount = msg.tokenCount;
+          if (msg.tokenText !== undefined) extensionState.tokenText = String(msg.tokenText);
+          if (typeof msg.turnCount === "number") extensionState.turnCount = msg.turnCount;
+          orchestrator.onExtensionComplete(msg);
+          broadcastBridgeState();
+          return;
+        }
+        if (msg.type === "turn_error") {
+          extensionState.busy = false;
+          orchestrator.onExtensionError(msg);
+          broadcastBridgeState();
+        }
+      });
+
+      conn.on("close", () => {
+        if (extensionConn === conn) {
+          extensionConn = null;
+          const hasActiveRun = Boolean(orchestrator.getActiveRun());
+          if (hasActiveRun) {
+            extensionState = {
+              ...extensionState,
+              connected: false,
+              reconnecting: true,
+            };
+            orchestrator.onExtensionSocketClosed(reconnectGraceMs);
+          } else {
+            extensionState = {
+              ...createDisconnectedExtensionState(),
+              accounts: extensionState.accounts || [],
+            };
+          }
+          broadcastBridgeState();
+        }
+      });
+      return;
+    }
+
+    if (parsedUrl.pathname === "/ws/client") {
+      const conn = upgradeToWebSocket(req, socket, head);
+      if (!conn) return;
+      clientConns.add(conn);
+      conn.sendJson(getBridgeStatePayload());
+      conn.on("json", (msg) => {
+        if (msg && msg.type === "ping") conn.sendJson({ type: "pong", ts: Date.now() });
+      });
+      conn.on("close", () => {
+        clientConns.delete(conn);
+      });
+      return;
+    }
+
+    socket.write("HTTP/1.1 404 Not Found\r\n\r\n");
+    socket.destroy();
+  });
+
+  if (options.autoRefreshMcp !== false) {
+    mcpPool.refreshAll().then(() => broadcastBridgeState());
+  }
+
+  await new Promise((resolve) => server.listen(port, host, resolve));
+  const actualPort = server.address().port;
+
+  return {
+    server,
+    port: actualPort,
+    db,
+    mcpPool,
+    orchestrator,
+    close: async () => {
+      orchestrator.onExtensionDisconnected();
+      for (const c of clientConns) c.close();
+      if (extensionConn) extensionConn.close();
+      await new Promise((resolve) => server.close(resolve));
+      db.close();
+    },
+  };
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  createHubServer().then(({ port }) => {
+    console.log(`[Gemini & AI Studio Bridge Hub v${HUB_VERSION}] Listening on port ${port}`);
+  });
+}

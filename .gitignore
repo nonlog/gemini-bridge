@@ -1,0 +1,7 @@
+node_modules/
+hub/data/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+.env
+extension/local-config.js

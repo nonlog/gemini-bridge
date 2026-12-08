@@ -1,0 +1,1630 @@
+// Tool-Loop Orchestrator v1.1:
+// - 90s+ WebSocket disconnect grace window + active request reconciliation (zero mid-run bridge.error drops)
+// - Configurable maxToolRounds (default 25) + automatic no-tool Chinese synthesis round on exhaustion
+// - Fault-tolerant MCP JSON call parser (nested code fences, trailing commas, multi-JSON / JSON arrays)
+// - Filters active MCP servers & tools per Run Settings + mid-chat signature delta updates
+// - Streams Thought trace + Prose, tracks turn duration & AI Studio token count, truncates >12KB outputs
+import crypto from "node:crypto";
+import {
+  DEFAULT_GEMINI_MAX_TOOL_ROUNDS,
+  DEFAULT_MAX_TOOL_ROUNDS,
+  isConcreteAiStudioSessionUrl,
+  normalizeAiStudioUrl,
+} from "./db.mjs";
+
+const CALL_BLOCK_RE = /@@MCP-CALL@@\s*([\s\S]*?)(?:@@END-MCP-CALL@@|@@END_MCP_CALL@@|@@\/MCP-CALL@@|$)/g;
+const MAX_TOOL_OUTPUT_CHARS = 12000;
+export const DEFAULT_RECONNECT_GRACE_MS = 120_000; // 120s (>= 90s requirement)
+export function getGeminiNativeMcpServers() {
+  return new Set(
+    String(process.env.GEMINI_NATIVE_MCP_SERVERS || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean)
+  );
+}
+
+// Neutralize bare @handle MCP mentions when dispatching to gemini.google.com
+// so Gemini Web never opens its @-mention popup or invokes broken native connectors instead of @@MCP-CALL@@.
+const GEMINI_NATIVE_SAFE_MENTIONS = new Set([
+  "gmail",
+  "google-drive",
+  "google-docs",
+  "google-calendar",
+  "google-tasks",
+  "google-keep",
+  "youtube",
+  "google-maps",
+]);
+
+export function sanitizePromptForGeminiWeb(rawText) {
+  return String(rawText || "").replace(
+    /(^|[^A-Za-z0-9._%+-`])@([A-Za-z][A-Za-z0-9_-]*(?:\/[A-Za-z0-9_-]+)*)/g,
+    (full, prefix, handle) => {
+      if (GEMINI_NATIVE_SAFE_MENTIONS.has(String(handle).toLowerCase())) {
+        return `${prefix}@${handle}`;
+      }
+      return `${prefix}\`@${handle}\``;
+    }
+  );
+}
+
+export function resolvePromptMentions(userText, mcpPool, convProvider = "gemini", options = {}) {
+  const preferNativeMcp = convProvider === "gemini" && options.geminiPreferNativeMcp !== false;
+  const forceEnabledServers = new Set();
+  const matchedItems = [];
+  const text = String(userText || "");
+  if (!text.includes("@")) {
+    return { forceEnabledServers, matchedItems, directiveBlock: "" };
+  }
+
+  const catalog = typeof mcpPool?.getMentionCatalog === "function" ? mcpPool.getMentionCatalog() : [];
+  const byHandle = new Map();
+  for (const item of catalog) {
+    if (item?.handle) byHandle.set(String(item.handle).toLowerCase(), item);
+  }
+  for (const srv of mcpPool?.getAllToolsByServer?.() || []) {
+    const key = String(srv?.name || "").toLowerCase();
+    if (key && !byHandle.has(key)) {
+      byHandle.set(key, {
+        handle: srv.name,
+        label: srv.name,
+        kind: "connector",
+        source: "mcp-server",
+        server: srv.name,
+      });
+    }
+  }
+
+  const seenHandles = new Set();
+  const mentionRe = /(?:^|[^A-Za-z0-9._%+-`])@([A-Za-z][A-Za-z0-9_-]*(?:\/[A-Za-z0-9_-]+)*)/g;
+  let m;
+  while ((m = mentionRe.exec(text)) !== null) {
+    const rawHandle = m[1];
+    const lower = rawHandle.toLowerCase();
+    if (seenHandles.has(lower)) continue;
+    let entry = byHandle.get(lower);
+    if (!entry && lower.includes("/")) {
+      const [appPart, skillPart] = rawHandle.split("/", 2);
+      if (byHandle.has(appPart.toLowerCase()) || byHandle.has("executor")) {
+        entry = {
+          handle: rawHandle,
+          label: rawHandle,
+          kind: "skill",
+          source: "executor-skill",
+          server: "executor",
+          app: appPart,
+          skillName: skillPart,
+        };
+      }
+    }
+    if (!entry) continue;
+    seenHandles.add(lower);
+    matchedItems.push(entry);
+    if (entry.server) {
+      forceEnabledServers.add(entry.server);
+    }
+  }
+
+  if (matchedItems.length === 0) {
+    return { forceEnabledServers, matchedItems, directiveBlock: "" };
+  }
+
+  const nativeMcpServers = getGeminiNativeMcpServers();
+  const lines = ["[Active @ Mentions Selected by User]"];
+  for (const item of matchedItems) {
+    const isNativeOnGemini = preferNativeMcp && item.server && nativeMcpServers.has(item.server);
+    if (item.source === "mcp-server") {
+      if (isNativeOnGemini) {
+        const nativeTag = item.server === "gemini-workspace" ? "[Gemini Dev]" : "[Executor]";
+        lines.push(
+          `- Connector @${item.handle} (${item.label}): Invoke your built-in server-side ${nativeTag} MCP tools directly (via retriever:expand_tools -> custom_mcp__*) inside this single turn; do NOT emit @@MCP-CALL@@ for ${item.server}.`
+        );
+      } else {
+        lines.push(
+          `- Connector @${item.handle} (${item.label}): Prioritize MCP server "${item.server}" via @@MCP-CALL@@ for this request.`
+        );
+      }
+    } else if (item.source === "executor-app") {
+      if (isNativeOnGemini) {
+        lines.push(
+          `- Connector @${item.handle} (${item.label}): Invoke your built-in server-side [Executor] MCP tools directly (via retriever:expand_tools -> custom_mcp__*) scoped to app "${item.app || item.handle}" (search -> describe -> call/execute) inside this single turn.`
+        );
+      } else {
+        lines.push(
+          `- Connector @${item.handle} (${item.label}): Route via MCP server "executor" scoped to app "${item.app || item.handle}" (use executor.search with query/app -> describe -> call/execute via @@MCP-CALL@@).`
+        );
+      }
+    } else if (item.source === "executor-skill") {
+      if (isNativeOnGemini) {
+        lines.push(
+          `- Skill @${item.handle}: Read skill guidance first via your built-in server-side [Executor] "skills" tool with {"app":"${item.app}","name":"${item.skillName}"} in this turn, then follow its workflow.`
+        );
+      } else {
+        lines.push(
+          `- Skill @${item.handle}: Read skill guidance first via @@MCP-CALL@@ on server "executor" tool "skills" with {"app":"${item.app}","name":"${item.skillName}"}, then follow its workflow.`
+        );
+      }
+    } else if (item.source === "user-skill") {
+      const extra = item.instructions ? ` ${item.instructions}` : "";
+      if (convProvider === "gemini") {
+        lines.push(
+          `- Skill @${item.handle} (${item.label}): Apply user skill "${item.handle}" (load "user:${item.handle}" via lookup_skills if needed).${extra}`
+        );
+      } else {
+        lines.push(`- Skill @${item.handle} (${item.label}):${extra}`);
+      }
+    } else if (item.source === "gemini-extension") {
+      if (convProvider === "gemini") {
+        lines.push(
+          `- Connector @${item.handle} (${item.label}): Use your native ${item.label} / Google Workspace tools (via retriever:expand_tools if deferred) to fulfill this request.`
+        );
+      } else {
+        if (byHandle.has("executor")) forceEnabledServers.add("executor");
+        lines.push(
+          `- Connector @${item.handle} (${item.label}): Native Gemini Web extensions are unavailable in AI Studio; use MCP server "executor" app "google" via @@MCP-CALL@@ if external access is required.`
+        );
+      }
+    }
+  }
+  lines.push("[/Active @ Mentions Selected by User]");
+
+  return {
+    forceEnabledServers,
+    matchedItems,
+    directiveBlock: lines.join("\n"),
+  };
+}
+
+export function filterEnabledServersTools(allServers, hubSettings = {}, forceEnabledServers = null) {
+  const disabledServers = new Set(hubSettings.disabledMcpServers || []);
+  const disabledTools = new Set(hubSettings.disabledMcpTools || []);
+  const forced = forceEnabledServers instanceof Set ? forceEnabledServers : new Set(forceEnabledServers || []);
+
+  return (allServers || [])
+    .filter((srv) => forced.has(srv.name) || !disabledServers.has(srv.name))
+    .map((srv) => ({
+      ...srv,
+      tools: (srv.tools || []).filter((t) => !disabledTools.has(`${srv.name}:${t.name}`)),
+    }))
+    .filter((srv) => srv.tools.length > 0);
+}
+
+export function computeToolsSignature(filteredServers, systemInstructions = "") {
+  const toolKeys = [];
+  for (const srv of filteredServers) {
+    for (const t of srv.tools || []) {
+      toolKeys.push(`${srv.name}:${t.name}`);
+    }
+  }
+  const payload = JSON.stringify({
+    tools: toolKeys.sort(),
+    sys: String(systemInstructions || "").trim(),
+  });
+  return crypto.createHash("sha1").update(payload).digest("hex").slice(0, 12);
+}
+
+export function buildCompactToolsBootstrap(filteredServers, systemInstructions = "", isUpdate = false, options = {}) {
+  const allowNativeMcp = Boolean(options.allowNativeMcp);
+  const disabledNativeNames = Array.isArray(options.disabledNativeNames) ? options.disabledNativeNames : [];
+  const blocks = [];
+  const cleanSys = String(systemInstructions || "").trim();
+  if (cleanSys && !isUpdate) {
+    blocks.push(`[System Instructions]\n${cleanSys}\n[/System Instructions]`);
+  }
+
+  if (allowNativeMcp && disabledNativeNames.length > 0) {
+    blocks.push(
+      `[Connector Policy: The user disabled ${disabledNativeNames.join(", ")} in Run settings — do not invoke those native MCP connectors unless explicitly @-mentioned.]`
+    );
+  }
+
+  if (filteredServers.length === 0) {
+    if (isUpdate && !allowNativeMcp) {
+      blocks.push("[MCP Bridge Update: All external MCP tools are currently disabled by the user for subsequent turns.]");
+    }
+    return blocks.join("\n\n");
+  }
+
+  const sections = filteredServers.map((srv) => {
+    const lines = srv.tools.map((t) => {
+      const props = t.inputSchema?.properties ? Object.keys(t.inputSchema.properties) : [];
+      const req = new Set(Array.isArray(t.inputSchema?.required) ? t.inputSchema.required : []);
+      const sig = props.map((p) => (req.has(p) ? p : `${p}?`)).join(", ");
+      const desc = String(t.description || "")
+        .replace(/\s+/g, " ")
+        .slice(0, 140);
+      return `  - ${t.name}(${sig}): ${desc}`;
+    });
+    return `Server "${srv.name}":\n${lines.join("\n")}`;
+  });
+
+  const leadRule = allowNativeMcp
+    ? "For built-in Gemini Web connectors (Executor, Gemini Dev, Google Workspace), ALWAYS invoke your native server-side tools directly in 1 turn to preserve user prompt quota. Use fenced JSON @@MCP-CALL@@ blocks ONLY for the external Bridge-only MCP servers listed below, then STOP immediately and wait for @@MCP-RESULT@@:"
+    : "CRITICAL OVERRIDE: Even if built-in/native MCP connector functions appear in your system tool declarations, invoke tools on the servers below by outputting one or more fenced JSON @@MCP-CALL@@ blocks in your plain-text response, then STOP immediately and wait for the bridge to reply with @@MCP-RESULT@@ (never fabricate tool outputs):";
+
+  blocks.push(
+    [
+      isUpdate ? "[MCP Bridge Toolset Updated]" : "[MCP Bridge Instructions]",
+      "You are connected to the user's live remote MCP servers through an external automated Bridge Hub.",
+      leadRule,
+      "BATCHING RULE (MINIMIZE ROUNDS): Emit all independent @@MCP-CALL@@ blocks in parallel in the same reply. Whenever a server exposes an 'execute' tool (such as executor.execute or gemini-workspace.execute) and you need >=2 sequential searches, reads, or edits, batch them into ONE single 'execute' JavaScript call so the task finishes in 1-2 rounds.",
+      "",
+      "```json",
+      "@@MCP-CALL@@",
+      '{"id":"c1","server":"my-mcp","tool":"search","arguments":{"query":"docs"}}',
+      "@@END-MCP-CALL@@",
+      "```",
+      "",
+      "Enabled MCP Servers & Tools:",
+      sections.join("\n\n"),
+      isUpdate ? "[/MCP Bridge Toolset Updated]" : "[/MCP Bridge Instructions]",
+    ].join("\n")
+  );
+
+  return blocks.join("\n\n");
+}
+
+// String-aware sanitizer that removes JS comments and trailing commas before } or ] without altering quoted strings
+export function sanitizeRelaxedJson(input) {
+  const src = String(input || "");
+  let out = "";
+  let inStr = false;
+  let escaped = false;
+  const containerStack = [];
+  let expectingKey = false;
+  let i = 0;
+
+  while (i < src.length) {
+    const ch = src[i];
+    const next = src[i + 1];
+
+    if (inStr) {
+      if (escaped) {
+        const isValidJsonEscape =
+          ch === '"' ||
+          ch === "\\" ||
+          ch === "/" ||
+          ch === "b" ||
+          ch === "f" ||
+          ch === "n" ||
+          ch === "r" ||
+          ch === "t" ||
+          (ch === "u" && /^[0-9a-fA-F]{4}$/.test(src.slice(i + 1, i + 5)));
+        if (!isValidJsonEscape) {
+          out += "\\";
+        }
+        out += ch;
+        escaped = false;
+      } else if (ch === "\\") {
+        out += ch;
+        escaped = true;
+      } else if (ch === '"') {
+        // Detect if AI Studio's CommonMark unescaped \" inside a string value (e.g. "tools["demo"].search")
+        let look = i + 1;
+        while (look < src.length && /\s/.test(src[look])) look += 1;
+        const afterQuote = src[look];
+        const topContainer = containerStack[containerStack.length - 1];
+        let isValidClosingQuote = false;
+        if (!topContainer) {
+          isValidClosingQuote = afterQuote === undefined;
+        } else if (topContainer === "{") {
+          isValidClosingQuote = expectingKey
+            ? afterQuote === ":"
+            : afterQuote === "," || afterQuote === "}";
+        } else if (topContainer === "[") {
+          isValidClosingQuote = afterQuote === "," || afterQuote === "]";
+        }
+
+        if (!isValidClosingQuote) {
+          out += '\\"';
+        } else {
+          out += ch;
+          inStr = false;
+          if (topContainer === "{" && expectingKey && afterQuote === ":") {
+            expectingKey = false;
+          }
+        }
+      } else if (ch === "\n") {
+        out += "\\n";
+      } else if (ch === "\r") {
+        // skip bare CR inside string
+      } else {
+        out += ch;
+      }
+      i += 1;
+      continue;
+    }
+
+    if (ch === "{") {
+      containerStack.push("{");
+      expectingKey = true;
+      out += ch;
+      i += 1;
+      continue;
+    }
+
+    if (ch === "[") {
+      containerStack.push("[");
+      expectingKey = false;
+      out += ch;
+      i += 1;
+      continue;
+    }
+
+    if (ch === "}" || ch === "]") {
+      containerStack.pop();
+      expectingKey = false;
+      out += ch;
+      i += 1;
+      continue;
+    }
+
+    if (ch === '"') {
+      inStr = true;
+      out += ch;
+      i += 1;
+      continue;
+    }
+
+    // Strip // line comments outside strings
+    if (ch === "/" && next === "/") {
+      i += 2;
+      while (i < src.length && src[i] !== "\n") i += 1;
+      continue;
+    }
+
+    // Strip /* block comments */ outside strings
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < src.length && !(src[i] === "*" && src[i + 1] === "/")) i += 1;
+      i += 2;
+      continue;
+    }
+
+    // Strip trailing comma before } or ] (ignoring whitespace/comments in between)
+    if (ch === ",") {
+      let look = i + 1;
+      while (look < src.length) {
+        const lc = src[look];
+        const ln = src[look + 1];
+        if (/\s/.test(lc)) {
+          look += 1;
+          continue;
+        }
+        if (lc === "/" && ln === "/") {
+          look += 2;
+          while (look < src.length && src[look] !== "\n") look += 1;
+          continue;
+        }
+        if (lc === "/" && ln === "*") {
+          look += 2;
+          while (look < src.length && !(src[look] === "*" && src[look + 1] === "/")) look += 1;
+          look += 2;
+          continue;
+        }
+        break;
+      }
+      if (src[look] === "}" || src[look] === "]") {
+        i += 1;
+        continue;
+      }
+      if (containerStack[containerStack.length - 1] === "{") {
+        expectingKey = true;
+      }
+    }
+
+    out += ch;
+    i += 1;
+  }
+
+  return out.trim();
+}
+
+// Extracts balanced top-level {...} or [...] JSON segments from mixed text / multi-JSON blocks
+function extractBalancedJsonSegments(src) {
+  const segments = [];
+  let i = 0;
+  while (i < src.length) {
+    while (i < src.length && src[i] !== "{" && src[i] !== "[") i += 1;
+    if (i >= src.length) break;
+
+    const start = i;
+    const stack = [src[i]];
+    let inStr = false;
+    let escaped = false;
+    i += 1;
+
+    while (i < src.length && stack.length > 0) {
+      const ch = src[i];
+      if (inStr) {
+        if (escaped) escaped = false;
+        else if (ch === "\\") escaped = true;
+        else if (ch === '"') inStr = false;
+      } else {
+        if (ch === '"') {
+          inStr = true;
+        } else if (ch === "{" || ch === "[") {
+          stack.push(ch);
+        } else if (ch === "}" || ch === "]") {
+          const open = stack[stack.length - 1];
+          if ((open === "{" && ch === "}") || (open === "[" && ch === "]")) {
+            stack.pop();
+          }
+        }
+      }
+      i += 1;
+    }
+
+    if (stack.length === 0) {
+      segments.push(src.slice(start, i));
+    }
+  }
+  return segments;
+}
+
+function normalizeParsedCallObj(parsed, fallbackIdx) {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  let server = String(parsed.server || parsed.mcpServer || "").trim();
+  let tool = String(parsed.tool || parsed.name || parsed.toolName || "").trim();
+
+  if (!server && tool.includes(".")) {
+    const dotIdx = tool.indexOf(".");
+    server = tool.slice(0, dotIdx).trim();
+    tool = tool.slice(dotIdx + 1).trim();
+  } else if (!server && tool.includes(":")) {
+    const colIdx = tool.indexOf(":");
+    server = tool.slice(0, colIdx).trim();
+    tool = tool.slice(colIdx + 1).trim();
+  }
+
+  let args = parsed.arguments ?? parsed.input ?? parsed.args ?? {};
+  if (typeof args === "string") {
+    try {
+      args = JSON.parse(sanitizeRelaxedJson(args));
+    } catch (_) {
+      args = {};
+    }
+  }
+  if (!args || typeof args !== "object" || Array.isArray(args)) {
+    args = {};
+  }
+
+  if (!tool) return null;
+  return {
+    ok: true,
+    id: String(parsed.id || `call-${fallbackIdx}`),
+    server,
+    tool,
+    arguments: args,
+  };
+}
+
+export function parseMcpCallBlocks(text) {
+  const calls = [];
+  const raw = String(text || "");
+  if (!raw.includes("@@MCP-CALL@@")) return calls;
+
+  CALL_BLOCK_RE.lastIndex = 0;
+  let match;
+  let idx = 1;
+
+  while ((match = CALL_BLOCK_RE.exec(raw)) !== null) {
+    const fullMatch = match[0];
+    const hasExplicitEnd = /@@(?:END-MCP-CALL|END_MCP_CALL|\/MCP-CALL)@@\s*$/.test(fullMatch);
+    let body = String(match[1] || "").trim();
+    if (!body) continue;
+
+    // Unwrap single or multiple nested markdown fences (```json ... ```) inside the call block
+    const fencedInner = [];
+    const fenceRe = /```[a-z0-9_+-]*\s*([\s\S]*?)```/gi;
+    let fm;
+    while ((fm = fenceRe.exec(body)) !== null) {
+      if (fm[1].trim()) fencedInner.push(fm[1].trim());
+    }
+    const candidateText =
+      fencedInner.length > 0
+        ? fencedInner.join("\n")
+        : body.replace(/^```[a-z0-9_+-]*\s*/i, "").replace(/\s*```$/, "").trim();
+
+    const cleaned = sanitizeRelaxedJson(candidateText);
+
+    const pushNormalizedFromValue = (val) => {
+      if (Array.isArray(val)) {
+        let added = 0;
+        for (const item of val) {
+          const norm = normalizeParsedCallObj(item, idx);
+          if (norm) {
+            calls.push(norm);
+            idx += 1;
+            added += 1;
+          }
+        }
+        return added > 0;
+      }
+      const norm = normalizeParsedCallObj(val, idx);
+      if (norm) {
+        calls.push(norm);
+        idx += 1;
+        return true;
+      }
+      return false;
+    };
+
+    // Pass 1: Direct relaxed JSON parse (single object or JSON array)
+    let parsedDirect = false;
+    try {
+      const val = JSON.parse(cleaned);
+      parsedDirect = pushNormalizedFromValue(val);
+    } catch (_) {
+      parsedDirect = false;
+    }
+    if (parsedDirect) continue;
+
+    // Pass 2: Multi-object / mixed-prose extraction (e.g. two {...}\n{...} objects inside one @@MCP-CALL@@ block)
+    const segments = extractBalancedJsonSegments(cleaned);
+    let recoveredCount = 0;
+    let lastSegErr = null;
+    for (const seg of segments) {
+      try {
+        const val = JSON.parse(sanitizeRelaxedJson(seg));
+        if (pushNormalizedFromValue(val)) {
+          recoveredCount += 1;
+        }
+      } catch (err) {
+        lastSegErr = err;
+      }
+    }
+    if (recoveredCount > 0) continue;
+
+    // If an unclosed trailing @@MCP-CALL@@ had no balanced JSON yet, ignore only if empty; otherwise surface parse error
+    if (!hasExplicitEnd && segments.length === 0) {
+      continue;
+    }
+
+    let finalErrMsg = "Malformed JSON inside @@MCP-CALL@@";
+    try {
+      JSON.parse(cleaned);
+    } catch (err) {
+      finalErrMsg = (lastSegErr || err) instanceof Error ? (lastSegErr || err).message : String(lastSegErr || err);
+    }
+
+    calls.push({
+      ok: false,
+      id: `call-${idx}`,
+      raw: body.slice(0, 300),
+      error: finalErrMsg,
+    });
+    idx += 1;
+  }
+
+  return calls;
+}
+
+export function stripMcpCallBlocks(text) {
+  return String(text || "")
+    .replace(/```[a-zA-Z0-9_+.-]*\s*@@MCP-CALL@@[\s\S]*?(?:@@END-MCP-CALL@@|@@END_MCP_CALL@@|@@\/MCP-CALL@@)\s*```/g, "")
+    .replace(/```[a-zA-Z0-9_+.-]*\s*@@MCP-CALL@@[\s\S]*$/g, "")
+    .replace(/@@MCP-CALL@@[\s\S]*?(?:@@END-MCP-CALL@@|@@END_MCP_CALL@@|@@\/MCP-CALL@@)/g, "")
+    .replace(/@@MCP-CALL@@[\s\S]*$/g, "")
+    .replace(/```(?:json|jsonl)?\s*```/gi, "")
+    .trim();
+}
+
+function recoverTruncatedMcpResultJson(rawBlock) {
+  const body = String(rawBlock || "").trim();
+  if (!body) return null;
+  try {
+    return JSON.parse(body);
+  } catch (_) {}
+  try {
+    return JSON.parse(sanitizeRelaxedJson(body));
+  } catch (_) {}
+
+  const idM = body.match(/"id"\s*:\s*"([^"]*)"/);
+  const srvM = body.match(/"server"\s*:\s*"([^"]*)"/);
+  const toolM = body.match(/"tool"\s*:\s*"([^"]*)"/);
+  if (!srvM && !toolM && !idM) return null;
+
+  const okM = body.match(/"ok"\s*:\s*(true|false)/);
+  const durM = body.match(/"durationMs"\s*:\s*(\d+)/);
+  const resIdx = body.search(/"(?:result|error)"\s*:\s*"/);
+  let extractedText = "";
+  if (resIdx >= 0) {
+    const afterKey = body.slice(resIdx).replace(/^"(?:result|error)"\s*:\s*"/, "");
+    extractedText = afterKey
+      .replace(/"\s*\}\s*$/, "")
+      .replace(/\\n/g, "\n")
+      .replace(/\\r/g, "")
+      .replace(/\\t/g, "\t")
+      .replace(/\\"/g, '"')
+      .replace(/\\\\/g, "\\");
+  }
+  const isOk = okM ? okM[1] !== "false" : true;
+  return {
+    id: idM ? idM[1] : "hydrated-tool",
+    server: srvM ? srvM[1] : "mcp",
+    tool: toolM ? toolM[1] : "call",
+    ok: isOk,
+    ...(durM ? { durationMs: Number(durM[1]) } : {}),
+    [isOk ? "result" : "error"]: extractedText || body.slice(0, 1200),
+  };
+}
+
+export function normalizeExtractedDomTurns(rawTurns = []) {
+  const messages = [];
+  let toolsInjectedDetected = false;
+  let pendingCallArgsById = new Map();
+
+  for (const turn of Array.isArray(rawTurns) ? rawTurns : []) {
+    if (!turn || typeof turn !== "object") continue;
+    const role = turn.role === "user" ? "user" : "assistant";
+    const rawText = String(turn.text ?? "").trim();
+    const rawThought = String(turn.thought ?? "").trim();
+
+    if (role === "user") {
+      if (/\[MCP Bridge Instructions\]|\[MCP Bridge Toolset Updated\]|@@MCP-RESULT@@/.test(rawText)) {
+        toolsInjectedDetected = true;
+      }
+
+      // Extract complete OR DOM-truncated @@MCP-RESULT@@ blocks into structured tool messages
+      const resultRe = /@@MCP-RESULT@@\s*([\s\S]*?)(?:@@END-MCP-RESULT@@|(?=@@MCP-RESULT@@)|\[MCP Bridge Notice:|$)/g;
+      let rm;
+      let hadResultBlock = false;
+      while ((rm = resultRe.exec(rawText)) !== null) {
+        hadResultBlock = true;
+        toolsInjectedDetected = true;
+        const parsed = recoverTruncatedMcpResultJson(rm[1]);
+        if (parsed) {
+          const cid = String(parsed.id || "");
+          const linkedArgs = pendingCallArgsById.get(cid);
+          const content = String(parsed.ok !== false ? (parsed.result ?? "") : (parsed.error ?? ""));
+          messages.push({
+            role: "tool",
+            content,
+            meta: {
+              id: cid || "hydrated-tool",
+              server: String(parsed.server || "mcp"),
+              tool: String(parsed.tool || "call"),
+              ok: parsed.ok !== false,
+              ...(typeof parsed.durationMs === "number" ? { durationMs: parsed.durationMs } : {}),
+              ...(linkedArgs ? { arguments: linkedArgs } : {}),
+              source: "official-sync",
+            },
+          });
+        }
+      }
+
+      // If this user turn was a compaction summary or pure @@MCP-RESULT@@ payload, do not emit a fake user bubble
+      if (/^#\s*Resuming from a compaction\b/i.test(rawText) && hadResultBlock) {
+        pendingCallArgsById = new Map();
+        continue;
+      }
+
+      let cleanedUser = rawText
+        .replace(/\[System Instructions\][\s\S]*?\[\/System Instructions\]/g, "")
+        .replace(/\[MCP Bridge Instructions\][\s\S]*?\[\/MCP Bridge Instructions\]/g, "")
+        .replace(/\[MCP Bridge Toolset Updated\][\s\S]*?\[\/MCP Bridge Toolset Updated\]/g, "")
+        .replace(/\[Active @ Mentions Selected by User\][\s\S]*?\[\/Active @ Mentions Selected by User\]/g, "")
+        .replace(/\[Connector Policy:[^\]]*\]/g, "")
+        .replace(/\[MCP Bridge Update:[^\]]*\]/g, "")
+        .replace(/\[MCP Bridge Notice:[\s\S]*?(?:\[\/MCP Bridge Notice\]|$)/g, "")
+        .replace(/@@MCP-RESULT@@[\s\S]*?(?:@@END-MCP-RESULT@@|(?=@@MCP-RESULT@@)|$)/g, "")
+        .trim();
+
+      cleanedUser = cleanedUser.replace(/^User request:\s*/i, "").trim();
+      if (cleanedUser && !hadResultBlock) {
+        messages.push({
+          role: "user",
+          content: cleanedUser,
+          meta: { source: "official-sync" },
+        });
+      } else if (!hadResultBlock && rawText && !/^@@MCP-RESULT@@/.test(rawText)) {
+        messages.push({
+          role: "user",
+          content: rawText,
+          meta: { source: "official-sync" },
+        });
+      }
+      pendingCallArgsById = new Map();
+      continue;
+    }
+
+    // Assistant turn
+    if (!rawText && !rawThought) continue;
+    const calls = parseMcpCallBlocks(rawText);
+    if (calls.length > 0) toolsInjectedDetected = true;
+    pendingCallArgsById = new Map();
+    for (const c of calls) {
+      if (c.ok && c.id) pendingCallArgsById.set(c.id, c.arguments || {});
+    }
+    const cleanProse = stripMcpCallBlocks(rawText);
+    messages.push({
+      role: "assistant",
+      content: rawText,
+      meta: {
+        cleanProse,
+        thought: rawThought,
+        toolCallCount: calls.length,
+        source: "official-sync",
+      },
+    });
+  }
+
+  return { messages, toolsInjectedDetected };
+}
+
+export function truncateToolPayload(value, maxChars = MAX_TOOL_OUTPUT_CHARS) {
+  const str = typeof value === "string" ? value : JSON.stringify(value);
+  if (str.length <= maxChars) return str;
+  const head = str.slice(0, 8000);
+  const tail = str.slice(-3000);
+  const omitted = str.length - head.length - tail.length;
+  return `${head}\n...[Bridge truncated ${omitted} chars to keep AI Studio DOM responsive; use ranged/filtered queries if needed]...\n${tail}`;
+}
+
+function extractReadableToolResult(ok, payload) {
+  let compact = payload;
+  if (ok && payload && Array.isArray(payload.content)) {
+    const texts = payload.content
+      .map((item) => (typeof item.text === "string" ? item.text : JSON.stringify(item)))
+      .join("\n");
+    compact = payload.isError ? { isError: true, text: texts } : texts;
+  }
+  return truncateToolPayload(compact);
+}
+
+function formatMcpResultPayload(call, ok, readableText, durationMs = undefined) {
+  const bodyObj = {
+    id: call.id,
+    server: call.server,
+    tool: call.tool,
+    ok,
+    ...(typeof durationMs === "number" ? { durationMs } : {}),
+    [ok ? "result" : "error"]: readableText,
+  };
+  return `@@MCP-RESULT@@\n${JSON.stringify(bodyObj)}\n@@END-MCP-RESULT@@`;
+}
+
+export class BridgeOrchestrator {
+  constructor({
+    db,
+    mcpPool,
+    sendToExtension,
+    broadcastToClients,
+    getExtensionState,
+    reconnectGraceMs = DEFAULT_RECONNECT_GRACE_MS,
+  }) {
+    this.db = db;
+    this.mcpPool = mcpPool;
+    this.sendToExtension = sendToExtension;
+    this.broadcastToClients = broadcastToClients;
+    this.getExtensionState = getExtensionState;
+    this.reconnectGraceMs = Math.max(500, Number(reconnectGraceMs) || DEFAULT_RECONNECT_GRACE_MS);
+    this.pendingRequests = new Map();
+    this.pendingControls = new Map();
+    this.activeRun = null;
+    this.disconnectGraceTimer = null;
+    this.disconnectedSince = 0;
+  }
+
+  getActiveRun() {
+    if (!this.activeRun) return null;
+    return {
+      conversationId: this.activeRun.conversationId,
+      provider: this.activeRun.provider || "aistudio",
+      requestId: this.activeRun.requestId,
+      round: this.activeRun.round,
+      maxToolRounds: this.activeRun.maxToolRounds || DEFAULT_MAX_TOOL_ROUNDS,
+      phase: this.activeRun.phase || "thinking",
+      startedAt: this.activeRun.startedAt,
+      reconnecting: Boolean(this.activeRun.reconnecting),
+    };
+  }
+
+  onExtensionStream(msg) {
+    const pending = this.pendingRequests.get(msg.requestId);
+    if (!pending) return;
+    if (this.activeRun && this.activeRun.requestId === msg.requestId) {
+      this.activeRun.phase = msg.phase || "streaming";
+      this.activeRun.reconnecting = false;
+    }
+    this.broadcastToClients({
+      type: "stream_chunk",
+      conversationId: pending.conversationId,
+      requestId: msg.requestId,
+      round: this.activeRun?.round || 1,
+      phase: msg.phase || "streaming",
+      text: msg.fullText || "",
+      thought: msg.thoughtText || "",
+      tokenCount: typeof msg.tokenCount === "number" ? msg.tokenCount : undefined,
+      tokenText: msg.tokenText || "",
+    });
+  }
+
+  onExtensionComplete(msg) {
+    const pending = this.pendingRequests.get(msg.requestId);
+    if (!pending) return;
+    this.pendingRequests.delete(msg.requestId);
+    pending.resolve(msg);
+  }
+
+  onExtensionError(msg) {
+    const pending = this.pendingRequests.get(msg.requestId);
+    if (!pending) return;
+    this.pendingRequests.delete(msg.requestId);
+    pending.reject(new Error(msg.error || "AI Studio execution failed"));
+  }
+
+  onControlResult(msg) {
+    const pending = this.pendingControls.get(msg.requestId);
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    this.pendingControls.delete(msg.requestId);
+    if (msg.ok === false) {
+      pending.reject(new Error(msg.error || "Remote control command failed"));
+    } else {
+      pending.resolve(msg);
+    }
+  }
+
+  // Called when /ws/extension closes: preserve activeRun inside reconnectGraceMs (>=90s)!
+  onExtensionSocketClosed(customGraceMs) {
+    const grace = Math.max(500, Number(customGraceMs) || this.reconnectGraceMs);
+    this.disconnectedSince = Date.now();
+
+    if (this.pendingRequests.size === 0 && !this.activeRun) {
+      return;
+    }
+
+    if (this.activeRun) {
+      this.activeRun.reconnecting = true;
+      this.broadcastToClients({
+        type: "bridge_reconnecting",
+        conversationId: this.activeRun.conversationId,
+        graceMs: grace,
+      });
+    }
+
+    if (this.disconnectGraceTimer) {
+      clearTimeout(this.disconnectGraceTimer);
+    }
+
+    this.disconnectGraceTimer = setTimeout(() => {
+      this.disconnectGraceTimer = null;
+      this._expireDisconnectedRun();
+    }, grace);
+  }
+
+  _expireDisconnectedRun() {
+    this.disconnectedSince = 0;
+    for (const [reqId, pending] of this.pendingRequests.entries()) {
+      this.pendingRequests.delete(reqId);
+      pending.reject(
+        new Error(
+          `Chrome extension disconnected and did not reconnect within ${Math.round(this.reconnectGraceMs / 1000)}s.`
+        )
+      );
+    }
+    for (const [ctlId, pending] of this.pendingControls.entries()) {
+      clearTimeout(pending.timer);
+      this.pendingControls.delete(ctlId);
+      pending.reject(new Error("Chrome extension disconnected."));
+    }
+  }
+
+  // Legacy alias only used on server shutdown
+  onExtensionDisconnected() {
+    if (this.disconnectGraceTimer) {
+      clearTimeout(this.disconnectGraceTimer);
+      this.disconnectGraceTimer = null;
+    }
+    this._expireDisconnectedRun();
+  }
+
+  // Pause grace expiry immediately upon TCP upgrade before hello arrives
+  pauseDisconnectTimerOnUpgrade() {
+    if (this.disconnectGraceTimer) {
+      clearTimeout(this.disconnectGraceTimer);
+      this.disconnectGraceTimer = null;
+    }
+  }
+
+  // Called once per WS connection upon hello / initial bridge_status: reconcile in-flight or completed turns seamlessly!
+  onExtensionReconnected(_extState = {}) {
+    this.pauseDisconnectTimerOnUpgrade();
+    this.disconnectedSince = 0;
+
+    if (this.activeRun && this.activeRun.reconnecting) {
+      this.activeRun.reconnecting = false;
+      this.broadcastToClients({
+        type: "bridge_reconnected",
+        conversationId: this.activeRun.conversationId,
+      });
+    }
+
+    for (const [requestId, pending] of this.pendingRequests.entries()) {
+      if (!pending.dispatched) {
+        const sent = this.sendToExtension({
+          type: "submit_prompt",
+          provider: pending.provider || "aistudio",
+          ...(pending.targetTabId ? { targetTabId: pending.targetTabId } : {}),
+          ...(pending.attachments ? { attachments: pending.attachments } : {}),
+          requestId,
+          text: pending.promptText,
+        });
+        if (sent) pending.dispatched = true;
+      } else {
+        this.sendToExtension({
+          type: "reconcile_request",
+          requestId,
+        });
+      }
+    }
+
+    for (const [requestId, ctl] of this.pendingControls.entries()) {
+      if (!ctl.dispatched) {
+        const sent = this.sendToExtension({
+          type: "control_command",
+          requestId,
+          ...ctl.payload,
+        });
+        if (sent) ctl.dispatched = true;
+      }
+    }
+  }
+
+  // If content.js reports it never received submit_prompt before the socket died, re-dispatch once
+  onReconcileMissing(msg) {
+    const pending = this.pendingRequests.get(msg.requestId);
+    if (!pending) return;
+    if (!pending.retriedAfterMissing) {
+      pending.retriedAfterMissing = true;
+      this.sendToExtension({
+        type: "submit_prompt",
+        provider: pending.provider || "aistudio",
+        ...(pending.targetTabId ? { targetTabId: pending.targetTabId } : {}),
+        ...(pending.attachments ? { attachments: pending.attachments } : {}),
+        requestId: msg.requestId,
+        text: pending.promptText,
+      });
+    } else {
+      this.pendingRequests.delete(msg.requestId);
+      pending.reject(new Error("Browser tab lost the in-flight turn (tab may have been closed or refreshed)."));
+    }
+  }
+
+  sendControlCommand(payload, timeoutMs = 18000) {
+    const ext = this.getExtensionState();
+    const inGrace = this.disconnectedSince > 0 && Date.now() - this.disconnectedSince < this.reconnectGraceMs;
+    if ((!ext || !ext.connected) && !inGrace) {
+      return Promise.reject(new Error("Home Chrome extension is offline."));
+    }
+    const requestId = "ctl-" + crypto.randomUUID();
+    const p = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingControls.delete(requestId);
+        reject(new Error("Timed out waiting for Chrome extension response."));
+      }, timeoutMs);
+
+      const entry = { resolve, reject, timer, payload, dispatched: false };
+      this.pendingControls.set(requestId, entry);
+      const ok = this.sendToExtension({
+        type: "control_command",
+        requestId,
+        ...payload,
+      });
+      if (ok) {
+        entry.dispatched = true;
+      } else if (!inGrace) {
+        clearTimeout(timer);
+        this.pendingControls.delete(requestId);
+        reject(new Error("Failed to send control command to Chrome extension."));
+      }
+    });
+
+    const act = String(payload?.action || "");
+    if (
+      act === "new_aistudio_session" ||
+      act === "new_session" ||
+      act === "switch_provider" ||
+      act === "switch_workspace_mode" ||
+      act === "navigate_url" ||
+      act === "switch_mode"
+    ) {
+      const tracked = p.catch(() => {}).finally(() => {
+        if (this.inFlightNavPromise === tracked) {
+          this.inFlightNavPromise = null;
+        }
+      });
+      this.inFlightNavPromise = tracked;
+    }
+
+    return p;
+  }
+
+  cancelActiveRun() {
+    if (!this.activeRun) return false;
+    const { requestId, provider, targetTabId } = this.activeRun;
+    this.activeRun.cancelled = true;
+    if (this.disconnectGraceTimer) {
+      clearTimeout(this.disconnectGraceTimer);
+      this.disconnectGraceTimer = null;
+    }
+    if (requestId) {
+      this.sendToExtension({
+        type: "cancel_turn",
+        provider: provider || "aistudio",
+        ...(targetTabId ? { targetTabId } : {}),
+        requestId,
+      });
+      const pending = this.pendingRequests.get(requestId);
+      if (pending) {
+        this.pendingRequests.delete(requestId);
+        pending.reject(new Error("Generation stopped."));
+      }
+    }
+    return true;
+  }
+
+  _dispatchPromptAndWait(conversationId, promptText, provider = "aistudio", targetTabId = null, attachments = []) {
+    const requestId = "req-" + crypto.randomUUID();
+    if (this.activeRun) {
+      this.activeRun.requestId = requestId;
+      if (this.activeRun.phase !== "synthesizing") {
+        this.activeRun.phase = "thinking";
+      }
+    }
+
+    return new Promise((resolve, reject) => {
+      const effectiveProvider = provider === "gemini" ? "gemini" : "aistudio";
+      const safePrompt = effectiveProvider === "gemini" ? sanitizePromptForGeminiWeb(promptText) : promptText;
+      const validAtts = Array.isArray(attachments) && attachments.length > 0 ? attachments : undefined;
+      const entry = {
+        resolve,
+        reject,
+        conversationId,
+        provider: effectiveProvider,
+        targetTabId: targetTabId || null,
+        promptText: safePrompt,
+        attachments: validAtts,
+        dispatched: false,
+        retriedAfterMissing: false,
+      };
+      this.pendingRequests.set(requestId, entry);
+      const sent = this.sendToExtension({
+        type: "submit_prompt",
+        provider: entry.provider,
+        ...(targetTabId ? { targetTabId } : {}),
+        ...(validAtts ? { attachments: validAtts } : {}),
+        requestId,
+        text: safePrompt,
+      });
+      if (sent) {
+        entry.dispatched = true;
+        return;
+      }
+      // If socket dropped mid-run, hold inside grace window and auto-flush upon reconnect!
+      const inGrace =
+        Boolean(this.activeRun) ||
+        (this.disconnectedSince > 0 && Date.now() - this.disconnectedSince < this.reconnectGraceMs);
+      if (inGrace) {
+        this.onExtensionSocketClosed(this.reconnectGraceMs);
+        return;
+      }
+      this.pendingRequests.delete(requestId);
+      reject(new Error("Cannot send prompt: Chrome extension is disconnected."));
+    });
+  }
+
+  async _alignTabForConversation(conv, options = {}, hubSettings = {}) {
+    if (options.fromNativeTab) return;
+    if (this.inFlightNavPromise) {
+      await this.inFlightNavPromise;
+    }
+    const ext = this.getExtensionState();
+    if (!ext || !ext.connected) return;
+
+    const desiredProvider = conv.provider === "gemini" ? "gemini" : "aistudio";
+    const provState = ext.providers?.[desiredProvider] || (ext.provider === desiredProvider ? ext : null);
+    const currentProvUrl = provState?.url || (ext.provider === desiredProvider ? ext.url : "") || "";
+
+    if (conv.aistudio_url && isConcreteAiStudioSessionUrl(conv.aistudio_url)) {
+      const targetNorm = normalizeAiStudioUrl(conv.aistudio_url);
+      const currentNorm = normalizeAiStudioUrl(currentProvUrl);
+      if (targetNorm && (targetNorm !== currentNorm || ext.provider !== desiredProvider || !provState?.ready)) {
+        await this.sendControlCommand(
+          { action: "navigate_url", provider: desiredProvider, url: conv.aistudio_url },
+          24000
+        );
+      }
+      return;
+    }
+
+    if (!conv.aistudio_url) {
+      const desiredMode =
+        desiredProvider === "gemini"
+          ? "chat"
+          : conv.mode === "chat" || conv.mode === "apps"
+          ? conv.mode
+          : provState?.mode === "chat" || provState?.mode === "apps"
+          ? provState.mode
+          : "apps";
+      const boundOther = currentProvUrl ? this.db.findConversationByAiStudioUrl(currentProvUrl) : null;
+      const providerMismatch = ext.provider !== desiredProvider;
+      const modeMismatch =
+        desiredProvider === "aistudio" &&
+        (desiredMode === "apps" || desiredMode === "chat") &&
+        provState?.mode !== desiredMode;
+      const preferredEmail = String(
+        hubSettings?.defaultAccountByProvider?.[desiredProvider] || hubSettings?.defaultAccountEmail || ""
+      )
+        .trim()
+        .toLowerCase();
+      const currentEmail = String(provState?.accountEmail || "").trim().toLowerCase();
+      const accountMismatch = Boolean(preferredEmail && currentEmail && preferredEmail !== currentEmail);
+      const tabOnExistingSession = Boolean(
+        !conv.tools_injected && currentProvUrl && isConcreteAiStudioSessionUrl(currentProvUrl)
+      );
+      const tabDirty =
+        Boolean(boundOther && boundOther.id !== conv.id) ||
+        tabOnExistingSession ||
+        (!conv.tools_injected && Number(provState?.turnCount || 0) > 0);
+
+      if (providerMismatch || modeMismatch || accountMismatch || tabDirty || !provState?.ready) {
+        await this.sendControlCommand(
+          {
+            action: "new_session",
+            provider: desiredProvider,
+            targetMode: desiredMode,
+            accountEmail: preferredEmail || undefined,
+          },
+          24000
+        );
+      }
+
+      const extAfter = this.getExtensionState();
+      const provAfter = extAfter?.providers?.[desiredProvider] || extAfter;
+      if (
+        hubSettings.autoDisableTemporaryChat !== false &&
+        provAfter &&
+        (provAfter.mode === "chat" || desiredProvider === "gemini") &&
+        extAfter?.temporaryChat
+      ) {
+        await this.sendControlCommand(
+          { action: "disable_temporary_chat", provider: desiredProvider },
+          12000
+        ).catch(() => {});
+      }
+    }
+  }
+
+  isToolEnabled(serverName, toolName, hubSettings, forceEnabledServers = null) {
+    const forced = forceEnabledServers instanceof Set ? forceEnabledServers : null;
+    if (!(forced && forced.has(serverName)) && (hubSettings.disabledMcpServers || []).includes(serverName)) {
+      return false;
+    }
+    if ((hubSettings.disabledMcpTools || []).includes(`${serverName}:${toolName}`)) return false;
+    return true;
+  }
+
+  async runUserMessage(conversationId, userText, options = {}) {
+    if (this.activeRun) {
+      throw new Error("Another generation is already running.");
+    }
+    const extBefore = this.getExtensionState();
+    if (!extBefore || !extBefore.connected) {
+      throw new Error("Home Chrome extension is offline.");
+    }
+
+    let conv = this.db.getConversation(conversationId);
+    if (!conv) throw new Error("Conversation not found.");
+
+    const initialAttachments = Array.isArray(options.attachments) ? options.attachments : [];
+    const attachmentMetas = Array.isArray(options.attachmentMetas) ? options.attachmentMetas : [];
+
+    if (conv.title === "New chat" || conv.title === "新对话" || conv.title === "Untitled prompt") {
+      const fallbackAttTitle = attachmentMetas[0]?.name ? `Attachment: ${attachmentMetas[0].name}` : "New chat";
+      const shortTitle = userText.replace(/\s+/g, " ").trim().slice(0, 42) || fallbackAttTitle;
+      conv = this.db.updateConversation(conversationId, { title: shortTitle });
+      this.broadcastToClients({ type: "conversation_updated", conversation: conv });
+    }
+
+    const convProvider = conv.provider === "gemini" ? "gemini" : "aistudio";
+    const turnStartedAt = Date.now();
+    const userMsg = this.db.addMessage(conversationId, "user", userText, {
+      source: options.fromNativeTab
+        ? convProvider === "gemini"
+          ? "gemini-web"
+          : "aistudio-web"
+        : "bridge-pwa",
+      ...(attachmentMetas.length > 0 ? { attachments: attachmentMetas } : {}),
+    });
+    this.broadcastToClients({ type: "message_added", conversationId, message: userMsg });
+
+    const initialSettings = this.db.getHubSettings();
+    const resolveEffectiveMaxRounds = (s) =>
+      Math.max(
+        1,
+        Math.min(
+          100,
+          Number(convProvider === "gemini" ? s.geminiMaxToolRounds : s.maxToolRounds) ||
+            (convProvider === "gemini" ? DEFAULT_GEMINI_MAX_TOOL_ROUNDS : DEFAULT_MAX_TOOL_ROUNDS)
+        )
+      );
+    const initialMaxRounds = resolveEffectiveMaxRounds(initialSettings);
+
+    const explicitTargetTabId =
+      options.fromNativeTab && typeof options.targetTabId === "number" ? options.targetTabId : null;
+
+    this.activeRun = {
+      conversationId,
+      provider: convProvider,
+      targetTabId: explicitTargetTabId,
+      requestId: null,
+      round: 0,
+      maxToolRounds: initialMaxRounds,
+      phase: "preparing",
+      startedAt: turnStartedAt,
+      reconnecting: false,
+      cancelled: false,
+    };
+    this.broadcastToClients({
+      type: "run_started",
+      conversationId,
+      provider: convProvider,
+      startedAt: turnStartedAt,
+      maxToolRounds: initialMaxRounds,
+    });
+
+    let totalToolSteps = 0;
+    let totalThoughts = 0;
+    let latestTokenCount = 0;
+    let latestTokenText = "";
+
+    try {
+      await this._alignTabForConversation(conv, options, initialSettings);
+
+      const extNow = this.getExtensionState();
+      const provNow = extNow?.providers?.[convProvider] || (extNow?.provider === convProvider ? extNow : null);
+      const composerReady = Boolean(
+        options.fromNativeTab || provNow?.ready || (extNow?.provider === convProvider && extNow?.ready)
+      );
+      if (!extNow || (!composerReady && !this.activeRun.reconnecting)) {
+        throw new Error(
+          `${convProvider === "gemini" ? "Gemini Web" : "AI Studio"} tab composer is not ready.`
+        );
+      }
+
+      const detectedMode = provNow?.mode || extNow?.mode;
+      const detectedModel = provNow?.model || extNow?.model;
+      if (extNow && (detectedMode === "apps" || detectedMode === "chat" || convProvider === "gemini")) {
+        const metaPatch = { mode: convProvider === "gemini" ? "chat" : detectedMode };
+        if (detectedModel) metaPatch.model = detectedModel;
+        conv = this.db.updateConversation(conversationId, metaPatch);
+        this.broadcastToClients({ type: "conversation_updated", conversation: conv });
+      }
+
+      const hubSettings = this.db.getHubSettings();
+      const useGeminiNativeMcp = convProvider === "gemini" && hubSettings.geminiPreferNativeMcp !== false;
+      const effectiveUserPrompt =
+        userText || (initialAttachments.length > 0 ? "Please inspect the attached image/file(s) and respond." : "");
+      const mentionResolution = resolvePromptMentions(effectiveUserPrompt, this.mcpPool, convProvider, {
+        geminiPreferNativeMcp: useGeminiNativeMcp,
+      });
+      const turnForcedServers = mentionResolution.forceEnabledServers;
+
+      const enabledServers = filterEnabledServersTools(
+        this.mcpPool.getAllToolsByServer(),
+        hubSettings,
+        turnForcedServers
+      );
+      const nativeMcpServers = getGeminiNativeMcpServers();
+      const bridgeServers = useGeminiNativeMcp
+        ? enabledServers.filter((srv) => !nativeMcpServers.has(srv.name))
+        : enabledServers;
+      const disabledNativeNames = useGeminiNativeMcp
+        ? Array.from(nativeMcpServers).filter(
+            (n) => (hubSettings.disabledMcpServers || []).includes(n) && !turnForcedServers.has(n)
+          )
+        : [];
+      const bootstrapOpts = {
+        allowNativeMcp: useGeminiNativeMcp,
+        disabledNativeNames,
+      };
+      const currentSig = computeToolsSignature(
+        bridgeServers,
+        `${hubSettings.systemInstructions || ""}||gemNat:${useGeminiNativeMcp}||disNat:${disabledNativeNames.join(",")}`
+      );
+
+      const promptWithMentions = mentionResolution.directiveBlock
+        ? `${mentionResolution.directiveBlock}\n\nUser request:\n${effectiveUserPrompt}`
+        : effectiveUserPrompt;
+
+      let outboundPrompt = promptWithMentions;
+      let markToolsInjectedAfterRound1 = false;
+      if (!conv.tools_injected) {
+        const bootstrap = buildCompactToolsBootstrap(
+          bridgeServers,
+          hubSettings.systemInstructions,
+          false,
+          bootstrapOpts
+        );
+        if (bootstrap) {
+          outboundPrompt = mentionResolution.directiveBlock
+            ? `${bootstrap}\n\n${mentionResolution.directiveBlock}\n\nUser request:\n${effectiveUserPrompt}`
+            : `${bootstrap}\n\nUser request:\n${effectiveUserPrompt}`;
+        }
+        markToolsInjectedAfterRound1 = true;
+      } else if (conv.tools_signature !== currentSig) {
+        const delta = buildCompactToolsBootstrap(
+          bridgeServers,
+          hubSettings.systemInstructions,
+          true,
+          bootstrapOpts
+        );
+        if (delta) {
+          outboundPrompt = mentionResolution.directiveBlock
+            ? `${delta}\n\n${mentionResolution.directiveBlock}\n\nUser request:\n${effectiveUserPrompt}`
+            : `${delta}\n\nUser request:\n${effectiveUserPrompt}`;
+        }
+        markToolsInjectedAfterRound1 = true;
+      }
+
+      let maxToolRounds = resolveEffectiveMaxRounds(hubSettings);
+      let reachedRoundLimitWithTools = false;
+
+      for (let round = 1; round <= maxToolRounds; round++) {
+        if (this.activeRun.cancelled) break;
+        const liveSettings = this.db.getHubSettings();
+        maxToolRounds = resolveEffectiveMaxRounds(liveSettings);
+        this.activeRun.round = round;
+        this.activeRun.maxToolRounds = maxToolRounds;
+
+        const roundStartedAt = Date.now();
+        const turnRes = await this._dispatchPromptAndWait(
+          conversationId,
+          outboundPrompt,
+          convProvider,
+          explicitTargetTabId,
+          round === 1 ? initialAttachments : []
+        );
+        const roundDurationMs =
+          typeof turnRes.durationMs === "number" && turnRes.durationMs > 0
+            ? turnRes.durationMs
+            : Date.now() - roundStartedAt;
+        const assistantText = String(turnRes.fullText || "").trim();
+        const thoughtText = String(turnRes.thoughtText || "").trim();
+        const thoughtDurationMs =
+          typeof turnRes.thoughtDurationMs === "number" && turnRes.thoughtDurationMs > 0
+            ? turnRes.thoughtDurationMs
+            : undefined;
+
+        if (thoughtText) totalThoughts += 1;
+        if (typeof turnRes.tokenCount === "number" && turnRes.tokenCount > 0) {
+          latestTokenCount = turnRes.tokenCount;
+        }
+        if (turnRes.tokenText) {
+          latestTokenText = String(turnRes.tokenText);
+        }
+
+        const patch = {};
+        if (markToolsInjectedAfterRound1) {
+          patch.tools_injected = true;
+          patch.tools_signature = currentSig;
+          markToolsInjectedAfterRound1 = false;
+        }
+        if (turnRes.url && turnRes.url !== conv.aistudio_url) {
+          patch.aistudio_url = turnRes.url;
+        }
+        if (turnRes.model && turnRes.model !== conv.model) {
+          patch.model = turnRes.model;
+        }
+        if (Object.keys(patch).length > 0) {
+          conv = this.db.updateConversation(conversationId, patch);
+          this.broadcastToClients({ type: "conversation_updated", conversation: conv });
+        }
+
+        const calls = parseMcpCallBlocks(assistantText);
+        const cleanProse = stripMcpCallBlocks(assistantText);
+        const isFinalRound = calls.length === 0 || this.activeRun.cancelled;
+
+        const assistantMeta = {
+          round,
+          cleanProse,
+          thought: thoughtText,
+          thoughtDurationMs,
+          durationMs: roundDurationMs,
+          toolCallCount: calls.length,
+          model: turnRes.model || conv.model || "",
+        };
+
+        if (isFinalRound) {
+          assistantMeta.turnDurationMs = Date.now() - turnStartedAt;
+          assistantMeta.totalToolSteps = totalToolSteps;
+          assistantMeta.totalThoughts = totalThoughts;
+          if (latestTokenCount > 0) assistantMeta.tokenCount = latestTokenCount;
+          if (latestTokenText) assistantMeta.tokenText = latestTokenText;
+        }
+
+        const assistantMsg = this.db.addMessage(conversationId, "assistant", assistantText, assistantMeta);
+        this.broadcastToClients({ type: "message_added", conversationId, message: assistantMsg });
+
+        if (isFinalRound) {
+          break;
+        }
+
+        totalToolSteps += calls.length;
+        this.activeRun.phase = "tool";
+        this.broadcastToClients({
+          type: "tool_running",
+          conversationId,
+          round,
+          calls: calls.map((c) => ({
+            id: c.id,
+            server: c.server || "bridge",
+            tool: c.tool || "json-parser",
+            arguments: c.arguments || {},
+          })),
+        });
+
+        const latestHubSettings = this.db.getHubSettings();
+        const resultBlocks = await Promise.all(
+          calls.map(async (call) => {
+            if (!call.ok) {
+              const errStr = `Invalid JSON inside @@MCP-CALL@@ (${call.error}). Please output valid JSON.`;
+              const toolMsg = this.db.addMessage(conversationId, "tool", errStr, {
+                id: call.id,
+                server: "bridge",
+                tool: "json-parser",
+                ok: false,
+                durationMs: 0,
+              });
+              this.broadcastToClients({ type: "message_added", conversationId, message: toolMsg });
+              return formatMcpResultPayload({ id: call.id, server: "bridge", tool: "json-parser" }, false, errStr, 0);
+            }
+
+            if (!this.isToolEnabled(call.server, call.tool, latestHubSettings, turnForcedServers)) {
+              const errStr = `Tool "${call.server}.${call.tool}" is currently disabled by user settings.`;
+              const toolMsg = this.db.addMessage(conversationId, "tool", errStr, {
+                id: call.id,
+                server: call.server,
+                tool: call.tool,
+                arguments: call.arguments,
+                ok: false,
+                durationMs: 0,
+              });
+              this.broadcastToClients({ type: "message_added", conversationId, message: toolMsg });
+              return formatMcpResultPayload(call, false, errStr, 0);
+            }
+
+            const startedAt = Date.now();
+            try {
+              const rawRes = await this.mcpPool.callTool(call.server, call.tool, call.arguments);
+              const readable = extractReadableToolResult(true, rawRes);
+              const durationMs = Date.now() - startedAt;
+              const block = formatMcpResultPayload(call, true, readable, durationMs);
+              const toolMsg = this.db.addMessage(conversationId, "tool", readable, {
+                id: call.id,
+                server: call.server,
+                tool: call.tool,
+                arguments: call.arguments,
+                ok: true,
+                durationMs,
+              });
+              this.broadcastToClients({ type: "message_added", conversationId, message: toolMsg });
+              return block;
+            } catch (err) {
+              const errMsg = err instanceof Error ? err.message : String(err);
+              const readable = extractReadableToolResult(false, errMsg);
+              const durationMs = Date.now() - startedAt;
+              const block = formatMcpResultPayload(call, false, readable, durationMs);
+              const toolMsg = this.db.addMessage(conversationId, "tool", readable, {
+                id: call.id,
+                server: call.server,
+                tool: call.tool,
+                arguments: call.arguments,
+                ok: false,
+                durationMs,
+              });
+              this.broadcastToClients({ type: "message_added", conversationId, message: toolMsg });
+              return block;
+            }
+          })
+        );
+
+        outboundPrompt = resultBlocks.join("\n\n");
+        if (round === maxToolRounds && !this.activeRun.cancelled) {
+          reachedRoundLimitWithTools = true;
+        }
+      }
+
+      // Graceful wrap-up synthesis turn when MAX_TOOL_ROUNDS is reached and model was still requesting tools
+      if (reachedRoundLimitWithTools && !this.activeRun.cancelled) {
+        const synthRound = maxToolRounds + 1;
+        this.activeRun.round = synthRound;
+        this.activeRun.phase = "synthesizing";
+        this.broadcastToClients({
+          type: "synthesis_started",
+          conversationId,
+          round: synthRound,
+          maxToolRounds,
+        });
+
+        const synthesisPrompt = [
+          outboundPrompt,
+          "",
+          "[MCP Bridge Notice: Max Tool Rounds Reached]",
+          `The configured maximum tool-call round limit (${maxToolRounds} rounds) has been reached. External MCP tool execution is disabled for this wrap-up turn (do NOT emit any @@MCP-CALL@@ block).`,
+          "Based on all tool results and context gathered above, immediately write a clear, accurate, well-structured final response in the same language as the user's request, noting any remaining next steps if applicable.",
+          "[/MCP Bridge Notice]",
+        ].join("\n");
+
+        const synthStartedAt = Date.now();
+        const synthRes = await this._dispatchPromptAndWait(
+          conversationId,
+          synthesisPrompt,
+          convProvider,
+          explicitTargetTabId
+        );
+        const synthDurationMs =
+          typeof synthRes.durationMs === "number" && synthRes.durationMs > 0
+            ? synthRes.durationMs
+            : Date.now() - synthStartedAt;
+        const synthThought = String(synthRes.thoughtText || "").trim();
+        const synthThoughtDurationMs =
+          typeof synthRes.thoughtDurationMs === "number" && synthRes.thoughtDurationMs > 0
+            ? synthRes.thoughtDurationMs
+            : undefined;
+        if (synthThought) totalThoughts += 1;
+        if (typeof synthRes.tokenCount === "number" && synthRes.tokenCount > 0) {
+          latestTokenCount = synthRes.tokenCount;
+        }
+        if (synthRes.tokenText) {
+          latestTokenText = String(synthRes.tokenText);
+        }
+
+        let finalCleanProse = stripMcpCallBlocks(synthRes.fullText || "");
+        if (!finalCleanProse) {
+          finalCleanProse = `Reached the maximum tool-call round limit (${maxToolRounds} rounds). All ${totalToolSteps} prior tool results are saved in the worklog above — expand to inspect details, or increase "Max tool rounds" in Run settings to continue.`;
+        }
+
+        const synthMsg = this.db.addMessage(conversationId, "assistant", finalCleanProse, {
+          round: synthRound,
+          cleanProse: finalCleanProse,
+          thought: synthThought,
+          thoughtDurationMs: synthThoughtDurationMs,
+          durationMs: synthDurationMs,
+          toolCallCount: 0,
+          synthesizedAfterMaxRounds: true,
+          maxToolRounds,
+          turnDurationMs: Date.now() - turnStartedAt,
+          totalToolSteps,
+          totalThoughts,
+          ...(latestTokenCount > 0 ? { tokenCount: latestTokenCount } : {}),
+          ...(latestTokenText ? { tokenText: latestTokenText } : {}),
+          model: synthRes.model || conv.model || "",
+        });
+        this.broadcastToClients({ type: "message_added", conversationId, message: synthMsg });
+      }
+
+      const totalElapsedMs = Date.now() - turnStartedAt;
+      this.activeRun = null;
+      this.broadcastToClients({
+        type: "run_finished",
+        conversationId,
+        error: null,
+        durationMs: totalElapsedMs,
+        steps: totalToolSteps,
+        thoughts: totalThoughts,
+        tokenCount: latestTokenCount,
+        tokenText: latestTokenText,
+      });
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      this.activeRun = null;
+      this.broadcastToClients({ type: "run_finished", conversationId, error: errMsg });
+      throw err;
+    }
+  }
+}
