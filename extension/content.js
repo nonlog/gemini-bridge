@@ -1344,10 +1344,10 @@
 
   // =========================================================================
   // =========================================================================
-  // Requirement 4: Lossless Non-Destructive Visual Folding (MutationObserver)
-  // Visually folds raw [MCP Bridge Instructions], @@MCP-CALL@@, and @@MCP-RESULT@@
-  // blocks in AI Studio Playground & Build into clickable M3 summary pills
-  // while keeping original Angular DOM nodes 100% intact for extraction.
+  // Requirement 4: Lossless Non-Destructive Bridge/Tagents Visual Rendering
+  // Renders raw [MCP Bridge Instructions], @@MCP-CALL@@, and @@MCP-RESULT@@
+  // blocks in AI Studio Playground & Build using Bridge's Tagents worklog
+  // card style while keeping original Angular DOM nodes 100% intact.
   // =========================================================================
   function ensureBridgeMaskStyles() {
     if (document.getElementById("gb-mcp-fold-styles")) return;
@@ -1355,61 +1355,146 @@
     st.id = "gb-mcp-fold-styles";
     st.textContent = `
       .gb-raw-folded { display: none !important; }
-      .gb-mcp-pill[data-mcp-bridge-mask="1"] {
-        display: inline-flex;
-        align-items: center;
-        gap: 8px;
+      .gb-tagents-wrap[data-mcp-bridge-mask="1"] {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        width: 100%;
         max-width: 100%;
         margin: 4px 0;
-        padding: 7px 12px;
-        border-radius: 12px;
-        border: 1px solid rgba(138, 180, 248, 0.24);
-        background: rgba(138, 180, 248, 0.08);
-        color: inherit;
         font-family: 'Google Sans Text', Roboto, system-ui, sans-serif;
+        color: inherit;
+        box-sizing: border-box;
+      }
+      .gb-tagents-row[data-mcp-bridge-mask="1"] {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        width: 100%;
+        padding: 8px 11px;
+        border-radius: 10px;
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        background: rgba(255, 255, 255, 0.04);
+        color: inherit;
         font-size: 12.5px;
         line-height: 1.35;
+        text-align: left;
         cursor: pointer;
         user-select: none;
+        box-sizing: border-box;
         transition: background 0.14s ease, border-color 0.14s ease;
       }
-      .gb-mcp-pill[data-mcp-bridge-mask="1"]:hover {
-        background: rgba(138, 180, 248, 0.15);
-        border-color: rgba(138, 180, 248, 0.42);
+      @media (prefers-color-scheme: light) {
+        .gb-tagents-row[data-mcp-bridge-mask="1"] {
+          border-color: rgba(15, 23, 42, 0.12);
+          background: rgba(15, 23, 42, 0.04);
+        }
       }
-      .gb-mcp-pill[data-mcp-bridge-mask="1"].is-result {
-        border-color: rgba(52, 168, 83, 0.3);
-        background: rgba(52, 168, 83, 0.09);
+      .gb-tagents-row[data-mcp-bridge-mask="1"]:hover {
+        background: rgba(138, 180, 248, 0.1);
+        border-color: rgba(138, 180, 248, 0.34);
       }
-      .gb-mcp-pill[data-mcp-bridge-mask="1"].is-result:hover {
-        background: rgba(52, 168, 83, 0.16);
-      }
-      .gb-mcp-pill[data-mcp-bridge-mask="1"].is-boot {
-        border-color: rgba(154, 160, 166, 0.28);
-        background: rgba(154, 160, 166, 0.08);
-      }
-      .gb-mcp-pill-dot {
-        width: 7px;
-        height: 7px;
-        border-radius: 50%;
-        background: #8ab4f8;
+      .gb-tagents-status {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 16px;
+        height: 16px;
+        font-size: 13px;
+        font-weight: 700;
         flex-shrink: 0;
       }
-      .gb-mcp-pill.is-result .gb-mcp-pill-dot { background: #34a853; }
-      .gb-mcp-pill.is-boot .gb-mcp-pill-dot { background: #9aa0a6; }
-      .gb-mcp-pill-title {
+      .gb-tagents-status.ok { color: #34a853; }
+      .gb-tagents-status.err { color: #ea4335; }
+      .gb-tagents-status.call { color: #8ab4f8; }
+      .gb-tagents-status.boot { color: #9aa0a6; }
+      .gb-tagents-term {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 18px;
+        height: 16px;
+        border-radius: 4px;
+        border: 1px solid currentColor;
+        opacity: 0.72;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 9.5px;
+        font-weight: 700;
+        flex-shrink: 0;
+      }
+      .gb-tagents-summary {
+        flex: 1;
+        min-width: 0;
         font-weight: 500;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
       }
-      .gb-mcp-pill-meta {
-        opacity: 0.72;
+      .gb-tagents-dur {
         font-size: 11.5px;
+        opacity: 0.65;
+        font-variant-numeric: tabular-nums;
         flex-shrink: 0;
       }
+      .gb-tagents-chev {
+        font-size: 14px;
+        opacity: 0.6;
+        transition: transform 0.16s ease;
+        flex-shrink: 0;
+      }
+      .gb-tagents-row.expanded .gb-tagents-chev {
+        transform: rotate(90deg);
+      }
+      .gb-tagents-body[data-mcp-bridge-mask="1"] {
+        display: none;
+        flex-direction: column;
+        gap: 6px;
+        padding: 8px 10px;
+        border-radius: 10px;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        background: rgba(0, 0, 0, 0.22);
+        max-height: 360px;
+        overflow: auto;
+        box-sizing: border-box;
+      }
+      .gb-tagents-body.open {
+        display: flex;
+      }
+      .gb-tagents-item {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        padding-bottom: 6px;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+      }
+      .gb-tagents-item:last-child {
+        padding-bottom: 0;
+        border-bottom: none;
+      }
+      .gb-tagents-item-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        font-size: 12px;
+        font-weight: 500;
+      }
+      .gb-tagents-pre {
+        margin: 0;
+        padding: 6px 8px;
+        border-radius: 6px;
+        background: rgba(0, 0, 0, 0.28);
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 11px;
+        line-height: 1.45;
+        white-space: pre-wrap;
+        word-break: break-word;
+        max-height: 180px;
+        overflow: auto;
+        opacity: 0.9;
+      }
       .gb-mcp-user-preview[data-mcp-bridge-mask="1"] {
-        margin-top: 6px;
+        margin-top: 2px;
         white-space: pre-wrap;
         word-break: break-word;
         font-size: 13.5px;
@@ -1419,45 +1504,192 @@
     (document.head || document.documentElement)?.appendChild(st);
   }
 
-  function summarizeMcpCallLabel(rawText) {
-    const names = [];
-    const re = /"server"\s*:\s*"([^"]+)"[\s\S]{0,160}?"tool"\s*:\s*"([^"]+)"/g;
-    let m;
-    while ((m = re.exec(rawText)) !== null) {
-      names.push(`${m[1]}.${m[2]}`);
-      if (names.length >= 3) break;
-    }
-    if (names.length > 0) return `MCP Call · ${names.join(", ")}`;
-    return "MCP Tool Call";
+  function formatDurationShort(ms) {
+    const n = Number(ms);
+    if (!Number.isFinite(n) || n <= 0) return "";
+    if (n < 1000) return `${Math.round(n)}ms`;
+    if (n < 60000) return `${(n / 1000).toFixed(1)}s`;
+    const m = Math.floor(n / 60000);
+    const s = Math.round((n % 60000) / 1000);
+    return `${m}m ${s}s`;
   }
 
-  function attachFoldPill(targetEl, kind, title, metaText, userPreviewText = "") {
+  function summarizeToolActions(entries, verbMode = "past") {
+    if (!entries || entries.length === 0) return verbMode === "past" ? "Completed MCP tool step" : "Calling MCP tool";
+    let cmds = 0;
+    let reads = 0;
+    let edits = 0;
+    let searches = 0;
+    const otherNames = [];
+    for (const e of entries) {
+      const t = String(e.tool || "").toLowerCase();
+      if (/run_command|exec_command|run_checks|run_vps|run_pc/.test(t)) cmds += 1;
+      else if (/read_file|read_slices|quick_outline|view_file|read_vps|read_pc/.test(t)) reads += 1;
+      else if (/apply_edits|edit_file|write_file|file_edit|write_vps|write_pc/.test(t)) edits += 1;
+      else if (/search|describe|list_dir|skills/.test(t)) searches += 1;
+      else otherNames.push(e.server && e.tool ? `${e.server}.${e.tool}` : e.tool || e.server || "tool");
+    }
+    const parts = [];
+    if (cmds) parts.push(verbMode === "past" ? `Ran ${cmds} ${cmds === 1 ? "command" : "commands"}` : `Run ${cmds} ${cmds === 1 ? "command" : "commands"}`);
+    if (reads) parts.push(verbMode === "past" ? `read ${reads} ${reads === 1 ? "file" : "files"}` : `read ${reads} ${reads === 1 ? "file" : "files"}`);
+    if (edits) parts.push(verbMode === "past" ? `edited ${edits} ${edits === 1 ? "file" : "files"}` : `edit ${edits} ${edits === 1 ? "file" : "files"}`);
+    if (searches) parts.push(verbMode === "past" ? `${searches} ${searches === 1 ? "search" : "searches"}` : `${searches} ${searches === 1 ? "search" : "searches"}`);
+    if (otherNames.length > 0) parts.push(otherNames.slice(0, 2).join(", ") + (otherNames.length > 2 ? ` +${otherNames.length - 2}` : ""));
+    const joined = parts.join(", ");
+    return joined ? joined[0].toUpperCase() + joined.slice(1) : `${entries.length} MCP step(s)`;
+  }
+
+  function parseMcpResultEntries(rawText) {
+    const entries = [];
+    const blockRe = /@@MCP-RESULT@@\s*([\s\S]*?)(?:@@END-MCP-RESULT@@|(?=@@MCP-RESULT@@)|$)/g;
+    let m;
+    while ((m = blockRe.exec(rawText)) !== null) {
+      const chunk = m[1].trim();
+      if (!chunk) continue;
+      let parsed = null;
+      try {
+        parsed = JSON.parse(chunk);
+      } catch (_) {
+        const srvM = chunk.match(/"server"\s*:\s*"([^"]+)"/);
+        const toolM = chunk.match(/"tool"\s*:\s*"([^"]+)"/);
+        const okM = chunk.match(/"ok"\s*:\s*(true|false)/);
+        const durM = chunk.match(/"durationMs"\s*:\s*(\d+)/);
+        parsed = {
+          server: srvM ? srvM[1] : "",
+          tool: toolM ? toolM[1] : "tool",
+          ok: okM ? okM[1] === "true" : true,
+          durationMs: durM ? Number(durM[1]) : 0,
+          result: chunk.slice(0, 1500),
+        };
+      }
+      if (parsed) {
+        entries.push({
+          server: String(parsed.server || ""),
+          tool: String(parsed.tool || "tool"),
+          ok: parsed.ok !== false,
+          durationMs: Number(parsed.durationMs || 0),
+          preview:
+            typeof parsed.error === "string" && parsed.error
+              ? `Error: ${parsed.error}`
+              : typeof parsed.result === "string"
+              ? parsed.result
+              : JSON.stringify(parsed.result ?? parsed, null, 2),
+        });
+      }
+    }
+    // Handle truncated tail bubbles that only contain @@END-MCP-RESULT@@ without opening tag
+    if (entries.length === 0 && rawText.includes("@@END-MCP-RESULT@@")) {
+      const srvM = rawText.match(/"server"\s*:\s*"([^"]+)"/);
+      const toolM = rawText.match(/"tool"\s*:\s*"([^"]+)"/);
+      entries.push({
+        server: srvM ? srvM[1] : "mcp",
+        tool: toolM ? toolM[1] : "result",
+        ok: !/"ok"\s*:\s*false/.test(rawText),
+        durationMs: 0,
+        preview: rawText.slice(0, 1800),
+      });
+    }
+    return entries;
+  }
+
+  function parseMcpCallEntries(rawText) {
+    const entries = [];
+    const blockRe = /@@MCP-CALL@@\s*([\s\S]*?)(?:@@END-MCP-CALL@@|@@END_MCP_CALL@@|@@\/MCP-CALL@@|$)/g;
+    let m;
+    while ((m = blockRe.exec(rawText)) !== null) {
+      const chunk = m[1].trim();
+      if (!chunk) continue;
+      try {
+        const obj = JSON.parse(chunk);
+        entries.push({
+          server: String(obj.server || ""),
+          tool: String(obj.tool || "tool"),
+          ok: true,
+          durationMs: 0,
+          preview: JSON.stringify(obj.arguments ?? obj, null, 2),
+        });
+      } catch (_) {
+        const srvM = chunk.match(/"server"\s*:\s*"([^"]+)"/);
+        const toolM = chunk.match(/"tool"\s*:\s*"([^"]+)"/);
+        entries.push({
+          server: srvM ? srvM[1] : "",
+          tool: toolM ? toolM[1] : "tool",
+          ok: true,
+          durationMs: 0,
+          preview: chunk.slice(0, 1200),
+        });
+      }
+    }
+    return entries;
+  }
+
+  function attachTagentsCard(targetEl, kind, summaryText, durText, entries = [], userPreviewText = "") {
     if (!targetEl || targetEl.dataset.gbFoldBound === "1") return;
     targetEl.dataset.gbFoldBound = "1";
     targetEl.classList.add("gb-raw-folded");
 
     const wrap = document.createElement("div");
     wrap.setAttribute("data-mcp-bridge-mask", "1");
-    wrap.style.display = "flex";
-    wrap.style.flexDirection = "column";
-    wrap.style.alignItems = "flex-start";
+    wrap.className = "gb-tagents-wrap";
 
-    const pill = document.createElement("button");
-    pill.type = "button";
-    pill.setAttribute("data-mcp-bridge-mask", "1");
-    pill.className = `gb-mcp-pill ${kind === "result" ? "is-result" : kind === "boot" ? "is-boot" : "is-call"}`;
-    pill.innerHTML = `<span class="gb-mcp-pill-dot"></span><span class="gb-mcp-pill-title"></span><span class="gb-mcp-pill-meta"></span>`;
-    pill.querySelector(".gb-mcp-pill-title").textContent = title;
-    const metaEl = pill.querySelector(".gb-mcp-pill-meta");
-    metaEl.textContent = `${metaText ? metaText + " · " : ""}Show`;
+    const allOk = entries.length === 0 || entries.every((e) => e.ok !== false);
+    const statusCls = kind === "result" ? (allOk ? "ok" : "err") : kind === "boot" ? "boot" : "call";
+    const statusGlyph = kind === "result" ? (allOk ? "✓" : "✕") : kind === "boot" ? "⚙" : "⚡";
 
-    pill.addEventListener("click", (ev) => {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.setAttribute("data-mcp-bridge-mask", "1");
+    row.className = "gb-tagents-row";
+    row.innerHTML =
+      `<span class="gb-tagents-status ${statusCls}">${statusGlyph}</span>` +
+      `<span class="gb-tagents-term">&gt;_</span>` +
+      `<span class="gb-tagents-summary"></span>` +
+      (durText ? `<span class="gb-tagents-dur"></span>` : "") +
+      `<span class="gb-tagents-chev">›</span>`;
+    row.querySelector(".gb-tagents-summary").textContent = summaryText;
+    if (durText) row.querySelector(".gb-tagents-dur").textContent = durText;
+
+    const body = document.createElement("div");
+    body.setAttribute("data-mcp-bridge-mask", "1");
+    body.className = "gb-tagents-body";
+
+    if (entries.length > 0) {
+      for (const e of entries) {
+        const item = document.createElement("div");
+        item.className = "gb-tagents-item";
+        const head = document.createElement("div");
+        head.className = "gb-tagents-item-head";
+        const left = document.createElement("span");
+        left.textContent = `${e.ok === false ? "✕" : "✓"} ${e.server ? `${e.server}.` : ""}${e.tool}`;
+        head.appendChild(left);
+        if (e.durationMs > 0) {
+          const right = document.createElement("span");
+          right.className = "gb-tagents-dur";
+          right.textContent = formatDurationShort(e.durationMs);
+          head.appendChild(right);
+        }
+        const pre = document.createElement("pre");
+        pre.className = "gb-tagents-pre";
+        const previewStr = String(e.preview || "");
+        pre.textContent = previewStr.length > 2600 ? previewStr.slice(0, 2600) + "\n… (truncated)" : previewStr;
+        item.appendChild(head);
+        item.appendChild(pre);
+        body.appendChild(item);
+      }
+    }
+
+    row.addEventListener("click", (ev) => {
       ev.stopPropagation();
-      const expanded = !targetEl.classList.toggle("gb-raw-folded");
-      metaEl.textContent = `${metaText ? metaText + " · " : ""}${expanded ? "Hide" : "Show"}`;
+      const willOpen = !row.classList.toggle("expanded");
+      if (entries.length > 0) {
+        body.classList.toggle("open", !willOpen);
+      } else {
+        targetEl.classList.toggle("gb-raw-folded", willOpen);
+      }
     });
 
-    wrap.appendChild(pill);
+    wrap.appendChild(row);
+    if (entries.length > 0) wrap.appendChild(body);
     if (userPreviewText) {
       const prev = document.createElement("div");
       prev.setAttribute("data-mcp-bridge-mask", "1");
@@ -1474,34 +1706,43 @@
     try {
       ensureBridgeMaskStyles();
 
-      // 1. Fold model @@MCP-CALL@@ code blocks (works in both Playground & Build)
+      // 1. Render model @@MCP-CALL@@ code blocks in Tagents style (Playground & Build)
       document.querySelectorAll("ms-code-block, pre").forEach((block) => {
         if (block.dataset.gbFoldBound === "1" || block.closest('[data-gb-fold-bound="1"]')) return;
         if (block.tagName === "PRE" && block.closest("ms-code-block")) return;
         const txt = block.textContent || "";
         if (!txt.includes("@@MCP-CALL@@")) return;
-        const label = summarizeMcpCallLabel(txt);
-        attachFoldPill(block, "call", label, `${Math.max(1, Math.round(txt.length / 100) / 10)}k`);
+        const entries = parseMcpCallEntries(txt);
+        const summary = summarizeToolActions(entries, "call");
+        attachTagentsCard(block, "call", summary, "", entries);
       });
 
-      // 2. Fold user @@MCP-RESULT@@ and [MCP Bridge Instructions] bubbles
+      // 2. Render user @@MCP-RESULT@@ and [MCP Bridge Instructions] bubbles in Tagents style (Playground & Build)
       const userContainers = document.querySelectorAll(
-        "ms-chat-turn [data-turn-role='User'] .turn-content, ms-chat-turn.user-turn .turn-content, ms-code-assistant-chat .user-message, ms-code-assistant-chat .user-turn, ms-code-assistant-chat ms-chat-turn, ms-text-chunk, .user-prompt-container"
+        "ms-code-assistant-chat .bubble.user, ms-code-assistant-chat .bubble, ms-chat-turn [data-turn-role='User'] .turn-content, ms-chat-turn.user-turn .turn-content, [data-turn-role='User'] .turn-content, ms-text-chunk, .user-prompt-container"
       );
       userContainers.forEach((node) => {
         if (node.dataset.gbFoldBound === "1" || node.closest('[data-gb-fold-bound="1"]')) return;
-        if (node.querySelector("ms-code-block, [data-mcp-bridge-mask='1']")) return;
+        if (node.querySelector("ms-code-block, [data-mcp-bridge-mask='1'], [data-gb-fold-bound='1']")) return;
         const txt = (node.textContent || "").trim();
         if (!txt || txt.length < 24) return;
         if (txt.includes("@@MCP-RESULT@@") || txt.includes("@@END-MCP-RESULT@@")) {
-          const count = (txt.match(/"id"\s*:/g) || []).length || 1;
-          attachFoldPill(node, "result", `MCP Result (${count})`, `${Math.max(1, Math.round(txt.length / 100) / 10)}k`);
+          const entries = parseMcpResultEntries(txt);
+          const totalMs = entries.reduce((sum, e) => sum + (Number(e.durationMs) || 0), 0);
+          const summary = summarizeToolActions(entries, "past");
+          attachTagentsCard(node, "result", summary, formatDurationShort(totalMs), entries);
           return;
         }
-        if (txt.startsWith("[MCP Bridge Instructions]") || txt.startsWith("[MCP Bridge Toolset Updated]") || txt.startsWith("[System Instructions]")) {
+        if (
+          txt.startsWith("[MCP Bridge Instructions]") ||
+          txt.startsWith("[MCP Bridge Toolset Updated]") ||
+          txt.startsWith("[System Instructions]")
+        ) {
           const reqIdx = txt.lastIndexOf("User request:");
           const userPreview = reqIdx >= 0 ? txt.slice(reqIdx + "User request:".length).trim() : "";
-          attachFoldPill(node, "boot", "MCP Bridge Prompt", `${Math.max(1, Math.round(txt.length / 100) / 10)}k`, userPreview);
+          const toolCount = (txt.match(/^\s*-\s+[a-zA-Z0-9_.-]+\(/gm) || []).length;
+          const summary = toolCount > 0 ? `MCP Bridge Instructions · ${toolCount} tools` : "MCP Bridge Instructions";
+          attachTagentsCard(node, "boot", summary, "", [], userPreview);
         }
       });
     } catch (_) {}
