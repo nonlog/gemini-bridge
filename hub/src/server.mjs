@@ -324,6 +324,35 @@ export async function createHubServer(options = {}) {
       ready: Boolean(msg.ready),
       busy: Boolean(msg.busy),
     };
+
+    // Opportunistically upgrade active conversation title when AI Studio / Gemini finishes asynchronous auto-naming!
+    const liveUrl = extensionState.url || "";
+    const rawPageTitle = String(msg.title || "")
+      .replace(/\s*[-|·]\s*Google\s+(?:AI\s+Studio|Gemini).*$/i, "")
+      .replace(/\b(?:edit|more_vert|lock|share|check)\b/gi, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    const isUsableTitle =
+      rawPageTitle &&
+      !/^(?:new\s+chat|untitled(?:\s+prompt|\s+app)?|google\s+ai\s+studio|ai\s+studio|google\s+gemini|gemini|build|playground)$/i.test(
+        rawPageTitle
+      ) &&
+      !/^mcp\s+bridge\b/i.test(rawPageTitle);
+    if (isUsableTitle && isConcreteAiStudioSessionUrl(liveUrl)) {
+      const matched = db.findConversationByAiStudioUrl(liveUrl);
+      if (matched) {
+        const curT = String(matched.title || "").trim();
+        const shouldReplace =
+          !curT ||
+          /^(?:new\s+chat|新对话|untitled(?:\s+prompt|\s+app)?|gemini(?:\s+chat)?|ai\s+studio(?:\s+chat)?)$/i.test(curT) ||
+          curT.endsWith("…") ||
+          curT.length >= 36;
+        if (shouldReplace && curT !== rawPageTitle) {
+          const updated = db.updateConversation(matched.id, { title: rawPageTitle.slice(0, 80), touch: false });
+          if (updated) broadcastToClients({ type: "conversation_updated", conversation: updated });
+        }
+      }
+    }
   }
 
   const orchestrator = new BridgeOrchestrator({

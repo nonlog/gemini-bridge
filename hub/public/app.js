@@ -1951,14 +1951,14 @@
     const activeModel = ext.model || (activeProvider === "gemini" ? "Gemini Pro" : "Gemini 4 Neon");
     const offline = !ext.connected && !ext.reconnecting;
 
-    // Top-left dynamic brand & composer styling
+    // Top-left brand & document title: always "Gemini Bridge"
     if (brandSubTitle) {
-      brandSubTitle.textContent = activeProvider === "gemini" ? "Gemini" : "AI Studio";
+      brandSubTitle.textContent = "Bridge";
     }
     if (newPromptBtnLabel) {
       newPromptBtnLabel.textContent = activeProvider === "gemini" ? "New chat" : "New prompt";
     }
-    document.title = activeProvider === "gemini" ? "Google Gemini" : "Google AI Studio";
+    document.title = "Gemini Bridge";
     if (promptTextarea) {
       const ph = isBuildMode
         ? "Describe an app or type @ for skills & connectors"
@@ -1969,44 +1969,41 @@
     }
     syncRightToggleActiveState();
 
-    // Real Google Account Avatar + Email + Connection Status in Left Rail Footer
+    // Concise Google Account Avatar + Username + Active Workspace in Left Rail Footer
     const provInfo = ext.providers?.[activeProvider] || {};
     const email = ext.accountEmail || provInfo.accountEmail || "";
     const accName = ext.accountName || provInfo.accountName || "";
     const avatar = ext.accountAvatar || provInfo.accountAvatar || "";
     const tier = ext.accountTier || provInfo.accountTier || "";
-    const provLabel = activeProvider === "gemini" ? "Gemini Web" : "AI Studio";
-    const isDefaultAcct = Boolean(
-      email &&
-        hubSettings.defaultAccountEmail &&
-        email.toLowerCase() === String(hubSettings.defaultAccountEmail).toLowerCase()
-    );
-    const defaultSuffix = isDefaultAcct ? " · Default" : "";
+    const modeShort =
+      activeProvider === "gemini"
+        ? "Gemini Web"
+        : activeMode === "apps"
+        ? "Build"
+        : "Playground";
 
     if (ext.connected && ext.ready) {
       chromeDot.className = "status-dot avatar-status-dot " + (ext.temporaryChat || ext.legacyMcpDetected ? "warn" : "ok");
-      chromeText.textContent =
-        (ext.busy || isRunning ? `${provLabel} · Running` : `${provLabel} · Ready`) + defaultSuffix;
+      chromeText.textContent = modeShort;
     } else if (ext.reconnecting || (activeRun && activeRun.reconnecting)) {
       chromeDot.className = "status-dot avatar-status-dot warn";
       chromeText.textContent = "Reconnecting…";
     } else if (ext.connected) {
       chromeDot.className = "status-dot avatar-status-dot warn";
-      chromeText.textContent = `${provLabel} · Auto-opens on send${defaultSuffix}`;
+      chromeText.textContent = modeShort;
     } else {
       chromeDot.className = "status-dot avatar-status-dot err";
-      chromeText.textContent = "Chrome extension offline";
+      chromeText.textContent = "Offline";
     }
 
     if (accountEmailText) {
-      accountEmailText.textContent = email
-        ? accName
-          ? `${accName} (${email})`
-          : email
+      const displayName = accName || (email ? email.split("@")[0] : "");
+      accountEmailText.textContent = displayName
+        ? displayName
         : ext.connected
-        ? `${provLabel} connected`
-        : "Chrome extension disconnected";
-      accountEmailText.title = email ? `${email} — click to switch account or pin default` : "Manage Google Accounts";
+        ? "Connected"
+        : "Disconnected";
+      accountEmailText.title = email ? `${accName ? `${accName} <${email}>` : email} — click to switch account` : "Manage Google Accounts";
     }
     if (accountAvatarImg && accountAvatarFallback) {
       const initial = email ? email[0].toUpperCase() : activeProvider === "gemini" ? "G" : "A";

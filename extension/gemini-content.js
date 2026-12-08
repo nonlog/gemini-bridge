@@ -1715,6 +1715,7 @@
           temporaryChat: detectTemporaryChat(),
           legacyMcpDetected: false,
           turnCount: turns.length,
+          title: cleanGeminiDocumentTitle(),
         };
         rememberCompletedTurn(requestId, completePayload);
         updateFloatingBar();

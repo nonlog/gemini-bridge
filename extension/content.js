@@ -2537,6 +2537,7 @@
           tokenCount: tok.tokenCount,
           tokenText: tok.tokenText,
           url: location.href,
+          title: cleanStudioDocumentTitle(),
           model: detectCurrentModel(mode),
           subMode: detectSubMode(mode),
           accountEmail: acct.accountEmail,

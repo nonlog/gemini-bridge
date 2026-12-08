@@ -950,8 +950,14 @@ async function ensureBridgeTabGroup(tabId, defaultCollapsed = true) {
     if (!chrome.tabGroups || typeof chrome.tabs.group !== "function") return;
     const tab = await chrome.tabs.get(tabId);
     if (!tab || tab.pinned) return;
+
+    // Place Bridge group at the very top of unpinned tabs (right after pinned tabs, like OpenCode Browse)
+    const pinnedTabs = await chrome.tabs.query({ windowId: tab.windowId, pinned: true }).catch(() => []);
+    const topIndex = Array.isArray(pinnedTabs) ? pinnedTabs.length : 0;
+
     const existingGroups = await chrome.tabGroups.query({ title: "Bridge", windowId: tab.windowId });
     const targetGroup = existingGroups && existingGroups.length > 0 ? existingGroups[0] : null;
+    let groupId = targetGroup ? targetGroup.id : null;
     if (targetGroup) {
       if (tab.groupId !== targetGroup.id) {
         await chrome.tabs.group({ groupId: targetGroup.id, tabIds: [tabId] });
@@ -960,12 +966,16 @@ async function ensureBridgeTabGroup(tabId, defaultCollapsed = true) {
         await chrome.tabGroups.update(targetGroup.id, { collapsed: true });
       }
     } else {
-      const groupId = await chrome.tabs.group({ tabIds: [tabId] });
+      groupId = await chrome.tabs.group({ tabIds: [tabId] });
       await chrome.tabGroups.update(groupId, {
         title: "Bridge",
         color: "blue",
         collapsed: Boolean(defaultCollapsed && !tab.active),
       });
+    }
+
+    if (groupId !== null && typeof chrome.tabGroups.move === "function") {
+      await chrome.tabGroups.move(groupId, { index: topIndex }).catch(() => {});
     }
   } catch (_) {}
 }

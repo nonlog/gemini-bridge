@@ -531,7 +531,12 @@ export class BridgeDb {
       if (existing) {
         const patch = { touch: false };
         let needPatch = false;
-        if (cleanTitle && !isGenericTitle(cleanTitle) && isGenericTitle(existing.title)) {
+        const isPromptDump =
+          isGenericTitle(existing.title) ||
+          String(existing.title || "").endsWith("…") ||
+          String(existing.title || "").length >= 36;
+        const isBridgeNoise = /^mcp\s+bridge\b/i.test(cleanTitle);
+        if (cleanTitle && !isGenericTitle(cleanTitle) && !isBridgeNoise && isPromptDump && cleanTitle !== existing.title) {
           patch.title = cleanTitle;
           needPatch = true;
         }

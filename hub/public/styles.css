@@ -303,6 +303,14 @@ button, input, select, textarea {
   flex-shrink: 0;
 }
 
+.brand-logo-img {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
 /* --- 3-Column Studio Shell (Natural Document Scroll for Native Chrome Pull-to-Refresh) --- */
 .studio-shell {
   --stage-left: var(--left-rail-w);

@@ -1225,9 +1225,32 @@ export class BridgeOrchestrator {
     const initialAttachments = Array.isArray(options.attachments) ? options.attachments : [];
     const attachmentMetas = Array.isArray(options.attachmentMetas) ? options.attachmentMetas : [];
 
-    if (conv.title === "New chat" || conv.title === "新对话" || conv.title === "Untitled prompt") {
+    const deriveCleanInitialTitle = (rawText, fallback) => {
+      let s = String(rawText || "")
+        .replace(/```[\s\S]*?```/g, " ")
+        .replace(/https?:\/\/\S+/g, " ")
+        .replace(/(?:^|\s)@[a-zA-Z0-9_.:-]+/g, " ")
+        .replace(/[#*`>_~|]+/g, " ")
+        .replace(/---+/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (!s) return fallback;
+      // Prefer the first meaningful clause/sentence rather than an awkward mid-word slice
+      const firstClause = s.split(/[。！？!?\n；;]/)[0].trim() || s;
+      const clipped = firstClause.length > 32 ? firstClause.slice(0, 32).trim() + "…" : firstClause;
+      return clipped || fallback;
+    };
+
+    const isPlaceholderConvTitle = (t) =>
+      /^(?:new\s+chat|新对话|untitled(?:\s+prompt|\s+app)?|gemini(?:\s+chat)?|ai\s+studio(?:\s+chat)?)$/i.test(
+        String(t || "").trim()
+      );
+
+    let initialAutoSlug = "";
+    if (isPlaceholderConvTitle(conv.title)) {
       const fallbackAttTitle = attachmentMetas[0]?.name ? `Attachment: ${attachmentMetas[0].name}` : "New chat";
-      const shortTitle = userText.replace(/\s+/g, " ").trim().slice(0, 42) || fallbackAttTitle;
+      const shortTitle = deriveCleanInitialTitle(userText, fallbackAttTitle);
+      initialAutoSlug = shortTitle;
       conv = this.db.updateConversation(conversationId, { title: shortTitle });
       this.broadcastToClients({ type: "conversation_updated", conversation: conv });
     }
@@ -1436,6 +1459,28 @@ export class BridgeOrchestrator {
         }
         if (turnRes.model && turnRes.model !== conv.model) {
           patch.model = turnRes.model;
+        }
+        if (turnRes.title) {
+          const cleanOfficial = String(turnRes.title)
+            .replace(/\s*[-|·]\s*Google\s+(?:AI\s+Studio|Gemini).*$/i, "")
+            .replace(/\b(?:edit|more_vert|lock|share|check)\b/gi, "")
+            .replace(/\s+/g, " ")
+            .trim();
+          const isBadOfficial =
+            !cleanOfficial ||
+            /^(?:new\s+chat|untitled(?:\s+prompt|\s+app)?|google\s+ai\s+studio|ai\s+studio|google\s+gemini|gemini|build|playground)$/i.test(
+              cleanOfficial
+            ) ||
+            /^mcp\s+bridge\b/i.test(cleanOfficial);
+          const curTitle = String(conv.title || "").trim();
+          const canUpgradeTitle =
+            isPlaceholderConvTitle(curTitle) ||
+            (initialAutoSlug && curTitle === initialAutoSlug) ||
+            curTitle.endsWith("…") ||
+            curTitle.length >= 36;
+          if (!isBadOfficial && canUpgradeTitle && cleanOfficial !== curTitle) {
+            patch.title = cleanOfficial.slice(0, 80);
+          }
         }
         if (Object.keys(patch).length > 0) {
           conv = this.db.updateConversation(conversationId, patch);

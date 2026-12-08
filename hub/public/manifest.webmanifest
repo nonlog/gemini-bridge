@@ -1,6 +1,6 @@
 {
-  "name": "Google AI Studio Bridge",
-  "short_name": "AI Studio",
+  "name": "Gemini Bridge",
+  "short_name": "Gemini Bridge",
   "description": "Remote MCP Hub & M3 Workspace for Google AI Studio and Gemini",
   "start_url": "/",
   "display": "standalone",
