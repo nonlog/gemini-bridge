@@ -12,6 +12,7 @@
   "permissions": [
     "storage",
     "tabs",
+    "tabGroups",
     "scripting",
     "alarms"
   ],

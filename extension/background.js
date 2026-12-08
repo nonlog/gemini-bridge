@@ -423,30 +423,42 @@ function buildStatusPayload(type = "bridge_status") {
 }
 
 function updateBadge() {
+  try {
+    chrome.action.setBadgeTextColor?.({ color: "#ffffff" });
+  } catch (_) {}
+
   if (!settings.enabled) {
-    chrome.action.setBadgeText({ text: "OFF" });
+    chrome.action.setBadgeText({ text: "•" });
     chrome.action.setBadgeBackgroundColor({ color: "#5f6368" });
     return;
   }
   if (!wsConnected) {
-    chrome.action.setBadgeText({ text: "REC" });
+    chrome.action.setBadgeText({ text: "●" });
     chrome.action.setBadgeBackgroundColor({ color: "#d93025" });
     return;
   }
+
+  let busyCount = 0;
+  for (const st of tabStates.values()) {
+    if (st && st.busy) busyCount += 1;
+  }
+  if (busyCount > 0) {
+    chrome.action.setBadgeText({ text: String(busyCount) });
+    chrome.action.setBadgeBackgroundColor({ color: "#0b57d0" });
+    return;
+  }
+
   const target = pickTargetTab();
   if (target && target.ready) {
-    if (target.busy) {
-      chrome.action.setBadgeText({ text: "RUN" });
-      chrome.action.setBadgeBackgroundColor({ color: "#0b57d0" });
-    } else if (target.temporaryChat || target.legacyMcpDetected) {
-      chrome.action.setBadgeText({ text: "WRN" });
+    if (target.temporaryChat || target.legacyMcpDetected) {
+      chrome.action.setBadgeText({ text: "●" });
       chrome.action.setBadgeBackgroundColor({ color: "#e37400" });
     } else {
-      chrome.action.setBadgeText({ text: "ON" });
+      chrome.action.setBadgeText({ text: "●" });
       chrome.action.setBadgeBackgroundColor({ color: "#188038" });
     }
   } else {
-    chrome.action.setBadgeText({ text: "TAB" });
+    chrome.action.setBadgeText({ text: "●" });
     chrome.action.setBadgeBackgroundColor({ color: "#e37400" });
   }
 }
@@ -928,6 +940,31 @@ function defaultHomeUrlForProvider(provider, mode = "chat", accountEmail = "", e
   return `${AISTUDIO_ORIGIN}${prefix}${route}`;
 }
 
+async function ensureBridgeTabGroup(tabId, defaultCollapsed = true) {
+  if (!tabId || !chrome.tabGroups || typeof chrome.tabs.group !== "function") return;
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    if (!tab || tab.pinned) return;
+    const existingGroups = await chrome.tabGroups.query({ title: "Bridge", windowId: tab.windowId });
+    const targetGroup = existingGroups && existingGroups.length > 0 ? existingGroups[0] : null;
+    if (targetGroup) {
+      if (tab.groupId !== targetGroup.id) {
+        await chrome.tabs.group({ groupId: targetGroup.id, tabIds: [tabId] });
+      }
+      if (defaultCollapsed && !tab.active && !targetGroup.collapsed) {
+        await chrome.tabGroups.update(targetGroup.id, { collapsed: true });
+      }
+    } else {
+      const groupId = await chrome.tabs.group({ tabIds: [tabId] });
+      await chrome.tabGroups.update(groupId, {
+        title: "Bridge",
+        color: "blue",
+        collapsed: Boolean(defaultCollapsed && !tab.active),
+      });
+    }
+  } catch (_) {}
+}
+
 async function ensureTargetTabId(provider, initialUrlIfMissing = null) {
   const prov = provider === "gemini" ? "gemini" : "aistudio";
 
@@ -945,6 +982,7 @@ async function ensureTargetTabId(provider, initialUrlIfMissing = null) {
     try {
       const t = await chrome.tabs.get(dedicatedTabIds[prov]);
       if (t && t.id && detectProviderFromUrl(t.url) === prov) {
+        await ensureBridgeTabGroup(t.id, true);
         return t.id;
       }
       dedicatedTabIds[prov] = null;
@@ -962,6 +1000,7 @@ async function ensureTargetTabId(provider, initialUrlIfMissing = null) {
   if (created.id) {
     dedicatedTabIds[prov] = created.id;
     persistDedicatedTabIds();
+    await ensureBridgeTabGroup(created.id, true);
   }
   return created.id || null;
 }

@@ -1117,6 +1117,7 @@
     if (node.nodeType !== Node.ELEMENT_NODE) return "";
 
     const el = /** @type {HTMLElement} */ (node);
+    if (el.hasAttribute && el.hasAttribute("data-mcp-bridge-mask")) return "";
     if (shouldSkipSubtree(el)) return "";
 
     const tag = el.tagName.toUpperCase();
@@ -1342,42 +1343,187 @@
   }
 
   // =========================================================================
-  // Requirement 4: Lossless Non-Destructive DOM Masking (MutationObserver)
-  // Keeps Angular child nodes 100% attached in place while replacing ugly
-  // [MCP Bridge Instructions], @@MCP-CALL@@, and @@MCP-RESULT@@ walls with
-  // clickable Google Material 3 pills.
   // =========================================================================
-  function purgeLegacyDomArtifacts() {
-    try {
-      document.getElementById("aistudio-remote-bridge-bar")?.remove();
-      document.getElementById("gemini-remote-bridge-bar")?.remove();
-      document.getElementById("aistudio-bridge-mask-style")?.remove();
-      document.getElementById("gemini-bridge-mask-styles")?.remove();
-      document.querySelectorAll('[data-mcp-bridge-mask="1"]').forEach((el) => el.remove());
-      document.querySelectorAll('[data-mcp-bridge-masked-host="1"]').forEach((el) => {
-        el.removeAttribute("data-mcp-bridge-masked-host");
-        delete el.__bridgeRawText;
-      });
-      if (!document.getElementById("mcp-bridge-clean-v3")) {
-        const st = document.createElement("style");
-        st.id = "mcp-bridge-clean-v3";
-        st.textContent = [
-          "#aistudio-remote-bridge-bar, #gemini-remote-bridge-bar,",
-          ".ab-mask-view[data-mcp-bridge-mask=\"1\"], .gb-mask-view[data-mcp-bridge-mask=\"1\"] { display: none !important; }",
-          "[data-mcp-bridge-masked-host=\"1\"] { font-size: inherit !important; line-height: inherit !important; color: inherit !important; }",
-          "[data-mcp-bridge-masked-host=\"1\"] > :not([data-mcp-bridge-mask=\"1\"]) { display: revert !important; }",
-        ].join("\n");
-        (document.head || document.documentElement)?.appendChild(st);
+  // Requirement 4: Lossless Non-Destructive Visual Folding (MutationObserver)
+  // Visually folds raw [MCP Bridge Instructions], @@MCP-CALL@@, and @@MCP-RESULT@@
+  // blocks in AI Studio Playground & Build into clickable M3 summary pills
+  // while keeping original Angular DOM nodes 100% intact for extraction.
+  // =========================================================================
+  function ensureBridgeMaskStyles() {
+    if (document.getElementById("gb-mcp-fold-styles")) return;
+    const st = document.createElement("style");
+    st.id = "gb-mcp-fold-styles";
+    st.textContent = `
+      .gb-raw-folded { display: none !important; }
+      .gb-mcp-pill[data-mcp-bridge-mask="1"] {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        max-width: 100%;
+        margin: 4px 0;
+        padding: 7px 12px;
+        border-radius: 12px;
+        border: 1px solid rgba(138, 180, 248, 0.24);
+        background: rgba(138, 180, 248, 0.08);
+        color: inherit;
+        font-family: 'Google Sans Text', Roboto, system-ui, sans-serif;
+        font-size: 12.5px;
+        line-height: 1.35;
+        cursor: pointer;
+        user-select: none;
+        transition: background 0.14s ease, border-color 0.14s ease;
       }
+      .gb-mcp-pill[data-mcp-bridge-mask="1"]:hover {
+        background: rgba(138, 180, 248, 0.15);
+        border-color: rgba(138, 180, 248, 0.42);
+      }
+      .gb-mcp-pill[data-mcp-bridge-mask="1"].is-result {
+        border-color: rgba(52, 168, 83, 0.3);
+        background: rgba(52, 168, 83, 0.09);
+      }
+      .gb-mcp-pill[data-mcp-bridge-mask="1"].is-result:hover {
+        background: rgba(52, 168, 83, 0.16);
+      }
+      .gb-mcp-pill[data-mcp-bridge-mask="1"].is-boot {
+        border-color: rgba(154, 160, 166, 0.28);
+        background: rgba(154, 160, 166, 0.08);
+      }
+      .gb-mcp-pill-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: #8ab4f8;
+        flex-shrink: 0;
+      }
+      .gb-mcp-pill.is-result .gb-mcp-pill-dot { background: #34a853; }
+      .gb-mcp-pill.is-boot .gb-mcp-pill-dot { background: #9aa0a6; }
+      .gb-mcp-pill-title {
+        font-weight: 500;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .gb-mcp-pill-meta {
+        opacity: 0.72;
+        font-size: 11.5px;
+        flex-shrink: 0;
+      }
+      .gb-mcp-user-preview[data-mcp-bridge-mask="1"] {
+        margin-top: 6px;
+        white-space: pre-wrap;
+        word-break: break-word;
+        font-size: 13.5px;
+        line-height: 1.5;
+      }
+    `;
+    (document.head || document.documentElement)?.appendChild(st);
+  }
+
+  function summarizeMcpCallLabel(rawText) {
+    const names = [];
+    const re = /"server"\s*:\s*"([^"]+)"[\s\S]{0,160}?"tool"\s*:\s*"([^"]+)"/g;
+    let m;
+    while ((m = re.exec(rawText)) !== null) {
+      names.push(`${m[1]}.${m[2]}`);
+      if (names.length >= 3) break;
+    }
+    if (names.length > 0) return `MCP Call · ${names.join(", ")}`;
+    return "MCP Tool Call";
+  }
+
+  function attachFoldPill(targetEl, kind, title, metaText, userPreviewText = "") {
+    if (!targetEl || targetEl.dataset.gbFoldBound === "1") return;
+    targetEl.dataset.gbFoldBound = "1";
+    targetEl.classList.add("gb-raw-folded");
+
+    const wrap = document.createElement("div");
+    wrap.setAttribute("data-mcp-bridge-mask", "1");
+    wrap.style.display = "flex";
+    wrap.style.flexDirection = "column";
+    wrap.style.alignItems = "flex-start";
+
+    const pill = document.createElement("button");
+    pill.type = "button";
+    pill.setAttribute("data-mcp-bridge-mask", "1");
+    pill.className = `gb-mcp-pill ${kind === "result" ? "is-result" : kind === "boot" ? "is-boot" : "is-call"}`;
+    pill.innerHTML = `<span class="gb-mcp-pill-dot"></span><span class="gb-mcp-pill-title"></span><span class="gb-mcp-pill-meta"></span>`;
+    pill.querySelector(".gb-mcp-pill-title").textContent = title;
+    const metaEl = pill.querySelector(".gb-mcp-pill-meta");
+    metaEl.textContent = `${metaText ? metaText + " · " : ""}Show`;
+
+    pill.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const expanded = !targetEl.classList.toggle("gb-raw-folded");
+      metaEl.textContent = `${metaText ? metaText + " · " : ""}${expanded ? "Hide" : "Show"}`;
+    });
+
+    wrap.appendChild(pill);
+    if (userPreviewText) {
+      const prev = document.createElement("div");
+      prev.setAttribute("data-mcp-bridge-mask", "1");
+      prev.className = "gb-mcp-user-preview";
+      prev.textContent = userPreviewText;
+      wrap.appendChild(prev);
+    }
+
+    targetEl.parentNode?.insertBefore(wrap, targetEl);
+  }
+
+  let domMaskTimer = null;
+  function applyVisualMcpFolding() {
+    try {
+      ensureBridgeMaskStyles();
+
+      // 1. Fold model @@MCP-CALL@@ code blocks (works in both Playground & Build)
+      document.querySelectorAll("ms-code-block, pre").forEach((block) => {
+        if (block.dataset.gbFoldBound === "1" || block.closest('[data-gb-fold-bound="1"]')) return;
+        if (block.tagName === "PRE" && block.closest("ms-code-block")) return;
+        const txt = block.textContent || "";
+        if (!txt.includes("@@MCP-CALL@@")) return;
+        const label = summarizeMcpCallLabel(txt);
+        attachFoldPill(block, "call", label, `${Math.max(1, Math.round(txt.length / 100) / 10)}k`);
+      });
+
+      // 2. Fold user @@MCP-RESULT@@ and [MCP Bridge Instructions] bubbles
+      const userContainers = document.querySelectorAll(
+        "ms-chat-turn [data-turn-role='User'] .turn-content, ms-chat-turn.user-turn .turn-content, ms-code-assistant-chat .user-message, ms-code-assistant-chat .user-turn, ms-code-assistant-chat ms-chat-turn, ms-text-chunk, .user-prompt-container"
+      );
+      userContainers.forEach((node) => {
+        if (node.dataset.gbFoldBound === "1" || node.closest('[data-gb-fold-bound="1"]')) return;
+        if (node.querySelector("ms-code-block, [data-mcp-bridge-mask='1']")) return;
+        const txt = (node.textContent || "").trim();
+        if (!txt || txt.length < 24) return;
+        if (txt.includes("@@MCP-RESULT@@") || txt.includes("@@END-MCP-RESULT@@")) {
+          const count = (txt.match(/"id"\s*:/g) || []).length || 1;
+          attachFoldPill(node, "result", `MCP Result (${count})`, `${Math.max(1, Math.round(txt.length / 100) / 10)}k`);
+          return;
+        }
+        if (txt.startsWith("[MCP Bridge Instructions]") || txt.startsWith("[MCP Bridge Toolset Updated]") || txt.startsWith("[System Instructions]")) {
+          const reqIdx = txt.lastIndexOf("User request:");
+          const userPreview = reqIdx >= 0 ? txt.slice(reqIdx + "User request:".length).trim() : "";
+          attachFoldPill(node, "boot", "MCP Bridge Prompt", `${Math.max(1, Math.round(txt.length / 100) / 10)}k`, userPreview);
+        }
+      });
     } catch (_) {}
   }
 
   function scheduleDomMasking() {
-    purgeLegacyDomArtifacts();
+    if (domMaskTimer) return;
+    domMaskTimer = setTimeout(() => {
+      domMaskTimer = null;
+      applyVisualMcpFolding();
+    }, 180);
   }
 
+  let foldObserverStarted = false;
   function ensureFloatingBar() {
-    purgeLegacyDomArtifacts();
+    ensureBridgeMaskStyles();
+    scheduleDomMasking();
+    if (!foldObserverStarted && document.body) {
+      foldObserverStarted = true;
+      const mo = new MutationObserver(() => scheduleDomMasking());
+      mo.observe(document.body, { childList: true, subtree: true });
+    }
   }
 
   function updateFloatingBar() {}
