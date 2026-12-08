@@ -614,6 +614,16 @@ export async function createHubServer(options = {}) {
             broadcastToClients({ type: "hub_settings_updated", hubSettings: hs });
           }
           if (
+            (action === "switch_workspace_mode" || action === "new_aistudio_session") &&
+            orchestrator.getActiveRun() &&
+            (orchestrator.getActiveRun().provider || "aistudio") !== "gemini"
+          ) {
+            return sendJson(res, 409, {
+              ok: false,
+              error: "AI Studio task is running — wait or Stop before switching Playground / Build.",
+            });
+          }
+          if (
             (action === "select_submode" || action === "set_native_tool" || action === "disable_temporary_chat") &&
             extensionState.connected
           ) {

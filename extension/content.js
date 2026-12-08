@@ -824,45 +824,73 @@
       );
       if (!btn) throw new Error("Mode selector button not found in Build page");
       btn.click();
-      await sleep(320);
 
-      const items = Array.from(
-        document.querySelectorAll(
-          ".cdk-overlay-container [role='menuitem'], .cdk-overlay-container [role='option'], .cdk-overlay-container button"
-        )
-      );
+      let items = [];
+      for (let attempt = 0; attempt < 8; attempt++) {
+        await sleep(attempt === 0 ? 220 : 120);
+        items = Array.from(
+          document.querySelectorAll(
+            ".cdk-overlay-container [role='menuitem'], .cdk-overlay-container [role='menuitemradio'], .cdk-overlay-container [role='option'], .cdk-overlay-container button"
+          )
+        ).filter((el) => isVisible(el));
+        if (items.length > 0) break;
+      }
+
       const discovered = [];
       let exactMatch = null;
       let prefixMatch = null;
+      let wordMatch = null;
+      const baseTarget = normTarget.replace(/\s+mode$/, "");
 
       for (const item of items) {
-        const rawTxt = cleanSubModeLabel(item.innerText || item.textContent || "");
-        if (!rawTxt) continue;
-        const shortName = rawTxt.split(/\s+(?:Create|Make|Fast|Deep)\b/i)[0].trim();
+        const rawFull = cleanSubModeLabel(item.innerText || item.textContent || "");
+        if (!rawFull) continue;
+        // Strip leading Material Symbols / icon ligatures and isolate the mode title
+        const firstLine = String(item.innerText || item.textContent || "")
+          .split(/\r?\n/)
+          .map((l) => cleanSubModeLabel(l))
+          .find((l) => l && !/^(?:bolt|spark|auto_awesome|rocket_launch|diamond|psychology|checklist|tune|star|upgrade|lock|check|verified)$/i.test(l)) || rawFull;
+        const strippedTitle = firstLine
+          .replace(/^(?:bolt|spark|auto_awesome|rocket_launch|diamond|psychology|checklist|tune|star|upgrade|lock)\s+/i, "")
+          .trim();
+        const shortName = strippedTitle
+          .split(/\s+(?:Create|Make|Fast|Deep|Best|Build|Full|Autonomous|Ultra|Standard|Draft|Plan\s+before|Complex)\b/i)[0]
+          .trim();
         const normalizedShort =
-          /^max$/i.test(shortName) ? "Max" : /^plan$/i.test(shortName) ? "Plan" : /^default$/i.test(shortName) ? "Default" : shortName;
+          /^max(?:\s+mode)?$/i.test(shortName)
+            ? "Max"
+            : /^plan(?:\s+mode)?$/i.test(shortName)
+            ? "Plan"
+            : /^default(?:\s+mode)?$/i.test(shortName)
+            ? "Default"
+            : shortName;
         if (normalizedShort) discovered.push(normalizedShort);
 
         const lowerShort = normalizedShort.toLowerCase();
-        const baseTarget = normTarget.replace(/\s+mode$/, "");
+        const lowerTitle = strippedTitle.toLowerCase();
+        const lowerFull = rawFull.toLowerCase();
         if (lowerShort === normTarget || lowerShort === baseTarget || lowerShort.replace(/\s+mode$/, "") === baseTarget) {
           exactMatch = item;
-        } else if (!prefixMatch && lowerShort.startsWith(baseTarget)) {
+        } else if (!prefixMatch && (lowerShort.startsWith(baseTarget) || lowerTitle.startsWith(baseTarget))) {
           prefixMatch = item;
+        } else if (
+          !wordMatch &&
+          baseTarget &&
+          new RegExp(`\\b${baseTarget.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(lowerFull)
+        ) {
+          wordMatch = item;
         }
       }
       if (discovered.length > 0) cachedAppsSubModes = Array.from(new Set(discovered));
 
-      const chosen = exactMatch || prefixMatch;
+      const chosen = exactMatch || prefixMatch || wordMatch;
       if (!chosen) {
         dismissAnyOverlay();
-        if (/^max/i.test(normTarget)) {
-          throw new Error("Max mode is only available on Google AI Ultra accounts in AI Studio Build");
-        }
-        throw new Error(`Build mode option not found: ${targetSubMode}`);
+        const seenInfo = discovered.length > 0 ? ` (seen: ${Array.from(new Set(discovered)).slice(0, 6).join(", ")})` : " (menu did not open)";
+        throw new Error(`Build mode option not found: ${targetSubMode}${seenInfo}`);
       }
       chosen.click();
-      await sleep(220);
+      await sleep(240);
       return getStatusPayload();
     }
 

@@ -77,7 +77,25 @@
   let runningTools = [];
   let ws = null;
   const pendingControls = new Set(); // non-blocking per-control busy tracking
+  let controlGraceUntil = 0; // protect optimistic/fresh control state from stale bridge_state heartbeats
   let stickToBottom = true;
+
+  function applyIncomingExtensionState(incoming) {
+    if (!incoming || typeof incoming !== "object") return;
+    if (pendingControls.size === 0 && Date.now() >= controlGraceUntil) {
+      extensionState = incoming;
+      return;
+    }
+    extensionState = {
+      ...incoming,
+      provider: extensionState.provider,
+      activeProvider: extensionState.activeProvider || extensionState.provider,
+      mode: extensionState.mode,
+      model: extensionState.model,
+      subMode: extensionState.subMode,
+      nativeTools: extensionState.nativeTools ? { ...extensionState.nativeTools } : incoming.nativeTools,
+    };
+  }
 
   // Preserves user-clicked expand/collapse states across streaming updates
   const uiExpandState = new Map();
@@ -3735,7 +3753,13 @@
         });
       }
     }
-    return combined.filter((item) => !item.providerOnly || item.providerOnly === activeProv);
+    return combined.filter((item) => {
+      if (item.providerOnly && item.providerOnly !== activeProv) return false;
+      if (activeProv === "aistudio" && (item.source === "user-skill" || item.source === "gemini-extension")) {
+        return false;
+      }
+      return true;
+    });
   }
 
   function isMentionPopoverOpen() {
@@ -4155,20 +4179,26 @@
   async function invokeRemoteControl(lockKey, payload, successMsg, onRollback) {
     if (pendingControls.has(lockKey)) return;
     pendingControls.add(lockKey);
+    controlGraceUntil = Math.max(controlGraceUntil, Date.now() + 2500);
     renderStudioChromeAndSettings();
     try {
       const res = await api("/api/control", {
         method: "POST",
         body: JSON.stringify(payload),
       });
-      if (res.extension) extensionState = res.extension;
+      if (res.extension) {
+        extensionState = res.extension;
+        controlGraceUntil = Date.now() + 2200;
+      }
       if (successMsg) showToast(successMsg);
     } catch (err) {
+      controlGraceUntil = 0;
       if (typeof onRollback === "function") onRollback();
       showToast(err.message || "Control command failed", 3200);
     } finally {
       pendingControls.delete(lockKey);
       renderStudioChromeAndSettings();
+      renderMessages();
     }
   }
 
@@ -4190,6 +4220,10 @@
   async function switchProviderAndMode(targetProvider, targetMode = "chat") {
     const curProv = getActiveProvider();
     const effectiveMode = targetProvider === "gemini" ? "chat" : targetMode === "chat" ? "chat" : "apps";
+    if (activeRun && targetProvider === "aistudio" && (activeRun.provider || "aistudio") !== "gemini") {
+      showToast("AI Studio task is running — wait or Stop before switching Playground / Build", 3200);
+      return;
+    }
     const remoteStudioMode = extensionState?.providers?.aistudio?.mode || extensionState?.mode;
     if (
       curProv === targetProvider &&
@@ -4206,6 +4240,8 @@
         ? "AI Studio · Playground"
         : "AI Studio · Build";
 
+    const prevProv = extensionState.provider;
+    const prevMode = extensionState.mode;
     extensionState.provider = targetProvider;
     extensionState.mode = effectiveMode;
     renderStudioChromeAndSettings();
@@ -4995,7 +5031,7 @@
             : Promise.resolve(null),
         ]);
         if (freshState) {
-          extensionState = freshState.extension || extensionState;
+          applyIncomingExtensionState(freshState.extension);
           mcpSummaries = freshState.mcp || mcpSummaries;
           if (Array.isArray(freshState.mcpServers)) mcpServers = freshState.mcpServers;
           if (Array.isArray(freshState.mentions)) mentionCatalog = freshState.mentions;
@@ -5094,7 +5130,7 @@
 
         if (msg.type === "bridge_state") {
           const hadActiveRun = Boolean(activeRun);
-          extensionState = msg.extension || extensionState;
+          applyIncomingExtensionState(msg.extension);
           mcpSummaries = msg.mcp || mcpSummaries;
           if (Array.isArray(msg.mcpServers)) {
             mcpServers = msg.mcpServers;
