@@ -310,12 +310,27 @@
           <div id="buildSliderWrap" class="build-slider-wrap" hidden>
             <div class="submode-slider-head">
               <span class="field-label">Agent mode (Build)</span>
-              <span id="buildModeHintText" class="build-mode-hint">Autonomous multi-file Build</span>
             </div>
-            <div id="buildModeSlider" class="m3-segmented cols-3 build-mode-slider" role="radiogroup" aria-label="Build agent mode">
-              <button type="button" class="m3-seg-btn" data-build-mode="Default">Default</button>
-              <button type="button" class="m3-seg-btn" data-build-mode="Plan">Plan</button>
-              <button type="button" class="m3-seg-btn active" data-build-mode="Max">Max</button>
+            <div id="buildModeSlider" class="build-rainbow-card" data-step="2" role="group" aria-label="Build agent mode">
+              <div class="build-rainbow-labels">
+                <button type="button" class="build-rainbow-lbl" data-build-mode="Default">DEFAULT</button>
+                <button type="button" class="build-rainbow-lbl" data-build-mode="Plan">PLAN</button>
+                <button type="button" class="build-rainbow-lbl active" data-build-mode="Max">MAX</button>
+              </div>
+              <div class="build-rainbow-track-wrap">
+                <div class="build-rainbow-track">
+                  <span class="build-rainbow-fill"></span>
+                  <span class="build-rainbow-tick t0"></span>
+                  <span class="build-rainbow-tick t1"></span>
+                  <span class="build-rainbow-tick t2"></span>
+                  <span class="build-rainbow-thumb"></span>
+                </div>
+                <input id="buildModeRange" class="build-rainbow-range" type="range" min="0" max="2" step="1" value="2" aria-label="Build agent mode slider" />
+              </div>
+              <div class="build-rainbow-foot">
+                <div id="buildModeTitleText" class="build-rainbow-title">Max mode</div>
+                <div id="buildModeHintText" class="build-rainbow-desc">Work longer for better results</div>
+              </div>
             </div>
           </div>
         </div>

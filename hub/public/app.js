@@ -269,6 +269,8 @@
   const thinkingDropdownMenu = document.getElementById("thinkingDropdownMenu");
   const buildSliderWrap = document.getElementById("buildSliderWrap");
   const buildModeSlider = document.getElementById("buildModeSlider");
+  const buildModeRange = document.getElementById("buildModeRange");
+  const buildModeTitleText = document.getElementById("buildModeTitleText");
   const buildModeHintText = document.getElementById("buildModeHintText");
   const swFoldFinishedWork = document.getElementById("swFoldFinishedWork");
   const swGeminiPreferNative = document.getElementById("swGeminiPreferNative");
@@ -1442,8 +1444,44 @@
         mode === "apps" && prov === "aistudio"
           ? normalizeBuildSubMode(ext.subMode || "Max")
           : getEffectiveChatSubMode(prov, subModes);
+
+      if (mode === "apps" && prov === "aistudio") {
+        const buildSteps = ["Default", "Plan", "Max"];
+        const stepIdx = Math.max(0, buildSteps.indexOf(curSub));
+        const descMap = {
+          Default: "Standard interactive Build assistant",
+          Plan: "Drafts an architectural plan before coding",
+          Max: "Work longer for better results",
+        };
+        composerPopover.innerHTML = `
+          <div class="build-rainbow-card in-popover" data-pop-build-card="1" data-step="${stepIdx}">
+            <div class="build-rainbow-labels">
+              <button type="button" class="build-rainbow-lbl ${stepIdx === 0 ? "active" : ""}" data-pop-submode="Default">DEFAULT</button>
+              <button type="button" class="build-rainbow-lbl ${stepIdx === 1 ? "active" : ""}" data-pop-submode="Plan">PLAN</button>
+              <button type="button" class="build-rainbow-lbl ${stepIdx === 2 ? "active" : ""}" data-pop-submode="Max">MAX</button>
+            </div>
+            <div class="build-rainbow-track-wrap">
+              <div class="build-rainbow-track">
+                <span class="build-rainbow-fill"></span>
+                <span class="build-rainbow-tick t0"></span>
+                <span class="build-rainbow-tick t1"></span>
+                <span class="build-rainbow-tick t2"></span>
+                <span class="build-rainbow-thumb"></span>
+              </div>
+              <input class="build-rainbow-range" data-pop-build-range="1" type="range" min="0" max="2" step="1" value="${stepIdx}" aria-label="Build agent mode slider" />
+            </div>
+            <div class="build-rainbow-foot">
+              <div class="build-rainbow-title" data-pop-build-title="1">${escapeHtml(curSub)} mode</div>
+              <div class="build-rainbow-desc" data-pop-build-desc="1">${escapeHtml(descMap[curSub] || "")}</div>
+            </div>
+          </div>
+        `;
+        composerPopover.hidden = false;
+        return;
+      }
+
       composerPopover.innerHTML = `
-        <div class="popover-section-title">${mode === "chat" ? "Thinking level" : "Build agent mode (Default / Plan / Max)"}</div>
+        <div class="popover-section-title">Thinking level</div>
         ${subModes
           .map(
             (sm) => `
@@ -1614,6 +1652,52 @@
       syncOverlayScrollLock();
       mcpServersContainer.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
+  });
+
+  // Smooth live preview + commit for the Build 3-step rainbow slider inside the bottom composer popover
+  const BUILD_STEP_NAMES = ["Default", "Plan", "Max"];
+  const BUILD_STEP_DESCS = {
+    Default: "Standard interactive Build assistant",
+    Plan: "Drafts an architectural plan before coding",
+    Max: "Work longer for better results",
+  };
+
+  composerPopover.addEventListener("input", (ev) => {
+    const range = ev.target instanceof HTMLInputElement && ev.target.hasAttribute("data-pop-build-range") ? ev.target : null;
+    if (!range) return;
+    const idx = Math.max(0, Math.min(2, Number(range.value) || 0));
+    const card = range.closest("[data-pop-build-card]");
+    if (!card) return;
+    const name = BUILD_STEP_NAMES[idx] || "Default";
+    card.setAttribute("data-step", String(idx));
+    card.querySelectorAll("[data-pop-submode]").forEach((b) => {
+      b.classList.toggle("active", b.getAttribute("data-pop-submode") === name);
+    });
+    const titleEl = card.querySelector("[data-pop-build-title]");
+    const descEl = card.querySelector("[data-pop-build-desc]");
+    if (titleEl) titleEl.textContent = `${name} mode`;
+    if (descEl) descEl.textContent = BUILD_STEP_DESCS[name] || "";
+  });
+
+  composerPopover.addEventListener("change", async (ev) => {
+    const range = ev.target instanceof HTMLInputElement && ev.target.hasAttribute("data-pop-build-range") ? ev.target : null;
+    if (!range) return;
+    const idx = Math.max(0, Math.min(2, Number(range.value) || 0));
+    const sm = BUILD_STEP_NAMES[idx] || "Default";
+    haptic("light");
+    const prev = extensionState.subMode;
+    extensionState.subMode = sm;
+    renderStudioChromeAndSettings();
+    renderMessages();
+    setTimeout(() => closeComposerPopover(), 160);
+    await invokeRemoteControl(
+      "submode",
+      { action: "select_submode", provider: "aistudio", targetMode: "apps", subMode: sm },
+      `Build mode: ${sm}`,
+      () => {
+        extensionState.subMode = prev;
+      }
+    );
   });
 
   function renderAlertBanner() {
@@ -1997,15 +2081,27 @@
       )
       .join("");
 
-    // Custom M3 Thinking Level Dropdown vs 3-Option Build Mode Slider (Default / Plan / Max)
+    // Custom M3 Thinking Level Dropdown vs 3-Option Build Mode Rainbow Slider (Default / Plan / Max)
     if (isBuildMode) {
       closeThinkingDropdown();
       if (thinkingSelectRow) thinkingSelectRow.hidden = true;
       if (buildSliderWrap) {
         buildSliderWrap.hidden = false;
         const curBuild = normalizeBuildSubMode(ext.subMode || "Max");
+        const stepIdx = curBuild === "Max" ? 2 : curBuild === "Plan" ? 1 : 0;
+        const descMap = {
+          Default: "Standard interactive Build assistant",
+          Plan: "Drafts an architectural plan before coding",
+          Max: "Work longer for better results",
+        };
+        if (buildModeSlider) buildModeSlider.setAttribute("data-step", String(stepIdx));
+        if (buildModeRange) {
+          buildModeRange.value = String(stepIdx);
+          buildModeRange.disabled = offline || !ext.ready;
+        }
+        if (buildModeTitleText) buildModeTitleText.textContent = `${curBuild} mode`;
         if (buildModeHintText) {
-          buildModeHintText.textContent = THINKING_HINTS[curBuild] || "";
+          buildModeHintText.textContent = descMap[curBuild] || THINKING_HINTS[curBuild] || "";
         }
         buildModeSlider?.querySelectorAll("[data-build-mode]").forEach((btn) => {
           const val = btn.getAttribute("data-build-mode");
@@ -4374,11 +4470,8 @@
     closeThinkingDropdown();
   });
 
-  buildModeSlider?.addEventListener("click", async (ev) => {
-    const btn = ev.target instanceof Element ? ev.target.closest("[data-build-mode]") : null;
-    if (!btn || btn.disabled) return;
-    const val = btn.getAttribute("data-build-mode");
-    if (!val || normalizeBuildSubMode(extensionState.subMode) === val) return;
+  async function commitBuildModeChange(val) {
+    if (!val) return;
     const prev = extensionState.subMode;
     extensionState.subMode = val;
     renderStudioChromeAndSettings();
@@ -4391,6 +4484,32 @@
         extensionState.subMode = prev;
       }
     );
+  }
+
+  buildModeSlider?.addEventListener("click", async (ev) => {
+    const btn = ev.target instanceof Element ? ev.target.closest("[data-build-mode]") : null;
+    if (!btn || btn.disabled) return;
+    const val = btn.getAttribute("data-build-mode");
+    if (!val) return;
+    await commitBuildModeChange(val);
+  });
+
+  buildModeRange?.addEventListener("input", () => {
+    const idx = Math.max(0, Math.min(2, Number(buildModeRange.value) || 0));
+    const val = BUILD_STEP_NAMES[idx] || "Default";
+    if (buildModeSlider) buildModeSlider.setAttribute("data-step", String(idx));
+    if (buildModeTitleText) buildModeTitleText.textContent = `${val} mode`;
+    if (buildModeHintText) buildModeHintText.textContent = BUILD_STEP_DESCS[val] || "";
+    buildModeSlider?.querySelectorAll("[data-build-mode]").forEach((b) => {
+      b.classList.toggle("active", b.getAttribute("data-build-mode") === val);
+    });
+  });
+
+  buildModeRange?.addEventListener("change", async () => {
+    const idx = Math.max(0, Math.min(2, Number(buildModeRange.value) || 0));
+    const val = BUILD_STEP_NAMES[idx] || "Default";
+    haptic("light");
+    await commitBuildModeChange(val);
   });
 
   swFoldFinishedWork.addEventListener("click", () => {

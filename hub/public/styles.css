@@ -2533,6 +2533,177 @@ button, input, select, textarea {
   text-overflow: ellipsis;
 }
 
+/* AI Studio Build 3-Step Rainbow Slider (DEFAULT — PLAN — MAX) */
+.build-rainbow-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--surface-card);
+  box-shadow: var(--card-ring);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.build-rainbow-card.in-popover {
+  padding: 10px 10px 8px;
+  background: transparent;
+  box-shadow: none;
+  min-width: 248px;
+}
+
+.build-rainbow-labels {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.build-rainbow-lbl {
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 2px 4px;
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: color 0.16s ease, transform 0.14s ease;
+}
+
+.build-rainbow-lbl:hover:not(:disabled) {
+  color: var(--text-primary);
+}
+
+.build-rainbow-lbl.active {
+  color: var(--text-bright);
+}
+
+.build-rainbow-lbl:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.build-rainbow-track-wrap {
+  position: relative;
+  height: 30px;
+  display: flex;
+  align-items: center;
+}
+
+.build-rainbow-track {
+  position: relative;
+  width: 100%;
+  height: 24px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text-primary) 8%, var(--surface-rail));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--border-card) 85%, transparent);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.build-rainbow-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 24px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgba(66, 133, 244, 0.25) 0%, #3b82f6 38%, #22c55e 64%, #f59e0b 82%, #ea4335 100%);
+  background-size: 260px 100%;
+  transition: width 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
+}
+
+.build-rainbow-card[data-step="0"] .build-rainbow-fill {
+  width: 24px;
+  opacity: 0.55;
+}
+
+.build-rainbow-card[data-step="1"] .build-rainbow-fill {
+  width: calc(50% + 12px);
+  opacity: 0.9;
+}
+
+.build-rainbow-card[data-step="2"] .build-rainbow-fill {
+  width: 100%;
+  opacity: 1;
+}
+
+.build-rainbow-tick {
+  position: absolute;
+  top: 50%;
+  width: 2px;
+  height: 7px;
+  border-radius: 2px;
+  transform: translate(-50%, -50%);
+  background: color-mix(in srgb, var(--text-primary) 34%, transparent);
+}
+
+.build-rainbow-tick.t0 { left: 12px; }
+.build-rainbow-tick.t1 { left: 50%; }
+.build-rainbow-tick.t2 { left: calc(100% - 12px); }
+
+.build-rainbow-thumb {
+  position: absolute;
+  top: 50%;
+  left: 12px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(255, 255, 255, 0.35);
+  transform: translate(-50%, -50%);
+  transition: left 0.24s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s ease;
+}
+
+.build-rainbow-card[data-step="0"] .build-rainbow-thumb {
+  left: 12px;
+}
+
+.build-rainbow-card[data-step="1"] .build-rainbow-thumb {
+  left: 50%;
+}
+
+.build-rainbow-card[data-step="2"] .build-rainbow-thumb {
+  left: calc(100% - 12px);
+  box-shadow: 0 1px 10px rgba(234, 67, 53, 0.55), 0 0 0 2px rgba(255, 255, 255, 0.5);
+}
+
+.build-rainbow-range {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+  touch-action: pan-x;
+}
+
+.build-rainbow-range:disabled {
+  cursor: not-allowed;
+}
+
+.build-rainbow-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.build-rainbow-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-bright);
+  line-height: 1.25;
+}
+
+.build-rainbow-desc {
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
 /* Exact Official model-selector-card & system-instructions-card (hairline box-shadow ring, 12px radius) */
 .settings-card {
   padding: 10px 12px;

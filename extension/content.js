@@ -825,27 +825,92 @@
       if (!btn) throw new Error("Mode selector button not found in Build page");
       btn.click();
 
+      const baseTarget = normTarget.replace(/\s+mode$/, "");
+      const targetCanonical = /^max$/i.test(baseTarget) ? "Max" : /^plan$/i.test(baseTarget) ? "Plan" : "Default";
+      const targetIdx = targetCanonical === "Max" ? 2 : targetCanonical === "Plan" ? 1 : 0;
+      const targetRatio = targetIdx === 0 ? 0.06 : targetIdx === 1 ? 0.5 : 0.94;
+
+      let overlayRoot = null;
+      let rangeInput = null;
+      let sliderHost = null;
       let items = [];
+
       for (let attempt = 0; attempt < 8; attempt++) {
         await sleep(attempt === 0 ? 220 : 120);
-        items = Array.from(
-          document.querySelectorAll(
-            ".cdk-overlay-container [role='menuitem'], .cdk-overlay-container [role='menuitemradio'], .cdk-overlay-container [role='option'], .cdk-overlay-container button"
-          )
-        ).filter((el) => isVisible(el));
-        if (items.length > 0) break;
+        const overlays = Array.from(document.querySelectorAll(".cdk-overlay-container .cdk-overlay-pane")).filter((el) =>
+          isVisible(el)
+        );
+        overlayRoot = overlays[overlays.length - 1] || document.querySelector(".cdk-overlay-container");
+        if (overlayRoot) {
+          rangeInput = overlayRoot.querySelector('input[type="range"]');
+          sliderHost = overlayRoot.querySelector('mat-slider, [role="slider"], .mdc-slider') || rangeInput;
+          items = Array.from(
+            overlayRoot.querySelectorAll("[role='menuitem'], [role='menuitemradio'], [role='option'], button")
+          ).filter((el) => isVisible(el));
+        }
+        if (rangeInput || sliderHost || items.length > 0) break;
       }
 
+      // Strategy 1: New AI Studio Build 3-step slider popup (DEFAULT — PLAN — MAX)
+      if (overlayRoot && (rangeInput || sliderHost)) {
+        // 1a. Try clicking a dedicated label node ("DEFAULT" / "PLAN" / "MAX") if present
+        const labelNodes = Array.from(overlayRoot.querySelectorAll("button, span, div, label")).filter((el) => {
+          if (!isVisible(el) || el.children.length > 0) return false;
+          const t = cleanSubModeLabel(el.textContent || "");
+          return new RegExp(`^${targetCanonical}$`, "i").test(t);
+        });
+        if (labelNodes.length > 0) {
+          labelNodes[0].click();
+          await sleep(140);
+        }
+
+        // 1b. Set native <input type="range"> value + dispatch Angular-compatible events
+        if (rangeInput) {
+          const minV = Number.isFinite(Number(rangeInput.min)) && rangeInput.min !== "" ? Number(rangeInput.min) : 0;
+          const maxV = Number.isFinite(Number(rangeInput.max)) && rangeInput.max !== "" ? Number(rangeInput.max) : 2;
+          const targetVal = maxV === 2 && minV === 0 ? targetIdx : minV + (maxV - minV) * (targetIdx / 2);
+          const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
+          if (nativeSetter) {
+            nativeSetter.call(rangeInput, String(targetVal));
+          } else {
+            rangeInput.value = String(targetVal);
+          }
+          rangeInput.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+          rangeInput.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+          await sleep(160);
+        }
+
+        // 1c. Fallback pointer click directly on slider track at exact stop position (0 / 0.5 / 1)
+        if (detectSubMode("apps").toLowerCase() !== targetCanonical.toLowerCase() && sliderHost) {
+          const rect = sliderHost.getBoundingClientRect();
+          if (rect.width > 10 && rect.height > 4) {
+            const clientX = Math.round(rect.left + rect.width * targetRatio);
+            const clientY = Math.round(rect.top + rect.height / 2);
+            const evInit = { bubbles: true, cancelable: true, composed: true, clientX, clientY, button: 0, buttons: 1 };
+            sliderHost.dispatchEvent(new PointerEvent("pointerdown", { ...evInit, pointerId: 1, pointerType: "mouse" }));
+            sliderHost.dispatchEvent(new MouseEvent("mousedown", evInit));
+            sliderHost.dispatchEvent(new PointerEvent("pointerup", { ...evInit, buttons: 0, pointerId: 1, pointerType: "mouse" }));
+            sliderHost.dispatchEvent(new MouseEvent("mouseup", { ...evInit, buttons: 0 }));
+            sliderHost.dispatchEvent(new MouseEvent("click", { ...evInit, buttons: 0 }));
+            await sleep(180);
+          }
+        }
+
+        cachedAppsSubModes = ["Default", "Plan", "Max"];
+        dismissAnyOverlay();
+        await sleep(180);
+        return getStatusPayload();
+      }
+
+      // Strategy 2: Legacy dropdown menu items fallback
       const discovered = [];
       let exactMatch = null;
       let prefixMatch = null;
       let wordMatch = null;
-      const baseTarget = normTarget.replace(/\s+mode$/, "");
 
       for (const item of items) {
         const rawFull = cleanSubModeLabel(item.innerText || item.textContent || "");
         if (!rawFull) continue;
-        // Strip leading Material Symbols / icon ligatures and isolate the mode title
         const firstLine = String(item.innerText || item.textContent || "")
           .split(/\r?\n/)
           .map((l) => cleanSubModeLabel(l))
