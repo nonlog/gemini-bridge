@@ -941,8 +941,13 @@ function defaultHomeUrlForProvider(provider, mode = "chat", accountEmail = "", e
 }
 
 async function ensureBridgeTabGroup(tabId, defaultCollapsed = true) {
-  if (!tabId || !chrome.tabGroups || typeof chrome.tabs.group !== "function") return;
+  if (!tabId) return;
   try {
+    // Disable Chrome memory-saver / freeze discarding on dedicated Bridge worker tabs
+    if (typeof chrome.tabs.update === "function") {
+      await chrome.tabs.update(tabId, { autoDiscardable: false }).catch(() => {});
+    }
+    if (!chrome.tabGroups || typeof chrome.tabs.group !== "function") return;
     const tab = await chrome.tabs.get(tabId);
     if (!tab || tab.pinned) return;
     const existingGroups = await chrome.tabGroups.query({ title: "Bridge", windowId: tab.windowId });

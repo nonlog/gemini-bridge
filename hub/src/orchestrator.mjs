@@ -577,16 +577,18 @@ export function parseMcpCallBlocks(text) {
     }
     if (recoveredCount > 0) continue;
 
-    // If an unclosed trailing @@MCP-CALL@@ had no balanced JSON yet, ignore only if empty; otherwise surface parse error
-    if (!hasExplicitEnd && segments.length === 0) {
-      continue;
-    }
-
-    let finalErrMsg = "Malformed JSON inside @@MCP-CALL@@";
-    try {
-      JSON.parse(cleaned);
-    } catch (err) {
-      finalErrMsg = (lastSegErr || err) instanceof Error ? (lastSegErr || err).message : String(lastSegErr || err);
+    // If an unclosed trailing @@MCP-CALL@@ was truncated mid-stream (e.g. background tab throttling),
+    // STILL emit a malformed call entry so the orchestrator tells the model to re-emit a clean block
+    // instead of returning 0 calls and silently terminating the entire multi-step run!
+    let finalErrMsg = !hasExplicitEnd
+      ? "Truncated/unclosed @@MCP-CALL@@ block (missing closing @@END-MCP-CALL@@ and closing JSON braces)"
+      : "Malformed JSON inside @@MCP-CALL@@";
+    if (hasExplicitEnd) {
+      try {
+        JSON.parse(cleaned);
+      } catch (err) {
+        finalErrMsg = (lastSegErr || err) instanceof Error ? (lastSegErr || err).message : String(lastSegErr || err);
+      }
     }
 
     calls.push({
@@ -1408,7 +1410,7 @@ export class BridgeOrchestrator {
           typeof turnRes.durationMs === "number" && turnRes.durationMs > 0
             ? turnRes.durationMs
             : Date.now() - roundStartedAt;
-        const assistantText = String(turnRes.fullText || "").trim();
+        let assistantText = String(turnRes.fullText || "").trim();
         const thoughtText = String(turnRes.thoughtText || "").trim();
         const thoughtDurationMs =
           typeof turnRes.thoughtDurationMs === "number" && turnRes.thoughtDurationMs > 0
@@ -1440,7 +1442,48 @@ export class BridgeOrchestrator {
           this.broadcastToClients({ type: "conversation_updated", conversation: conv });
         }
 
-        const calls = parseMcpCallBlocks(assistantText);
+        let calls = parseMcpCallBlocks(assistantText);
+
+        // Server-side truncation recovery (works even before reloading the Chrome extension!):
+        // If a background tab fired turn_complete prematurely while an unclosed @@MCP-CALL@@ was still streaming,
+        // wait 3.5s and re-read the latest assistant turn directly from the browser tab DOM!
+        const hasMalformedOrUnclosed =
+          calls.some((c) => !c.ok) ||
+          ((assistantText.match(/@@MCP-CALL@@/g) || []).length >
+            (assistantText.match(/@@(?:END-MCP-CALL|END_MCP_CALL|\/MCP-CALL)@@/g) || []).length);
+        if (hasMalformedOrUnclosed && !this.activeRun.cancelled) {
+          for (let waitPass = 1; waitPass <= 2; waitPass++) {
+            await new Promise((r) => setTimeout(r, 3500));
+            if (this.activeRun.cancelled) break;
+            try {
+              const hist = await this.sendControlCommand(
+                {
+                  action: "extract_session_history",
+                  provider: convProvider,
+                  allowScroll: false,
+                  ...(explicitTargetTabId ? { targetTabId: explicitTargetTabId } : {}),
+                },
+                14000
+              );
+              const turnsList = Array.isArray(hist?.history?.turns)
+                ? hist.history.turns
+                : Array.isArray(hist?.turns)
+                ? hist.turns
+                : [];
+              const lastModelTurn = [...turnsList].reverse().find((t) => t && t.role === "assistant" && t.text);
+              if (lastModelTurn && String(lastModelTurn.text).length > assistantText.length) {
+                assistantText = String(lastModelTurn.text).trim();
+                calls = parseMcpCallBlocks(assistantText);
+                const stillBroken =
+                  calls.some((c) => !c.ok) ||
+                  ((assistantText.match(/@@MCP-CALL@@/g) || []).length >
+                    (assistantText.match(/@@(?:END-MCP-CALL|END_MCP_CALL|\/MCP-CALL)@@/g) || []).length);
+                if (!stillBroken && calls.length > 0) break;
+              }
+            } catch (_) {}
+          }
+        }
+
         const cleanProse = stripMcpCallBlocks(assistantText);
         const isFinalRound = calls.length === 0 || this.activeRun.cancelled;
 

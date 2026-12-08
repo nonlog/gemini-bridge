@@ -409,7 +409,7 @@
 
   function hasVisibleSpinner(el) {
     if (!el) return false;
-    return Array.from(el.querySelectorAll(".spin, mat-progress-spinner")).some((s) => isVisible(s));
+    return Array.from(el.querySelectorAll(".spin, mat-progress-spinner, [role='progressbar']")).some((s) => isVisible(s));
   }
 
   function isButtonShowingStop(btn) {
@@ -417,8 +417,25 @@
     if (hasVisibleSpinner(btn) || btn.classList.contains("stop-button") || btn.classList.contains("stop-generating")) {
       return true;
     }
-    const aria = (btn.getAttribute("aria-label") || "").trim();
-    if (/stop|cancel|停止|中止/i.test(aria)) return true;
+    const aria = ((btn.getAttribute("aria-label") || "") + " " + (btn.getAttribute("title") || "")).trim();
+    if (/stop|cancel|abort|停止|中止|取消/i.test(aria)) return true;
+
+    // Detect SVG square stop icon (<rect>) inside circular send/stop button (new AI Studio Build UI)
+    const rects = btn.querySelectorAll("svg rect");
+    for (const r of rects) {
+      const w = parseFloat(r.getAttribute("width") || "0");
+      const h = parseFloat(r.getAttribute("height") || "0");
+      if (w >= 6 && w <= 18 && Math.abs(w - h) <= 2) {
+        return true;
+      }
+    }
+    for (const p of btn.querySelectorAll("svg path")) {
+      const d = (p.getAttribute("d") || "").trim();
+      // Material square stop icon path: M6 6h12v12H6z or M8 8h8v8H8z
+      if (/^M[678]\s+[678]h(?:8|10|12)v(?:8|10|12)H[678]/i.test(d)) {
+        return true;
+      }
+    }
 
     for (const child of btn.querySelectorAll("span, mat-icon, div")) {
       if (!isVisible(child)) continue;
@@ -1709,7 +1726,7 @@
     try {
       ensureBridgeMaskStyles();
 
-      // 1. Render model @@MCP-CALL@@ code blocks in Tagents style (Playground & Build)
+      // 1a. Render fenced model @@MCP-CALL@@ code blocks in Tagents style (Playground & Build)
       document.querySelectorAll("ms-code-block, pre").forEach((block) => {
         if (block.dataset.gbFoldBound === "1" || block.closest('[data-gb-fold-bound="1"]')) return;
         if (block.tagName === "PRE" && block.closest("ms-code-block")) return;
@@ -1719,6 +1736,20 @@
         const summary = summarizeToolActions(entries, "call");
         attachTagentsCard(block, "call", summary, "", entries);
       });
+
+      // 1b. Render unfenced plain-text @@MCP-CALL@@ paragraphs/chunks (only after closing @@END-MCP-CALL@@ arrives)
+      document
+        .querySelectorAll("ms-code-assistant-chat p, ms-cmark-node p, ms-text-chunk p, .turn-content p")
+        .forEach((pEl) => {
+          if (pEl.dataset.gbFoldBound === "1" || pEl.closest('[data-gb-fold-bound="1"]')) return;
+          if (pEl.closest("ms-code-block, pre")) return;
+          const txt = (pEl.textContent || "").trim();
+          if (!txt.startsWith("@@MCP-CALL@@")) return;
+          if (!/@@(?:END-MCP-CALL|END_MCP_CALL|\/MCP-CALL)@@/.test(txt)) return;
+          const entries = parseMcpCallEntries(txt);
+          const summary = summarizeToolActions(entries, "call");
+          attachTagentsCard(pEl, "call", summary, "", entries);
+        });
 
       // 2. Render user @@MCP-RESULT@@ and [MCP Bridge Instructions] bubbles in Tagents style (Playground & Build)
       const userContainers = document.querySelectorAll(
@@ -2479,7 +2510,9 @@
       const closeCallCount = (extracted.prose.match(/@@(?:END-MCP-CALL|END_MCP_CALL|\/MCP-CALL)@@/g) || []).length;
       const hasUnclosedCallBlock = openCallCount > closeCallCount || /@@MCP-[A-Z_-]*$/.test(extracted.prose);
       const quietMs = now - Math.max(runState.lastActiveAt || runState.startedAt, runState.lastMutationAt || runState.startedAt);
-      const requiredQuietMs = hasUnclosedCallBlock ? 4500 : 1350;
+      // Background/collapsed tabs in Chrome throttle timers and Angular streaming renders up to 10-15s;
+      // NEVER cut off an unclosed @@MCP-CALL@@ after 4.5s! Wait at least 20s for unclosed blocks.
+      const requiredQuietMs = hasUnclosedCallBlock ? 20000 : 1800;
 
       if (!isStillGenerating && runState.sawActivity && extracted.prose.length > 0 && quietMs >= requiredQuietMs) {
         clearInterval(runState.timer);
