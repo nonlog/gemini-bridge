@@ -1350,10 +1350,13 @@
   // card style while keeping original Angular DOM nodes 100% intact.
   // =========================================================================
   function ensureBridgeMaskStyles() {
-    if (document.getElementById("gb-mcp-fold-styles")) return;
-    const st = document.createElement("style");
-    st.id = "gb-mcp-fold-styles";
-    st.textContent = `
+    let st = document.getElementById("gb-mcp-fold-styles");
+    if (!st) {
+      st = document.createElement("style");
+      st.id = "gb-mcp-fold-styles";
+      (document.head || document.documentElement)?.appendChild(st);
+    }
+    const cssText = `
       .gb-raw-folded { display: none !important; }
       .gb-tagents-wrap[data-mcp-bridge-mask="1"] {
         display: flex;
@@ -1501,7 +1504,7 @@
         line-height: 1.5;
       }
     `;
-    (document.head || document.documentElement)?.appendChild(st);
+    if (st.textContent !== cssText) st.textContent = cssText;
   }
 
   function formatDurationShort(ms) {
@@ -2298,7 +2301,7 @@
     activeRun = runState;
     updateFloatingBar();
 
-    const idle = await waitUntilIdleBeforeSend(6000);
+    const idle = await waitUntilIdleBeforeSend(15000);
     if (runState.cancelled) return;
     if (!idle) {
       if (activeRun === runState) activeRun = null;
@@ -2360,24 +2363,27 @@
 
       await attemptSubmitOnce(input);
 
-      // Verify submission actually cleared composer or started generation; retry once if Angular remounted composer
-      const confirmStart = Date.now();
-      let confirmed = false;
-      while (Date.now() - confirmStart < 1500) {
-        if (hasStopControl() || getModelTurnElements(detectMode()).length > baselineCount) {
-          confirmed = true;
-          break;
+      // Verify submission actually cleared composer or started generation; retry up to 2 times if Angular remounted or throttled
+      for (let retryIdx = 0; retryIdx < 2; retryIdx++) {
+        const confirmStart = Date.now();
+        let confirmed = false;
+        while (Date.now() - confirmStart < 2200) {
+          if (hasStopControl() || getModelTurnElements(detectMode()).length > baselineCount) {
+            confirmed = true;
+            break;
+          }
+          const liveInput = findComposerInput(detectMode());
+          if (liveInput && readInputDraft(liveInput).trim() === "") {
+            confirmed = true;
+            break;
+          }
+          await sleep(160);
         }
-        const liveInput = findComposerInput(detectMode());
-        if (liveInput && readInputDraft(liveInput).trim() === "") {
-          confirmed = true;
-          break;
-        }
-        await sleep(150);
-      }
-      if (!confirmed && !runState.cancelled) {
+        if (confirmed || runState.cancelled) break;
         const retryInput = findComposerInput(detectMode());
         if (retryInput) {
+          retryInput.focus();
+          await sleep(140);
           await attemptSubmitOnce(retryInput);
         }
       }
@@ -2516,13 +2522,28 @@
         return;
       }
 
-      if (!runState.sawActivity && elapsed > 35000) {
+      if (!isStillGenerating && runState.sawActivity && extracted.prose.length === 0 && quietMs >= 7000) {
         clearInterval(runState.timer);
         if (activeRun === runState) activeRun = null;
         const errPayload = {
           type: "turn_error",
           requestId,
-          error: "AI Studio did not start generating within 35s (check if an API key dialog or captcha appeared).",
+          error: "AI Studio finished with an empty response (possible transient hiccup or rate limit).",
+        };
+        rememberCompletedTurn(requestId, errPayload);
+        updateFloatingBar();
+        chrome.runtime.sendMessage(errPayload);
+        pushStatusToBackground();
+        return;
+      }
+
+      if (!runState.sawActivity && elapsed > 50000) {
+        clearInterval(runState.timer);
+        if (activeRun === runState) activeRun = null;
+        const errPayload = {
+          type: "turn_error",
+          requestId,
+          error: "AI Studio did not start generating within 50s (background tab throttle, API key dialog, or rate limit).",
         };
         rememberCompletedTurn(requestId, errPayload);
         updateFloatingBar();

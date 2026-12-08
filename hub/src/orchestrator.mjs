@@ -1382,13 +1382,28 @@ export class BridgeOrchestrator {
         this.activeRun.maxToolRounds = maxToolRounds;
 
         const roundStartedAt = Date.now();
-        const turnRes = await this._dispatchPromptAndWait(
-          conversationId,
-          outboundPrompt,
-          convProvider,
-          explicitTargetTabId,
-          round === 1 ? initialAttachments : []
-        );
+        let turnRes;
+        for (let dispatchAttempt = 1; dispatchAttempt <= 2; dispatchAttempt++) {
+          try {
+            turnRes = await this._dispatchPromptAndWait(
+              conversationId,
+              outboundPrompt,
+              convProvider,
+              explicitTargetTabId,
+              round === 1 ? initialAttachments : []
+            );
+            break;
+          } catch (dispatchErr) {
+            const msg = dispatchErr instanceof Error ? dispatchErr.message : String(dispatchErr);
+            const isTransient =
+              /did not start generating|still generating|empty response|disconnected|reconnect/i.test(msg);
+            if (dispatchAttempt === 1 && isTransient && !this.activeRun?.cancelled) {
+              await new Promise((r) => setTimeout(r, 2500));
+              continue;
+            }
+            throw dispatchErr;
+          }
+        }
         const roundDurationMs =
           typeof turnRes.durationMs === "number" && turnRes.durationMs > 0
             ? turnRes.durationMs
@@ -1622,7 +1637,26 @@ export class BridgeOrchestrator {
       });
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
+      const wasCancelled = Boolean(this.activeRun?.cancelled);
+      const stoppedRound = this.activeRun?.round || 1;
+      const totalElapsedMs = Date.now() - turnStartedAt;
       this.activeRun = null;
+
+      if (!wasCancelled) {
+        const noticeText = `⚠️ **Run interrupted at round ${stoppedRound}**: ${errMsg}\n\nSend **"继续"** to resume from the last completed tool result.`;
+        const errAssistantMsg = this.db.addMessage(conversationId, "assistant", noticeText, {
+          round: stoppedRound,
+          cleanProse: noticeText,
+          isError: true,
+          error: errMsg,
+          toolCallCount: 0,
+          turnDurationMs: totalElapsedMs,
+          totalToolSteps,
+          totalThoughts,
+        });
+        this.broadcastToClients({ type: "message_added", conversationId, message: errAssistantMsg });
+      }
+
       this.broadcastToClients({ type: "run_finished", conversationId, error: errMsg });
       throw err;
     }
