@@ -1521,9 +1521,10 @@
       closeComposerPopover();
       if (m && m !== extensionState.model) {
         const prov = getActiveProvider();
+        const targetMode = getActiveMode(prov);
         extensionState.model = m;
         renderStudioChromeAndSettings();
-        await invokeRemoteControl("model", { action: "select_model", provider: prov, model: m }, `Model: ${m}`);
+        await invokeRemoteControl("model", { action: "select_model", provider: prov, targetMode, model: m }, `Model: ${m}`);
       }
       return;
     }
@@ -1532,11 +1533,20 @@
     if (subBtn) {
       const sm = subBtn.getAttribute("data-pop-submode");
       closeComposerPopover();
-      if (sm && sm !== extensionState.subMode) {
+      if (sm) {
         const prov = getActiveProvider();
+        const targetMode = getActiveMode(prov);
+        const prev = extensionState.subMode;
         extensionState.subMode = sm;
         renderStudioChromeAndSettings();
-        await invokeRemoteControl("submode", { action: "select_submode", provider: prov, subMode: sm }, `Set to ${sm}`);
+        await invokeRemoteControl(
+          "submode",
+          { action: "select_submode", provider: prov, targetMode, subMode: sm },
+          `Set to ${sm}`,
+          () => {
+            extensionState.subMode = prev;
+          }
+        );
       }
       return;
     }
@@ -3227,8 +3237,9 @@
     if (currentMessages.length === 0 && !isRunningHere) {
       renderTurnTimeline([]);
       const prov = getActiveProvider();
-      const activeMode = prov === "gemini" ? "Gemini Web Chat" : extensionState.mode === "chat" ? "Playground" : "Build (Apps)";
-      const isBuildMode = prov === "aistudio" && extensionState.mode !== "chat";
+      const uiMode = getActiveMode(prov);
+      const activeMode = prov === "gemini" ? "Gemini Web Chat" : uiMode === "chat" ? "Playground" : "Build (Apps)";
+      const isBuildMode = prov === "aistudio" && uiMode === "apps";
       const activeModel = extensionState.model || (prov === "gemini" ? "Gemini Pro" : "Gemini 4 Neon");
       const { enabled } = countEnabledMcpTools();
 
@@ -3251,7 +3262,7 @@
             </div>
             <h1 class="zero-heading">Build your ideas with Gemini</h1>
             <p class="zero-desc">
-              Full Default / Plan / Max agent control bridged directly to your local <code>gemini-workspace</code> and <code>executor</code> MCP servers.
+              Full Default / Plan / Max agent control bridged directly to your connected remote MCP servers.
             </p>
             <div class="starter-list">${startersHtml}</div>
           </div>
@@ -3265,8 +3276,8 @@
           : "Build &amp; orchestrate with Google AI Studio";
       const heroDesc =
         prov === "gemini"
-          ? `Connected directly to <code>gemini.google.com</code> Chat mode + your live <code>executor</code> &amp; <code>gemini-workspace</code> MCP servers — zero connector timeouts, zero per-turn or per-session tool call caps.`
-          : `Connected directly to your live <code>executor</code> and <code>gemini-workspace</code> MCP servers over US VPS Hub with 120s reconnect resilience and Tagents worklog folding.`;
+          ? `Connected directly to <code>gemini.google.com</code> Chat mode with native 1x-quota MCP routing and optional Bridge MCP orchestration.`
+          : `Connected directly to Google AI Studio Playground &amp; your configured MCP servers with reconnect resilience and collapsible tool worklogs.`;
 
       chatColumn.innerHTML = `
         <div class="zero-state">
@@ -3444,7 +3455,7 @@
 
   async function createNewConversation(openFreshTab = true) {
     const prov = getActiveProvider();
-    const currentMode = prov === "gemini" ? "chat" : extensionState.mode === "chat" ? "chat" : "apps";
+    const currentMode = getActiveMode(prov);
     const created = await api("/api/conversations", {
       method: "POST",
       body: JSON.stringify({
@@ -4179,7 +4190,12 @@
   async function switchProviderAndMode(targetProvider, targetMode = "chat") {
     const curProv = getActiveProvider();
     const effectiveMode = targetProvider === "gemini" ? "chat" : targetMode === "chat" ? "chat" : "apps";
-    if (curProv === targetProvider && (targetProvider === "gemini" || extensionState.mode === effectiveMode)) {
+    const remoteStudioMode = extensionState?.providers?.aistudio?.mode || extensionState?.mode;
+    if (
+      curProv === targetProvider &&
+      (targetProvider === "gemini" ||
+        (getActiveMode(curProv) === effectiveMode && remoteStudioMode === effectiveMode))
+    ) {
       return;
     }
 
@@ -4258,12 +4274,13 @@
     modelPickerList.classList.remove("open");
     if (!targetModel || targetModel === extensionState.model) return;
     const prov = getActiveProvider();
+    const targetMode = getActiveMode(prov);
     const prev = extensionState.model;
     extensionState.model = targetModel;
     renderStudioChromeAndSettings();
     await invokeRemoteControl(
       "model",
-      { action: "select_model", provider: prov, model: targetModel },
+      { action: "select_model", provider: prov, targetMode, model: targetModel },
       `Model: ${targetModel}`,
       () => {
         extensionState.model = prev;
@@ -4306,7 +4323,7 @@
     renderStudioChromeAndSettings();
     await invokeRemoteControl(
       "submode",
-      { action: "select_submode", provider: prov, subMode: val },
+      { action: "select_submode", provider: prov, targetMode: "chat", subMode: val },
       `Thinking level: ${val}`,
       () => {
         extensionState.subMode = prev;
@@ -4332,7 +4349,7 @@
     renderMessages();
     await invokeRemoteControl(
       "submode",
-      { action: "select_submode", provider: "aistudio", subMode: val },
+      { action: "select_submode", provider: "aistudio", targetMode: "apps", subMode: val },
       `Build mode: ${val}`,
       () => {
         extensionState.subMode = prev;
@@ -4380,7 +4397,7 @@
     renderStudioChromeAndSettings();
     await invokeRemoteControl(
       `native:${toolKey}`,
-      { action: "set_native_tool", provider: "aistudio", toolKey, enabled: next },
+      { action: "set_native_tool", provider: "aistudio", targetMode: "chat", toolKey, enabled: next },
       `${label}: ${next ? "ON" : "OFF"}`,
       () => {
         extensionState.nativeTools = { ...(extensionState.nativeTools || {}), [toolKey]: cur };

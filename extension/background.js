@@ -1236,15 +1236,56 @@ async function handleControlCommand(msg) {
       action === "probe"
     ) {
       const prov = msg.provider ? await setActiveProvider(msg.provider) : settings.activeProvider || "aistudio";
+      let desiredMode = "";
+      if (prov === "aistudio") {
+        if (msg.targetMode === "chat" || msg.targetMode === "apps") {
+          desiredMode = msg.targetMode;
+        } else if (action === "set_native_tool" || action === "disable_temporary_chat") {
+          desiredMode = "chat";
+        } else if (action === "select_submode") {
+          const sm = String(msg.subMode || "").trim();
+          if (/^(?:default|plan|max)(?:\s+mode)?$/i.test(sm)) {
+            desiredMode = "apps";
+          } else if (/^(?:extra\s*high|x-?high|high|medium|low|minimal)$/i.test(sm)) {
+            desiredMode = "chat";
+          }
+        }
+      }
+
       let tabId = await ensureTargetTabId(prov, null);
       if (!tabId && action !== "probe") {
-        const st = await navigateTabAndWaitReady(defaultHomeUrlForProvider(prov, "chat"), prov, 19000);
+        const st = await navigateTabAndWaitReady(
+          defaultHomeUrlForProvider(prov, desiredMode || "chat", msg.accountEmail || ""),
+          prov,
+          19000
+        );
         tabId = st?.tabId || null;
       }
       if (!tabId) {
         throw new Error(`No open ${prov === "gemini" ? "Gemini Web" : "AI Studio"} tab found`);
       }
-      const tab = await chrome.tabs.get(tabId);
+      let tab = await chrome.tabs.get(tabId);
+      if (prov === "aistudio" && desiredMode && action !== "probe") {
+        const rawUrl = String(tab?.url || "");
+        const urlMode = /\/apps(?:\/|\?|$)/i.test(rawUrl)
+          ? "apps"
+          : /\/prompts(?:\/|\?|$)/i.test(rawUrl)
+          ? "chat"
+          : "";
+        const currentTabMode = urlMode || tabStates.get(tabId)?.mode || "";
+        if (currentTabMode !== desiredMode) {
+          const navSt = await navigateTabAndWaitReady(
+            defaultHomeUrlForProvider("aistudio", desiredMode, msg.accountEmail || ""),
+            "aistudio",
+            19000
+          );
+          tabId = navSt?.tabId || (await ensureTargetTabId(prov, null));
+          if (!tabId) {
+            throw new Error(`Failed switching AI Studio tab to ${desiredMode === "chat" ? "Playground" : "Build"} mode`);
+          }
+          tab = await chrome.tabs.get(tabId);
+        }
+      }
       const res = await sendToTabWithAutoInject(
         tabId,
         {

@@ -613,6 +613,35 @@ export async function createHubServer(options = {}) {
             const hs = db.updateHubSettings({ defaultAccountEmail: String(body.email).trim() });
             broadcastToClients({ type: "hub_settings_updated", hubSettings: hs });
           }
+          if (
+            (action === "select_submode" || action === "set_native_tool" || action === "disable_temporary_chat") &&
+            extensionState.connected
+          ) {
+            const targetProv = body.provider === "gemini" || body.provider === "aistudio"
+              ? body.provider
+              : extensionState.provider || "aistudio";
+            if (targetProv === "aistudio") {
+              let desiredMode = body.targetMode === "chat" || body.targetMode === "apps" ? body.targetMode : "";
+              if (!desiredMode && (action === "set_native_tool" || action === "disable_temporary_chat")) {
+                desiredMode = "chat";
+              } else if (!desiredMode && action === "select_submode") {
+                const sm = String(body.subMode || "").trim();
+                if (/^(?:default|plan|max)(?:\s+mode)?$/i.test(sm)) desiredMode = "apps";
+                else if (/^(?:extra\s*high|x-?high|high|medium|low|minimal)$/i.test(sm)) desiredMode = "chat";
+              }
+              const liveStudioMode = extensionState.providers?.aistudio?.mode || extensionState.mode;
+              if (desiredMode && liveStudioMode && liveStudioMode !== desiredMode) {
+                const swRes = await orchestrator.sendControlCommand(
+                  { action: "switch_workspace_mode", provider: "aistudio", targetMode: desiredMode },
+                  22000
+                );
+                if (swRes && swRes.state) {
+                  applyExtensionStatusMsg(swRes.state);
+                  broadcastBridgeState();
+                }
+              }
+            }
+          }
           const timeoutMs =
             action === "discover_official_sessions"
               ? 42000
