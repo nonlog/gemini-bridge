@@ -14,7 +14,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HUB_ROOT = path.resolve(__dirname, "..");
 const PUBLIC_DIR = path.join(HUB_ROOT, "public");
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(HUB_ROOT, "data"));
-export const HUB_VERSION = "3.8.1";
+export const HUB_VERSION = "3.9.0";
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -1147,6 +1147,6 @@ export async function createHubServer(options = {}) {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   createHubServer().then(({ port }) => {
-    console.log(`[Gemini & AI Studio Bridge Hub v${HUB_VERSION}] Listening on port ${port}`);
+    console.log(`[Gemini Bridge Hub v${HUB_VERSION}] Listening on port ${port}`);
   });
 }
