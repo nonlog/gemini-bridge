@@ -4,7 +4,7 @@
 Use Google AI Studio web models (both **Playground/Chat** `/prompts/...` and **Build/Apps** `/apps/...`) from any desktop or mobile browser (Google AI Studio Material 3 shell + `tern`/`tagents` 3-layer worklog UI) — OR directly inside `aistudio.google.com` — while connecting **server-side** on US VPS to remote MCP servers (`executor` and `gemini-workspace`):
 - **Zero 2API protocol reverse-engineering** (uses a real logged-in Chrome tab on home PC `Log`, preserving `/u/<index>` Google account routing and Google AI Ultra quota).
 - **Zero local `npx` / `mcp-remote` proxy** (Hub speaks MCP Streamable HTTP + OAuth2/Bearer directly).
-- **Lossless Long-Task Reliability** (120s WebSocket reconnect grace window, `reconcile_request` turn recovery, fault-tolerant `parseMcpCallBlocks`, configurable `maxToolRounds = 25` with automatic final Chinese synthesis turn).
+- **Lossless Long-Task Reliability** (120s WebSocket reconnect grace window, `reconcile_request` turn recovery, zero-drop SQLite `activeRun` checkpoint across Hub/extension restarts, mid-run `Steer` & `Queue`, fault-tolerant `parseMcpCallBlocks`, configurable `maxToolRounds = 50` with automatic final synthesis turn).
 - **Authentic UI & Native DOM Masking** (Material 3 light/dark Studio shell, `tagents`-style collapsible `turn-work` / `thoughtPreview` / `step-group` / `usageFooter`, and non-destructive `MutationObserver` DOM masking + Temporary chat / legacy plugin detection on `aistudio.google.com`).
 
 ## 2. WebSocket Wire Protocol (`/ws/extension` & `/ws/client`)

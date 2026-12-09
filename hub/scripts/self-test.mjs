@@ -162,7 +162,7 @@ async function run() {
 
     // Verify default Hub settings
     const initState = await fetch(`${baseHttp}/api/state`, { headers: authHeaders }).then((r) => r.json());
-    assert.equal(initState.hubSettings.maxToolRounds, 25, "Default maxToolRounds must be 25");
+    assert.equal(initState.hubSettings.maxToolRounds, 50, "Default maxToolRounds must be 50");
     assert.equal(initState.hubSettings.foldFinishedWork, true, "Default foldFinishedWork must be true");
 
     // --- Connect PWA Client WS to verify thoughtText stream & run events ---
@@ -653,7 +653,7 @@ async function run() {
     await fetch(`${baseHttp}/api/settings`, {
       method: "PUT",
       headers: authHeaders,
-      body: JSON.stringify({ maxToolRounds: 25 }),
+      body: JSON.stringify({ maxToolRounds: 50 }),
     });
     const buildSwitch = await fetch(`${baseHttp}/api/control`, {
       method: "POST",

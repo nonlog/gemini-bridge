@@ -806,8 +806,163 @@ export class BridgeOrchestrator {
     this.pendingRequests = new Map();
     this.pendingControls = new Map();
     this.activeRun = null;
+    this.pendingSteers = []; // Array<{ id, conversationId, text, attachments, attachmentMetas, createdAt }>
+    this.pendingQueue = [];  // Array<{ id, conversationId, text, attachments, attachmentMetas, createdAt }>
+    this.restoredCheckpoint = null;
+    this.resumeInProgress = false;
     this.disconnectGraceTimer = null;
     this.disconnectedSince = 0;
+
+    // Load persisted activeRun checkpoint if Hub restarted mid-generation
+    try {
+      const cp = this.db.getActiveRunCheckpoint?.();
+      if (cp && cp.conversationId && Date.now() - (cp.updatedAt || cp.startedAt || 0) < 25 * 60 * 1000) {
+        this.restoredCheckpoint = cp;
+        if (Array.isArray(cp.pendingSteers)) this.pendingSteers = cp.pendingSteers;
+        if (Array.isArray(cp.pendingQueue)) this.pendingQueue = cp.pendingQueue;
+        this.activeRun = {
+          conversationId: cp.conversationId,
+          provider: cp.provider || "aistudio",
+          targetTabId: cp.targetTabId || null,
+          requestId: cp.requestId || null,
+          round: cp.round || 1,
+          maxToolRounds: cp.maxToolRounds || DEFAULT_MAX_TOOL_ROUNDS,
+          phase: cp.phase || "streaming",
+          startedAt: cp.startedAt || Date.now(),
+          reconnecting: true,
+          cancelled: false,
+          resumingFromCheckpoint: true,
+        };
+      } else if (cp) {
+        this.db.setActiveRunCheckpoint?.(null);
+      }
+    } catch (_) {}
+  }
+
+  _stripLargeDataUrlsForCheckpoint(items = []) {
+    return (items || []).map((it) => ({
+      id: it.id,
+      conversationId: it.conversationId,
+      text: it.text || "",
+      attachments: Array.isArray(it.attachments) ? it.attachments : [],
+      attachmentMetas: Array.isArray(it.attachmentMetas) ? it.attachmentMetas : [],
+      createdAt: it.createdAt || Date.now(),
+    }));
+  }
+
+  _saveRunCheckpoint(extra = {}) {
+    if (!this.db.setActiveRunCheckpoint) return;
+    if (!this.activeRun) {
+      if (this.pendingQueue.length === 0 && this.pendingSteers.length === 0) {
+        this.db.setActiveRunCheckpoint(null);
+      }
+      return;
+    }
+    this.db.setActiveRunCheckpoint({
+      conversationId: this.activeRun.conversationId,
+      provider: this.activeRun.provider || "aistudio",
+      targetTabId: this.activeRun.targetTabId || null,
+      requestId: this.activeRun.requestId || null,
+      round: this.activeRun.round || 1,
+      maxToolRounds: this.activeRun.maxToolRounds || DEFAULT_MAX_TOOL_ROUNDS,
+      phase: this.activeRun.phase || "thinking",
+      startedAt: this.activeRun.startedAt || Date.now(),
+      updatedAt: Date.now(),
+      pendingSteers: this._stripLargeDataUrlsForCheckpoint(this.pendingSteers),
+      pendingQueue: this._stripLargeDataUrlsForCheckpoint(this.pendingQueue),
+      ...extra,
+    });
+  }
+
+  getQueueSnapshot() {
+    const mapItem = (it, mode) => ({
+      id: it.id,
+      mode,
+      conversationId: it.conversationId,
+      text: it.text || "",
+      attachmentCount: Array.isArray(it.attachmentMetas) ? it.attachmentMetas.length : 0,
+      attachmentMetas: Array.isArray(it.attachmentMetas) ? it.attachmentMetas : [],
+      createdAt: it.createdAt,
+    });
+    return {
+      steers: this.pendingSteers.map((x) => mapItem(x, "steer")),
+      queued: this.pendingQueue.map((x) => mapItem(x, "queue")),
+    };
+  }
+
+  broadcastQueueUpdate() {
+    this.broadcastToClients({
+      type: "queue_updated",
+      ...this.getQueueSnapshot(),
+    });
+  }
+
+  enqueueMidRunMessage(conversationId, text, mode = "steer", options = {}) {
+    const cleanMode = mode === "queue" ? "queue" : "steer";
+    const item = {
+      id: `${cleanMode}-${crypto.randomUUID()}`,
+      conversationId,
+      text: String(text || ""),
+      attachments: Array.isArray(options.attachments) ? options.attachments : [],
+      attachmentMetas: Array.isArray(options.attachmentMetas) ? options.attachmentMetas : [],
+      createdAt: Date.now(),
+    };
+    if (cleanMode === "steer" && this.activeRun && this.activeRun.conversationId === conversationId) {
+      this.pendingSteers.push(item);
+    } else {
+      this.pendingQueue.push(item);
+    }
+    this._saveRunCheckpoint();
+    this.broadcastQueueUpdate();
+    return {
+      id: item.id,
+      mode: cleanMode === "steer" && this.activeRun?.conversationId === conversationId ? "steer" : "queue",
+      queue: this.getQueueSnapshot(),
+    };
+  }
+
+  removePendingItem(itemId) {
+    const beforeS = this.pendingSteers.length;
+    const beforeQ = this.pendingQueue.length;
+    let removed = null;
+    this.pendingSteers = this.pendingSteers.filter((x) => {
+      if (x.id === itemId) {
+        removed = { ...x, mode: "steer" };
+        return false;
+      }
+      return true;
+    });
+    this.pendingQueue = this.pendingQueue.filter((x) => {
+      if (x.id === itemId) {
+        removed = { ...x, mode: "queue" };
+        return false;
+      }
+      return true;
+    });
+    if (this.pendingSteers.length !== beforeS || this.pendingQueue.length !== beforeQ) {
+      this._saveRunCheckpoint();
+      this.broadcastQueueUpdate();
+    }
+    return removed;
+  }
+
+  _drainNextQueuedRun() {
+    if (this.activeRun || this.pendingQueue.length === 0) return;
+    const next = this.pendingQueue.shift();
+    this._saveRunCheckpoint();
+    this.broadcastQueueUpdate();
+    if (!next || !next.conversationId) return;
+    setTimeout(() => {
+      if (this.activeRun) {
+        this.pendingQueue.unshift(next);
+        this.broadcastQueueUpdate();
+        return;
+      }
+      this.runUserMessage(next.conversationId, next.text, {
+        attachments: next.attachments,
+        attachmentMetas: next.attachmentMetas,
+      }).catch(() => {});
+    }, 180);
   }
 
   getActiveRun() {
@@ -821,6 +976,8 @@ export class BridgeOrchestrator {
       phase: this.activeRun.phase || "thinking",
       startedAt: this.activeRun.startedAt,
       reconnecting: Boolean(this.activeRun.reconnecting),
+      steerCount: this.pendingSteers.length,
+      queueCount: this.pendingQueue.length,
     };
   }
 
@@ -974,6 +1131,63 @@ export class BridgeOrchestrator {
         if (sent) ctl.dispatched = true;
       }
     }
+
+    // If Hub restarted while a turn was in-flight, seamlessly adopt and continue the restored run!
+    if (this.restoredCheckpoint && this.activeRun?.resumingFromCheckpoint && !this.resumeInProgress) {
+      const cp = this.restoredCheckpoint;
+      this.restoredCheckpoint = null;
+      this.resumeInProgress = true;
+      this.activeRun.reconnecting = false;
+      this.activeRun.resumingFromCheckpoint = false;
+      this._resumeFromRestoredCheckpoint(cp).finally(() => {
+        this.resumeInProgress = false;
+      });
+    }
+  }
+
+  async _resumeFromRestoredCheckpoint(cp) {
+    const conversationId = cp.conversationId;
+    let conv = this.db.getConversation(conversationId);
+    if (!conv) {
+      this.activeRun = null;
+      this.db.setActiveRunCheckpoint?.(null);
+      return;
+    }
+    const convProvider = cp.provider === "gemini" ? "gemini" : "aistudio";
+    try {
+      let adoptedRes = null;
+      if (cp.requestId) {
+        adoptedRes = await new Promise((resolve, reject) => {
+          const entry = {
+            resolve,
+            reject,
+            conversationId,
+            provider: convProvider,
+            targetTabId: cp.targetTabId || null,
+            promptText: cp.outboundPrompt || "继续",
+            dispatched: true,
+            retriedAfterMissing: false,
+          };
+          this.pendingRequests.set(cp.requestId, entry);
+          this.sendToExtension({
+            type: "reconcile_request",
+            provider: convProvider,
+            ...(cp.targetTabId ? { targetTabId: cp.targetTabId } : {}),
+            requestId: cp.requestId,
+          });
+        });
+      }
+      await this.runUserMessage(conversationId, "", {
+        adoptedTurnResult: adoptedRes,
+        adoptedCheckpoint: cp,
+      });
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      this.activeRun = null;
+      this.db.setActiveRunCheckpoint?.(null);
+      this.broadcastToClients({ type: "run_finished", conversationId, error: errMsg });
+      this._drainNextQueuedRun();
+    }
   }
 
   // If content.js reports it never received submit_prompt before the socket died, re-dispatch once
@@ -1049,6 +1263,10 @@ export class BridgeOrchestrator {
     if (!this.activeRun) return false;
     const { requestId, provider, targetTabId } = this.activeRun;
     this.activeRun.cancelled = true;
+    this.restoredCheckpoint = null;
+    this.pendingSteers = [];
+    this.db.setActiveRunCheckpoint?.(null);
+    this.broadcastQueueUpdate();
     if (this.disconnectGraceTimer) {
       clearTimeout(this.disconnectGraceTimer);
       this.disconnectGraceTimer = null;
@@ -1069,6 +1287,17 @@ export class BridgeOrchestrator {
     return true;
   }
 
+  // Graceful Hub restart: preserve SQLite checkpoint without sending cancel_turn to browser!
+  prepareForGracefulRestart() {
+    if (this.disconnectGraceTimer) {
+      clearTimeout(this.disconnectGraceTimer);
+      this.disconnectGraceTimer = null;
+    }
+    if (this.activeRun) {
+      this._saveRunCheckpoint();
+    }
+  }
+
   _dispatchPromptAndWait(conversationId, promptText, provider = "aistudio", targetTabId = null, attachments = []) {
     const requestId = "req-" + crypto.randomUUID();
     if (this.activeRun) {
@@ -1076,6 +1305,7 @@ export class BridgeOrchestrator {
       if (this.activeRun.phase !== "synthesizing") {
         this.activeRun.phase = "thinking";
       }
+      this._saveRunCheckpoint({ outboundPrompt: String(promptText || "").slice(0, 24000) });
     }
 
     return new Promise((resolve, reject) => {
@@ -1211,11 +1441,13 @@ export class BridgeOrchestrator {
   }
 
   async runUserMessage(conversationId, userText, options = {}) {
-    if (this.activeRun) {
+    const adoptedCheckpoint = options.adoptedCheckpoint || null;
+    let adoptedTurnResult = options.adoptedTurnResult || null;
+    if (this.activeRun && !adoptedCheckpoint) {
       throw new Error("Another generation is already running.");
     }
     const extBefore = this.getExtensionState();
-    if (!extBefore || !extBefore.connected) {
+    if ((!extBefore || !extBefore.connected) && !adoptedCheckpoint) {
       throw new Error("Home Chrome extension is offline.");
     }
 
@@ -1235,7 +1467,6 @@ export class BridgeOrchestrator {
         .replace(/\s+/g, " ")
         .trim();
       if (!s) return fallback;
-      // Prefer the first meaningful clause/sentence rather than an awkward mid-word slice
       const firstClause = s.split(/[。！？!?\n；;]/)[0].trim() || s;
       const clipped = firstClause.length > 32 ? firstClause.slice(0, 32).trim() + "…" : firstClause;
       return clipped || fallback;
@@ -1247,7 +1478,7 @@ export class BridgeOrchestrator {
       );
 
     let initialAutoSlug = "";
-    if (isPlaceholderConvTitle(conv.title)) {
+    if (!adoptedCheckpoint && isPlaceholderConvTitle(conv.title)) {
       const fallbackAttTitle = attachmentMetas[0]?.name ? `Attachment: ${attachmentMetas[0].name}` : "New chat";
       const shortTitle = deriveCleanInitialTitle(userText, fallbackAttTitle);
       initialAutoSlug = shortTitle;
@@ -1256,16 +1487,18 @@ export class BridgeOrchestrator {
     }
 
     const convProvider = conv.provider === "gemini" ? "gemini" : "aistudio";
-    const turnStartedAt = Date.now();
-    const userMsg = this.db.addMessage(conversationId, "user", userText, {
-      source: options.fromNativeTab
-        ? convProvider === "gemini"
-          ? "gemini-web"
-          : "aistudio-web"
-        : "bridge-pwa",
-      ...(attachmentMetas.length > 0 ? { attachments: attachmentMetas } : {}),
-    });
-    this.broadcastToClients({ type: "message_added", conversationId, message: userMsg });
+    const turnStartedAt = adoptedCheckpoint?.startedAt || Date.now();
+    if (!adoptedCheckpoint) {
+      const userMsg = this.db.addMessage(conversationId, "user", userText, {
+        source: options.fromNativeTab
+          ? convProvider === "gemini"
+            ? "gemini-web"
+            : "aistudio-web"
+          : "bridge-pwa",
+        ...(attachmentMetas.length > 0 ? { attachments: attachmentMetas } : {}),
+      });
+      this.broadcastToClients({ type: "message_added", conversationId, message: userMsg });
+    }
 
     const initialSettings = this.db.getHubSettings();
     const resolveEffectiveMaxRounds = (s) =>
@@ -1280,26 +1513,31 @@ export class BridgeOrchestrator {
     const initialMaxRounds = resolveEffectiveMaxRounds(initialSettings);
 
     const explicitTargetTabId =
-      options.fromNativeTab && typeof options.targetTabId === "number" ? options.targetTabId : null;
+      adoptedCheckpoint?.targetTabId ||
+      (options.fromNativeTab && typeof options.targetTabId === "number" ? options.targetTabId : null);
+
+    const startingRound = Math.max(1, Number(adoptedCheckpoint?.round) || 1);
 
     this.activeRun = {
       conversationId,
       provider: convProvider,
       targetTabId: explicitTargetTabId,
-      requestId: null,
-      round: 0,
+      requestId: adoptedCheckpoint?.requestId || null,
+      round: adoptedCheckpoint ? startingRound : 0,
       maxToolRounds: initialMaxRounds,
-      phase: "preparing",
+      phase: adoptedCheckpoint ? "streaming" : "preparing",
       startedAt: turnStartedAt,
       reconnecting: false,
       cancelled: false,
     };
+    this._saveRunCheckpoint();
     this.broadcastToClients({
       type: "run_started",
       conversationId,
       provider: convProvider,
       startedAt: turnStartedAt,
       maxToolRounds: initialMaxRounds,
+      resumed: Boolean(adoptedCheckpoint),
     });
 
     let totalToolSteps = 0;
@@ -1308,26 +1546,28 @@ export class BridgeOrchestrator {
     let latestTokenText = "";
 
     try {
-      await this._alignTabForConversation(conv, options, initialSettings);
+      if (!adoptedCheckpoint) {
+        await this._alignTabForConversation(conv, options, initialSettings);
 
-      const extNow = this.getExtensionState();
-      const provNow = extNow?.providers?.[convProvider] || (extNow?.provider === convProvider ? extNow : null);
-      const composerReady = Boolean(
-        options.fromNativeTab || provNow?.ready || (extNow?.provider === convProvider && extNow?.ready)
-      );
-      if (!extNow || (!composerReady && !this.activeRun.reconnecting)) {
-        throw new Error(
-          `${convProvider === "gemini" ? "Gemini Web" : "AI Studio"} tab composer is not ready.`
+        const extNow = this.getExtensionState();
+        const provNow = extNow?.providers?.[convProvider] || (extNow?.provider === convProvider ? extNow : null);
+        const composerReady = Boolean(
+          options.fromNativeTab || provNow?.ready || (extNow?.provider === convProvider && extNow?.ready)
         );
-      }
+        if (!extNow || (!composerReady && !this.activeRun.reconnecting)) {
+          throw new Error(
+            `${convProvider === "gemini" ? "Gemini Web" : "AI Studio"} tab composer is not ready.`
+          );
+        }
 
-      const detectedMode = provNow?.mode || extNow?.mode;
-      const detectedModel = provNow?.model || extNow?.model;
-      if (extNow && (detectedMode === "apps" || detectedMode === "chat" || convProvider === "gemini")) {
-        const metaPatch = { mode: convProvider === "gemini" ? "chat" : detectedMode };
-        if (detectedModel) metaPatch.model = detectedModel;
-        conv = this.db.updateConversation(conversationId, metaPatch);
-        this.broadcastToClients({ type: "conversation_updated", conversation: conv });
+        const detectedMode = provNow?.mode || extNow?.mode;
+        const detectedModel = provNow?.model || extNow?.model;
+        if (extNow && (detectedMode === "apps" || detectedMode === "chat" || convProvider === "gemini")) {
+          const metaPatch = { mode: convProvider === "gemini" ? "chat" : detectedMode };
+          if (detectedModel) metaPatch.model = detectedModel;
+          conv = this.db.updateConversation(conversationId, metaPatch);
+          this.broadcastToClients({ type: "conversation_updated", conversation: conv });
+        }
       }
 
       const hubSettings = this.db.getHubSettings();
@@ -1366,40 +1606,43 @@ export class BridgeOrchestrator {
         ? `${mentionResolution.directiveBlock}\n\nUser request:\n${effectiveUserPrompt}`
         : effectiveUserPrompt;
 
-      let outboundPrompt = promptWithMentions;
+      let outboundPrompt = adoptedCheckpoint?.outboundPrompt || promptWithMentions || "继续";
+      let nextRoundAttachments = initialAttachments;
       let markToolsInjectedAfterRound1 = false;
-      if (!conv.tools_injected) {
-        const bootstrap = buildCompactToolsBootstrap(
-          bridgeServers,
-          hubSettings.systemInstructions,
-          false,
-          bootstrapOpts
-        );
-        if (bootstrap) {
-          outboundPrompt = mentionResolution.directiveBlock
-            ? `${bootstrap}\n\n${mentionResolution.directiveBlock}\n\nUser request:\n${effectiveUserPrompt}`
-            : `${bootstrap}\n\nUser request:\n${effectiveUserPrompt}`;
+      if (!adoptedCheckpoint) {
+        if (!conv.tools_injected) {
+          const bootstrap = buildCompactToolsBootstrap(
+            bridgeServers,
+            hubSettings.systemInstructions,
+            false,
+            bootstrapOpts
+          );
+          if (bootstrap) {
+            outboundPrompt = mentionResolution.directiveBlock
+              ? `${bootstrap}\n\n${mentionResolution.directiveBlock}\n\nUser request:\n${effectiveUserPrompt}`
+              : `${bootstrap}\n\nUser request:\n${effectiveUserPrompt}`;
+          }
+          markToolsInjectedAfterRound1 = true;
+        } else if (conv.tools_signature !== currentSig) {
+          const delta = buildCompactToolsBootstrap(
+            bridgeServers,
+            hubSettings.systemInstructions,
+            true,
+            bootstrapOpts
+          );
+          if (delta) {
+            outboundPrompt = mentionResolution.directiveBlock
+              ? `${delta}\n\n${mentionResolution.directiveBlock}\n\nUser request:\n${effectiveUserPrompt}`
+              : `${delta}\n\nUser request:\n${effectiveUserPrompt}`;
+          }
+          markToolsInjectedAfterRound1 = true;
         }
-        markToolsInjectedAfterRound1 = true;
-      } else if (conv.tools_signature !== currentSig) {
-        const delta = buildCompactToolsBootstrap(
-          bridgeServers,
-          hubSettings.systemInstructions,
-          true,
-          bootstrapOpts
-        );
-        if (delta) {
-          outboundPrompt = mentionResolution.directiveBlock
-            ? `${delta}\n\n${mentionResolution.directiveBlock}\n\nUser request:\n${effectiveUserPrompt}`
-            : `${delta}\n\nUser request:\n${effectiveUserPrompt}`;
-        }
-        markToolsInjectedAfterRound1 = true;
       }
 
       let maxToolRounds = resolveEffectiveMaxRounds(hubSettings);
       let reachedRoundLimitWithTools = false;
 
-      for (let round = 1; round <= maxToolRounds; round++) {
+      for (let round = startingRound; round <= maxToolRounds; round++) {
         if (this.activeRun.cancelled) break;
         const liveSettings = this.db.getHubSettings();
         maxToolRounds = resolveEffectiveMaxRounds(liveSettings);
@@ -1408,25 +1651,32 @@ export class BridgeOrchestrator {
 
         const roundStartedAt = Date.now();
         let turnRes;
-        for (let dispatchAttempt = 1; dispatchAttempt <= 2; dispatchAttempt++) {
-          try {
-            turnRes = await this._dispatchPromptAndWait(
-              conversationId,
-              outboundPrompt,
-              convProvider,
-              explicitTargetTabId,
-              round === 1 ? initialAttachments : []
-            );
-            break;
-          } catch (dispatchErr) {
-            const msg = dispatchErr instanceof Error ? dispatchErr.message : String(dispatchErr);
-            const isTransient =
-              /did not start generating|still generating|empty response|disconnected|reconnect/i.test(msg);
-            if (dispatchAttempt === 1 && isTransient && !this.activeRun?.cancelled) {
-              await new Promise((r) => setTimeout(r, 2500));
-              continue;
+        if (adoptedTurnResult) {
+          turnRes = adoptedTurnResult;
+          adoptedTurnResult = null;
+        } else {
+          const roundAtts = nextRoundAttachments;
+          nextRoundAttachments = [];
+          for (let dispatchAttempt = 1; dispatchAttempt <= 2; dispatchAttempt++) {
+            try {
+              turnRes = await this._dispatchPromptAndWait(
+                conversationId,
+                outboundPrompt,
+                convProvider,
+                explicitTargetTabId,
+                roundAtts
+              );
+              break;
+            } catch (dispatchErr) {
+              const msg = dispatchErr instanceof Error ? dispatchErr.message : String(dispatchErr);
+              const isTransient =
+                /did not start generating|still generating|empty response|disconnected|reconnect/i.test(msg);
+              if (dispatchAttempt === 1 && isTransient && !this.activeRun?.cancelled) {
+                await new Promise((r) => setTimeout(r, 2500));
+                continue;
+              }
+              throw dispatchErr;
             }
-            throw dispatchErr;
           }
         }
         const roundDurationMs =
@@ -1530,7 +1780,16 @@ export class BridgeOrchestrator {
         }
 
         const cleanProse = stripMcpCallBlocks(assistantText);
-        const isFinalRound = calls.length === 0 || this.activeRun.cancelled;
+        let isFinalRound = calls.length === 0 || this.activeRun.cancelled;
+
+        // If the model finished without tool calls right as a Steer arrived, keep the run open for the Steer!
+        const waitingSteersOnFinal =
+          isFinalRound && !this.activeRun.cancelled
+            ? this.pendingSteers.filter((s) => s.conversationId === conversationId)
+            : [];
+        if (waitingSteersOnFinal.length > 0 && round < maxToolRounds) {
+          isFinalRound = false;
+        }
 
         const assistantMeta = {
           round,
@@ -1557,86 +1816,132 @@ export class BridgeOrchestrator {
           break;
         }
 
-        totalToolSteps += calls.length;
-        this.activeRun.phase = "tool";
-        this.broadcastToClients({
-          type: "tool_running",
-          conversationId,
-          round,
-          calls: calls.map((c) => ({
-            id: c.id,
-            server: c.server || "bridge",
-            tool: c.tool || "json-parser",
-            arguments: c.arguments || {},
-          })),
+        let resultBlocks = [];
+        if (calls.length > 0) {
+          totalToolSteps += calls.length;
+          this.activeRun.phase = "tool";
+          this._saveRunCheckpoint();
+          this.broadcastToClients({
+            type: "tool_running",
+            conversationId,
+            round,
+            calls: calls.map((c) => ({
+              id: c.id,
+              server: c.server || "bridge",
+              tool: c.tool || "json-parser",
+              arguments: c.arguments || {},
+            })),
+          });
+
+          const latestHubSettings = this.db.getHubSettings();
+          resultBlocks = await Promise.all(
+            calls.map(async (call) => {
+              if (!call.ok) {
+                const errStr = `Invalid JSON inside @@MCP-CALL@@ (${call.error}). Please output valid JSON.`;
+                const toolMsg = this.db.addMessage(conversationId, "tool", errStr, {
+                  id: call.id,
+                  server: "bridge",
+                  tool: "json-parser",
+                  ok: false,
+                  durationMs: 0,
+                });
+                this.broadcastToClients({ type: "message_added", conversationId, message: toolMsg });
+                return formatMcpResultPayload({ id: call.id, server: "bridge", tool: "json-parser" }, false, errStr, 0);
+              }
+
+              if (!this.isToolEnabled(call.server, call.tool, latestHubSettings, turnForcedServers)) {
+                const errStr = `Tool "${call.server}.${call.tool}" is currently disabled by user settings.`;
+                const toolMsg = this.db.addMessage(conversationId, "tool", errStr, {
+                  id: call.id,
+                  server: call.server,
+                  tool: call.tool,
+                  arguments: call.arguments,
+                  ok: false,
+                  durationMs: 0,
+                });
+                this.broadcastToClients({ type: "message_added", conversationId, message: toolMsg });
+                return formatMcpResultPayload(call, false, errStr, 0);
+              }
+
+              const startedAt = Date.now();
+              try {
+                const rawRes = await this.mcpPool.callTool(call.server, call.tool, call.arguments);
+                const readable = extractReadableToolResult(true, rawRes);
+                const durationMs = Date.now() - startedAt;
+                const block = formatMcpResultPayload(call, true, readable, durationMs);
+                const toolMsg = this.db.addMessage(conversationId, "tool", readable, {
+                  id: call.id,
+                  server: call.server,
+                  tool: call.tool,
+                  arguments: call.arguments,
+                  ok: true,
+                  durationMs,
+                });
+                this.broadcastToClients({ type: "message_added", conversationId, message: toolMsg });
+                return block;
+              } catch (err) {
+                const errMsg = err instanceof Error ? err.message : String(err);
+                const readable = extractReadableToolResult(false, errMsg);
+                const durationMs = Date.now() - startedAt;
+                const block = formatMcpResultPayload(call, false, readable, durationMs);
+                const toolMsg = this.db.addMessage(conversationId, "tool", readable, {
+                  id: call.id,
+                  server: call.server,
+                  tool: call.tool,
+                  arguments: call.arguments,
+                  ok: false,
+                  durationMs,
+                });
+                this.broadcastToClients({ type: "message_added", conversationId, message: toolMsg });
+                return block;
+              }
+            })
+          );
+        }
+
+        // Inject any pending Steer messages (+ attachments!) right after this round's tool results
+        const steersForHere = [];
+        this.pendingSteers = this.pendingSteers.filter((s) => {
+          if (s.conversationId === conversationId) {
+            steersForHere.push(s);
+            return false;
+          }
+          return true;
         });
 
-        const latestHubSettings = this.db.getHubSettings();
-        const resultBlocks = await Promise.all(
-          calls.map(async (call) => {
-            if (!call.ok) {
-              const errStr = `Invalid JSON inside @@MCP-CALL@@ (${call.error}). Please output valid JSON.`;
-              const toolMsg = this.db.addMessage(conversationId, "tool", errStr, {
-                id: call.id,
-                server: "bridge",
-                tool: "json-parser",
-                ok: false,
-                durationMs: 0,
-              });
-              this.broadcastToClients({ type: "message_added", conversationId, message: toolMsg });
-              return formatMcpResultPayload({ id: call.id, server: "bridge", tool: "json-parser" }, false, errStr, 0);
+        const steerBlocks = [];
+        if (steersForHere.length > 0) {
+          this.broadcastQueueUpdate();
+          for (const stItem of steersForHere) {
+            const stText = stItem.text || (stItem.attachments?.length ? "Please inspect the newly attached file(s)." : "");
+            const steerUserMsg = this.db.addMessage(conversationId, "user", stItem.text || "", {
+              source: "bridge-steer",
+              steeredMidRun: true,
+              round,
+              ...(stItem.attachmentMetas?.length ? { attachments: stItem.attachmentMetas } : {}),
+            });
+            this.broadcastToClients({ type: "message_added", conversationId, message: steerUserMsg });
+            if (Array.isArray(stItem.attachments) && stItem.attachments.length > 0) {
+              nextRoundAttachments.push(...stItem.attachments);
             }
-
-            if (!this.isToolEnabled(call.server, call.tool, latestHubSettings, turnForcedServers)) {
-              const errStr = `Tool "${call.server}.${call.tool}" is currently disabled by user settings.`;
-              const toolMsg = this.db.addMessage(conversationId, "tool", errStr, {
-                id: call.id,
-                server: call.server,
-                tool: call.tool,
-                arguments: call.arguments,
-                ok: false,
-                durationMs: 0,
-              });
-              this.broadcastToClients({ type: "message_added", conversationId, message: toolMsg });
-              return formatMcpResultPayload(call, false, errStr, 0);
+            const stMentions = resolvePromptMentions(stText, this.mcpPool, convProvider, {
+              geminiPreferNativeMcp: useGeminiNativeMcp,
+            });
+            for (const srvName of stMentions.forceEnabledServers) {
+              turnForcedServers.add(srvName);
             }
+            steerBlocks.push(
+              [
+                "[User Mid-Run Steer / Additional Context]",
+                ...(stMentions.directiveBlock ? [stMentions.directiveBlock, ""] : []),
+                stText,
+                "[/User Mid-Run Steer]",
+              ].join("\n")
+            );
+          }
+        }
 
-            const startedAt = Date.now();
-            try {
-              const rawRes = await this.mcpPool.callTool(call.server, call.tool, call.arguments);
-              const readable = extractReadableToolResult(true, rawRes);
-              const durationMs = Date.now() - startedAt;
-              const block = formatMcpResultPayload(call, true, readable, durationMs);
-              const toolMsg = this.db.addMessage(conversationId, "tool", readable, {
-                id: call.id,
-                server: call.server,
-                tool: call.tool,
-                arguments: call.arguments,
-                ok: true,
-                durationMs,
-              });
-              this.broadcastToClients({ type: "message_added", conversationId, message: toolMsg });
-              return block;
-            } catch (err) {
-              const errMsg = err instanceof Error ? err.message : String(err);
-              const readable = extractReadableToolResult(false, errMsg);
-              const durationMs = Date.now() - startedAt;
-              const block = formatMcpResultPayload(call, false, readable, durationMs);
-              const toolMsg = this.db.addMessage(conversationId, "tool", readable, {
-                id: call.id,
-                server: call.server,
-                tool: call.tool,
-                arguments: call.arguments,
-                ok: false,
-                durationMs,
-              });
-              this.broadcastToClients({ type: "message_added", conversationId, message: toolMsg });
-              return block;
-            }
-          })
-        );
-
-        outboundPrompt = resultBlocks.join("\n\n");
+        outboundPrompt = [...resultBlocks, ...steerBlocks].join("\n\n");
         if (round === maxToolRounds && !this.activeRun.cancelled) {
           reachedRoundLimitWithTools = true;
         }
@@ -1647,6 +1952,7 @@ export class BridgeOrchestrator {
         const synthRound = maxToolRounds + 1;
         this.activeRun.round = synthRound;
         this.activeRun.phase = "synthesizing";
+        this._saveRunCheckpoint();
         this.broadcastToClients({
           type: "synthesis_started",
           conversationId,
@@ -1668,7 +1974,8 @@ export class BridgeOrchestrator {
           conversationId,
           synthesisPrompt,
           convProvider,
-          explicitTargetTabId
+          explicitTargetTabId,
+          nextRoundAttachments
         );
         const synthDurationMs =
           typeof synthRes.durationMs === "number" && synthRes.durationMs > 0
@@ -1713,6 +2020,7 @@ export class BridgeOrchestrator {
 
       const totalElapsedMs = Date.now() - turnStartedAt;
       this.activeRun = null;
+      this._saveRunCheckpoint();
       this.broadcastToClients({
         type: "run_finished",
         conversationId,
@@ -1723,12 +2031,14 @@ export class BridgeOrchestrator {
         tokenCount: latestTokenCount,
         tokenText: latestTokenText,
       });
+      this._drainNextQueuedRun();
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
       const wasCancelled = Boolean(this.activeRun?.cancelled);
       const stoppedRound = this.activeRun?.round || 1;
       const totalElapsedMs = Date.now() - turnStartedAt;
       this.activeRun = null;
+      this._saveRunCheckpoint();
 
       if (!wasCancelled) {
         const noticeText = `⚠️ **Run interrupted at round ${stoppedRound}**: ${errMsg}\n\nSend **"继续"** to resume from the last completed tool result.`;
@@ -1746,6 +2056,9 @@ export class BridgeOrchestrator {
       }
 
       this.broadcastToClients({ type: "run_finished", conversationId, error: errMsg });
+      if (!wasCancelled) {
+        this._drainNextQueuedRun();
+      }
       throw err;
     }
   }

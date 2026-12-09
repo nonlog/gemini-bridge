@@ -4,15 +4,15 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
   <meta id="metaThemeColor" name="theme-color" content="#ffffff" />
-  <link rel="icon" href="/icon-192.png?v=3.9.0" sizes="192x192" type="image/png" />
-  <link rel="icon" href="/icon.svg?v=3.9.0" type="image/svg+xml" />
-  <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=3.9.0" />
-  <link rel="manifest" href="/manifest.webmanifest?v=3.9.0" />
+  <link rel="icon" href="/icon-192.png?v=3.10.0" sizes="192x192" type="image/png" />
+  <link rel="icon" href="/icon.svg?v=3.10.0" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=3.10.0" />
+  <link rel="manifest" href="/manifest.webmanifest?v=3.10.0" />
   <title>Gemini Bridge</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Google+Sans+Text:wght@400;500&family=Inter:wght@400;500;600&family=Inter+Tight:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=3.9.0" />
+  <link rel="stylesheet" href="/styles.css?v=3.10.0" />
 </head>
 <body>
   <!-- Shared Gemini Brand Gradient SVG Defs -->
@@ -33,7 +33,7 @@
     <aside class="left-rail" aria-label="Navigation">
       <div class="rail-header">
         <div class="studio-wordmark">
-          <img class="brand-logo-img" src="/icon-192.png?v=3.9.0" alt="" width="22" height="22" />
+          <img class="brand-logo-img" src="/icon-192.png?v=3.10.0" alt="" width="22" height="22" />
           <span class="google-g">Gemini</span>
           <span id="brandSubTitle" class="studio-sub">Bridge</span>
         </div>
@@ -177,6 +177,7 @@
           <div id="mentionPopover" class="mention-popover" role="listbox" aria-label="Skills and connectors" hidden></div>
 
           <div id="promptBox" class="prompt-box">
+            <div id="pendingQueueStrip" class="pending-queue-strip" hidden></div>
             <div id="attachmentStrip" class="attachment-strip" hidden></div>
 
             <div
@@ -213,12 +214,22 @@
                 <div id="composerChips" class="prompt-chips-scroll"></div>
               </div>
 
-              <button id="runOrStopBtn" class="run-circle-btn" type="button" title="Send (Enter / Ctrl+Enter)" aria-label="Send">
-                <svg id="runSendSvg" class="run-arrow-svg" viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M4 12l1.41 1.41L11 7.83V20h2V7.83l5.58 5.59L20 12l-8-8-8 8z"/>
-                </svg>
-                <span id="runStopGlyph" class="run-stop-glyph" hidden></span>
-              </button>
+              <div class="prompt-bottom-right">
+                <div id="midRunActions" class="midrun-actions" hidden>
+                  <button id="steerPromptBtn" class="midrun-pill-btn steer" type="button" title="Inject right after current tool step (Enter)">
+                    Steer
+                  </button>
+                  <button id="queuePromptBtn" class="midrun-pill-btn queue" type="button" title="Queue to run after current turn finishes (Shift+Ctrl+Enter)">
+                    Queue
+                  </button>
+                </div>
+                <button id="runOrStopBtn" class="run-circle-btn" type="button" title="Send (Enter / Ctrl+Enter)" aria-label="Send">
+                  <svg id="runSendSvg" class="run-arrow-svg" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M4 12l1.41 1.41L11 7.83V20h2V7.83l5.58 5.59L20 12l-8-8-8 8z"/>
+                  </svg>
+                  <span id="runStopGlyph" class="run-stop-glyph" hidden></span>
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -462,7 +473,7 @@
                 <span id="maxToolRoundsLabel" class="tool-toggle-name">Max tool rounds</span>
                 <span id="maxToolRoundsSub" class="tool-toggle-sub">Auto-synthesize summary when limit is reached</span>
               </div>
-              <input id="maxToolRoundsInput" class="rounds-number-input" type="number" min="1" max="100" value="25" />
+              <input id="maxToolRoundsInput" class="rounds-number-input" type="number" min="1" max="100" value="50" />
             </div>
           </div>
         </details>
@@ -618,6 +629,6 @@
   </div>
 
   <div id="studioToast" class="studio-toast"></div>
-  <script type="module" src="/app.js?v=3.9.0"></script>
+  <script type="module" src="/app.js?v=3.10.0"></script>
 </body>
 </html>

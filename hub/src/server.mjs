@@ -14,7 +14,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HUB_ROOT = path.resolve(__dirname, "..");
 const PUBLIC_DIR = path.join(HUB_ROOT, "public");
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(HUB_ROOT, "data"));
-export const HUB_VERSION = "3.9.0";
+export const HUB_VERSION = "3.10.0";
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -374,6 +374,7 @@ export async function createHubServer(options = {}) {
       mentions: mcpPool.getMentionCatalog(),
       hubSettings: db.getHubSettings(),
       activeRun: orchestrator.getActiveRun(),
+      queue: orchestrator.getQueueSnapshot(),
     };
   }
 
@@ -859,11 +860,14 @@ export async function createHubServer(options = {}) {
           const body = await readJsonBody(req);
           const text = String(body.text || "").trim();
           const rawAtts = Array.isArray(body.attachments) ? body.attachments.slice(0, 10) : [];
+          const requestedMode = body.mode === "steer" || body.mode === "queue" ? body.mode : "normal";
           if (!text && rawAtts.length === 0) {
             return sendJson(res, 400, { ok: false, error: "Prompt or attachment required" });
           }
-          if (orchestrator.getActiveRun()) {
-            return sendJson(res, 409, { ok: false, error: "A run is already in progress." });
+
+          const activeNow = orchestrator.getActiveRun();
+          if (activeNow && requestedMode === "normal") {
+            return sendJson(res, 409, { ok: false, error: "A run is already in progress. Use Steer or Queue." });
           }
 
           const dispatchAttachments = [];
@@ -902,6 +906,15 @@ export async function createHubServer(options = {}) {
             });
           }
 
+          if (activeNow) {
+            const enq = orchestrator.enqueueMidRunMessage(id, text, requestedMode, {
+              attachments: dispatchAttachments,
+              attachmentMetas: storedAttachmentMetas,
+            });
+            broadcastBridgeState();
+            return sendJson(res, 202, { ok: true, enqueued: true, ...enq });
+          }
+
           orchestrator
             .runUserMessage(id, text, {
               attachments: dispatchAttachments,
@@ -909,6 +922,25 @@ export async function createHubServer(options = {}) {
             })
             .catch(() => {});
           return sendJson(res, 202, { ok: true });
+        }
+
+        const queueDeleteMatch = pathname.match(/^\/api\/queue\/([A-Za-z0-9._-]+)$/);
+        if (queueDeleteMatch && req.method === "DELETE") {
+          const itemId = decodeURIComponent(queueDeleteMatch[1]);
+          const removed = orchestrator.removePendingItem(itemId);
+          broadcastBridgeState();
+          return sendJson(res, 200, {
+            ok: true,
+            removed: removed
+              ? {
+                  id: removed.id,
+                  mode: removed.mode,
+                  conversationId: removed.conversationId,
+                  text: removed.text || "",
+                }
+              : null,
+            queue: orchestrator.getQueueSnapshot(),
+          });
         }
 
         if (req.method === "POST" && pathname === "/api/cancel") {
@@ -1135,8 +1167,12 @@ export async function createHubServer(options = {}) {
     db,
     mcpPool,
     orchestrator,
-    close: async () => {
-      orchestrator.onExtensionDisconnected();
+    close: async (gracefulRestart = false) => {
+      if (gracefulRestart) {
+        orchestrator.prepareForGracefulRestart();
+      } else {
+        orchestrator.onExtensionDisconnected();
+      }
       for (const c of clientConns) c.close();
       if (extensionConn) extensionConn.close();
       await new Promise((resolve) => server.close(resolve));
@@ -1146,7 +1182,16 @@ export async function createHubServer(options = {}) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  createHubServer().then(({ port }) => {
-    console.log(`[Gemini Bridge Hub v${HUB_VERSION}] Listening on port ${port}`);
+  createHubServer().then((hub) => {
+    console.log(`[Gemini Bridge Hub v${HUB_VERSION}] Listening on port ${hub.port}`);
+    let shuttingDown = false;
+    const onSignal = (sig) => {
+      if (shuttingDown) return;
+      shuttingDown = true;
+      console.log(`[Gemini Bridge Hub] Received ${sig} — saving run checkpoint for zero-drop restart...`);
+      hub.close(true).finally(() => process.exit(0));
+    };
+    process.on("SIGTERM", () => onSignal("SIGTERM"));
+    process.on("SIGINT", () => onSignal("SIGINT"));
   });
 }

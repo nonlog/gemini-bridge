@@ -2302,7 +2302,7 @@
     }
   }
 
-  async function executePromptTurn(requestId, text, attachments = []) {
+  async function executePromptTurn(requestId, text, attachments = [], adoptInPlace = false) {
     // Idempotency guard if Hub re-sent submit_prompt during reconnect
     if (activeRun && activeRun.requestId === requestId) return;
     if (recentCompletedTurns.has(requestId)) {
@@ -2315,114 +2315,125 @@
       activeRun = null;
     }
 
-    // Claim activeRun synchronously before any await so reconcile_request never sees a missing gap
     const runState = {
       requestId,
       cancelled: false,
       startedAt: Date.now(),
       thoughtStartedAt: 0,
       thoughtEndedAt: 0,
-      sawActivity: false,
+      sawActivity: Boolean(adoptInPlace),
       lastStreamText: "",
       lastThoughtText: "",
-      lastPhase: "thinking",
+      lastPhase: adoptInPlace ? "streaming" : "thinking",
+      lastActiveAt: Date.now(),
+      lastMutationAt: Date.now(),
       stableTicks: 0,
       timer: null,
     };
     activeRun = runState;
     updateFloatingBar();
 
-    const idle = await waitUntilIdleBeforeSend(15000);
-    if (runState.cancelled) return;
-    if (!idle) {
-      if (activeRun === runState) activeRun = null;
-      const errPayload = {
-        type: "turn_error",
-        requestId,
-        error: "AI Studio is still generating the previous turn. Please wait or click Stop.",
-      };
-      rememberCompletedTurn(requestId, errPayload);
-      updateFloatingBar();
-      chrome.runtime.sendMessage(errPayload);
-      return;
-    }
+    let baselineTurns;
+    let baselineCount;
 
-    const initialMode = detectMode();
-    const input = findComposerInput(initialMode);
-    if (!input) {
-      if (activeRun === runState) activeRun = null;
-      const errPayload = {
-        type: "turn_error",
-        requestId,
-        error: "Could not find AI Studio prompt input on the active tab.",
-      };
-      rememberCompletedTurn(requestId, errPayload);
-      updateFloatingBar();
-      chrome.runtime.sendMessage(errPayload);
-      return;
-    }
-
-    const initialTurns = getModelTurnElements(initialMode);
-    const baselineTurns = new WeakSet(initialTurns);
-    const baselineCount = initialTurns.length;
-
-    isProgrammaticSubmit = true;
-    try {
-      if (Array.isArray(attachments) && attachments.length > 0) {
-        await attachFilesInMainWorld(attachments);
+    if (adoptInPlace) {
+      // Extension reloaded mid-turn! Adopt the latest existing model turn on the page without re-submitting.
+      const curTurns = getModelTurnElements(detectMode());
+      const priorTurns = curTurns.length > 0 ? curTurns.slice(0, -1) : [];
+      baselineTurns = new WeakSet(priorTurns);
+      baselineCount = priorTurns.length;
+    } else {
+      const idle = await waitUntilIdleBeforeSend(15000);
+      if (runState.cancelled) return;
+      if (!idle) {
+        if (activeRun === runState) activeRun = null;
+        const errPayload = {
+          type: "turn_error",
+          requestId,
+          error: "AI Studio is still generating the previous turn. Please wait or click Stop.",
+        };
+        rememberCompletedTurn(requestId, errPayload);
+        updateFloatingBar();
+        chrome.runtime.sendMessage(errPayload);
+        return;
       }
-      const attemptSubmitOnce = async (targetInput) => {
-        setComposerText(targetInput, text);
-        await sleep(180);
 
-        let clicked = false;
-        const maxSendWaitMs = Array.isArray(attachments) && attachments.length > 0 ? 15000 : 4000;
-        const submitStart = Date.now();
-        while (Date.now() - submitStart < maxSendWaitMs) {
-          const btn = findSendButton(detectMode());
-          if (btn && isButtonEnabled(btn)) {
-            btn.click();
-            clicked = true;
-            break;
-          }
-          await sleep(150);
-        }
-        if (!clicked) {
-          triggerKeyboardSubmit(targetInput);
-        }
-      };
-
-      await attemptSubmitOnce(input);
-
-      // Verify submission actually cleared composer or started generation; retry up to 2 times if Angular remounted or throttled
-      for (let retryIdx = 0; retryIdx < 2; retryIdx++) {
-        const confirmStart = Date.now();
-        let confirmed = false;
-        while (Date.now() - confirmStart < 2200) {
-          if (hasStopControl() || getModelTurnElements(detectMode()).length > baselineCount) {
-            confirmed = true;
-            break;
-          }
-          const liveInput = findComposerInput(detectMode());
-          if (liveInput && readInputDraft(liveInput).trim() === "") {
-            confirmed = true;
-            break;
-          }
-          await sleep(160);
-        }
-        if (confirmed || runState.cancelled) break;
-        const retryInput = findComposerInput(detectMode());
-        if (retryInput) {
-          retryInput.focus();
-          await sleep(140);
-          await attemptSubmitOnce(retryInput);
-        }
+      const initialMode = detectMode();
+      const input = findComposerInput(initialMode);
+      if (!input) {
+        if (activeRun === runState) activeRun = null;
+        const errPayload = {
+          type: "turn_error",
+          requestId,
+          error: "Could not find AI Studio prompt input on the active tab.",
+        };
+        rememberCompletedTurn(requestId, errPayload);
+        updateFloatingBar();
+        chrome.runtime.sendMessage(errPayload);
+        return;
       }
-    } finally {
-      setTimeout(() => {
-        isProgrammaticSubmit = false;
-        scheduleDomMasking();
-      }, 150);
+
+      const initialTurns = getModelTurnElements(initialMode);
+      baselineTurns = new WeakSet(initialTurns);
+      baselineCount = initialTurns.length;
+
+      isProgrammaticSubmit = true;
+      try {
+        if (Array.isArray(attachments) && attachments.length > 0) {
+          await attachFilesInMainWorld(attachments);
+        }
+        const attemptSubmitOnce = async (targetInput) => {
+          setComposerText(targetInput, text);
+          await sleep(180);
+
+          let clicked = false;
+          const maxSendWaitMs = Array.isArray(attachments) && attachments.length > 0 ? 15000 : 4000;
+          const submitStart = Date.now();
+          while (Date.now() - submitStart < maxSendWaitMs) {
+            const btn = findSendButton(detectMode());
+            if (btn && isButtonEnabled(btn)) {
+              btn.click();
+              clicked = true;
+              break;
+            }
+            await sleep(150);
+          }
+          if (!clicked) {
+            triggerKeyboardSubmit(targetInput);
+          }
+        };
+
+        await attemptSubmitOnce(input);
+
+        for (let retryIdx = 0; retryIdx < 2; retryIdx++) {
+          const confirmStart = Date.now();
+          let confirmed = false;
+          while (Date.now() - confirmStart < 2200) {
+            if (hasStopControl() || getModelTurnElements(detectMode()).length > baselineCount) {
+              confirmed = true;
+              break;
+            }
+            const liveInput = findComposerInput(detectMode());
+            if (liveInput && readInputDraft(liveInput).trim() === "") {
+              confirmed = true;
+              break;
+            }
+            await sleep(160);
+          }
+          if (confirmed || runState.cancelled) break;
+          const retryInput = findComposerInput(detectMode());
+          if (retryInput) {
+            retryInput.focus();
+            await sleep(140);
+            await attemptSubmitOnce(retryInput);
+          }
+        }
+      } finally {
+        setTimeout(() => {
+          isProgrammaticSubmit = false;
+          scheduleDomMasking();
+        }, 150);
+      }
     }
 
     runState.startedAt = Date.now();
@@ -2656,6 +2667,51 @@
         sendResponse({ ok: true, status: "running" });
         return false;
       }
+
+      // Seamless adoption across Chrome Extension reloads OR Hub service restarts!
+      const modeNow = detectMode();
+      const liveStop = hasStopControl(modeNow);
+      const curTurns = getModelTurnElements(modeNow);
+      if (liveStop && !activeRun) {
+        executePromptTurn(reqId, "", [], true);
+        sendResponse({ ok: true, status: "running", adopted: true });
+        return false;
+      }
+      if (!activeRun && curTurns.length > 0) {
+        const latestTurn = curTurns[curTurns.length - 1];
+        const extracted = extractModelTurn(latestTurn, false);
+        if (extracted.prose && extracted.prose.length > 0) {
+          const tok = detectTokenUsage();
+          const acct = detectAccountProfile();
+          const completePayload = {
+            type: "turn_complete",
+            provider: "aistudio",
+            requestId: reqId,
+            fullText: extracted.prose,
+            thoughtText: extracted.thought || "",
+            durationMs: 1000,
+            thoughtDurationMs: 0,
+            tokenCount: tok.tokenCount,
+            tokenText: tok.tokenText,
+            url: location.href,
+            title: cleanStudioDocumentTitle(),
+            model: detectCurrentModel(modeNow),
+            subMode: detectSubMode(modeNow),
+            accountEmail: acct.accountEmail,
+            accountAvatar: acct.accountAvatar,
+            accountTier: acct.accountTier,
+            nativeTools: detectNativeTools(modeNow),
+            temporaryChat: detectTemporaryChat(modeNow),
+            legacyMcpDetected: detectLegacyMcpConflict(),
+            turnCount: curTurns.length,
+          };
+          rememberCompletedTurn(reqId, completePayload);
+          chrome.runtime.sendMessage(completePayload);
+          sendResponse({ ok: true, status: "completed", adopted: true });
+          return false;
+        }
+      }
+
       sendResponse({ ok: true, status: "missing" });
       return false;
     }

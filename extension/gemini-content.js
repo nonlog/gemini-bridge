@@ -1467,7 +1467,7 @@
     }
   }
 
-  async function executePromptTurn(requestId, text, attachments = []) {
+  async function executePromptTurn(requestId, text, attachments = [], adoptInPlace = false) {
     if (activeRun && activeRun.requestId === requestId) return;
     if (recentCompletedTurns.has(requestId)) {
       chrome.runtime.sendMessage(recentCompletedTurns.get(requestId));
@@ -1485,11 +1485,11 @@
       startedAt: Date.now(),
       thoughtStartedAt: 0,
       thoughtEndedAt: 0,
-      sawActivity: false,
+      sawActivity: Boolean(adoptInPlace),
       bestThoughtText: "",
       lastStreamText: "",
       lastThoughtText: "",
-      lastPhase: "thinking",
+      lastPhase: adoptInPlace ? "streaming" : "thinking",
       lastActiveAt: Date.now(),
       lastMutationAt: Date.now(),
       timer: null,
@@ -1497,99 +1497,111 @@
     activeRun = runState;
     updateFloatingBar();
 
-    const idle = await waitUntilIdleBeforeSend(6000);
-    if (runState.cancelled) return;
-    if (!idle) {
-      if (activeRun === runState) activeRun = null;
-      const errPayload = {
-        type: "turn_error",
-        provider: "gemini",
-        requestId,
-        error: "Gemini Web is still generating the previous turn. Please wait or click Stop.",
-      };
-      rememberCompletedTurn(requestId, errPayload);
-      updateFloatingBar();
-      chrome.runtime.sendMessage(errPayload);
-      return;
-    }
+    let baselineTurns;
+    let baselineCount;
+    let baselineUserCount;
 
-    await ensureGeminiChatMode();
-
-    const input = findComposerInput();
-    if (!input) {
-      if (activeRun === runState) activeRun = null;
-      const errPayload = {
-        type: "turn_error",
-        provider: "gemini",
-        requestId,
-        error: "Could not find Gemini Web prompt input (make sure you are signed in to gemini.google.com).",
-      };
-      rememberCompletedTurn(requestId, errPayload);
-      updateFloatingBar();
-      chrome.runtime.sendMessage(errPayload);
-      return;
-    }
-
-    const initialTurns = getModelTurnElements();
-    const baselineTurns = new WeakSet(initialTurns);
-    const baselineCount = initialTurns.length;
-    const baselineUserCount = document.querySelectorAll(USER_TURN_SELECTOR).length;
-
-    isProgrammaticSubmit = true;
-    try {
-      if (Array.isArray(attachments) && attachments.length > 0) {
-        await attachFilesInMainWorld(attachments);
+    if (adoptInPlace) {
+      const curTurns = getModelTurnElements();
+      const prior = curTurns.length > 0 ? curTurns.slice(0, -1) : [];
+      baselineTurns = new WeakSet(prior);
+      baselineCount = prior.length;
+      baselineUserCount = Math.max(0, document.querySelectorAll(USER_TURN_SELECTOR).length - 1);
+    } else {
+      const idle = await waitUntilIdleBeforeSend(6000);
+      if (runState.cancelled) return;
+      if (!idle) {
+        if (activeRun === runState) activeRun = null;
+        const errPayload = {
+          type: "turn_error",
+          provider: "gemini",
+          requestId,
+          error: "Gemini Web is still generating the previous turn. Please wait or click Stop.",
+        };
+        rememberCompletedTurn(requestId, errPayload);
+        updateFloatingBar();
+        chrome.runtime.sendMessage(errPayload);
+        return;
       }
-      const attemptSubmitOnce = async (targetInput) => {
-        setComposerText(targetInput, text);
-        await sleep(200);
 
-        let clicked = false;
-        const maxSendWaitMs = Array.isArray(attachments) && attachments.length > 0 ? 15000 : 3500;
-        const submitStart = Date.now();
-        while (Date.now() - submitStart < maxSendWaitMs) {
-          const btn = findSendButton();
-          if (btn && isButtonEnabled(btn)) {
-            btn.click();
-            clicked = true;
+      await ensureGeminiChatMode();
+
+      const input = findComposerInput();
+      if (!input) {
+        if (activeRun === runState) activeRun = null;
+        const errPayload = {
+          type: "turn_error",
+          provider: "gemini",
+          requestId,
+          error: "Could not find Gemini Web prompt input (make sure you are signed in to gemini.google.com).",
+        };
+        rememberCompletedTurn(requestId, errPayload);
+        updateFloatingBar();
+        chrome.runtime.sendMessage(errPayload);
+        return;
+      }
+
+      const initialTurns = getModelTurnElements();
+      baselineTurns = new WeakSet(initialTurns);
+      baselineCount = initialTurns.length;
+      baselineUserCount = document.querySelectorAll(USER_TURN_SELECTOR).length;
+
+      isProgrammaticSubmit = true;
+      try {
+        if (Array.isArray(attachments) && attachments.length > 0) {
+          await attachFilesInMainWorld(attachments);
+        }
+        const attemptSubmitOnce = async (targetInput) => {
+          setComposerText(targetInput, text);
+          await sleep(200);
+
+          let clicked = false;
+          const maxSendWaitMs = Array.isArray(attachments) && attachments.length > 0 ? 15000 : 3500;
+          const submitStart = Date.now();
+          while (Date.now() - submitStart < maxSendWaitMs) {
+            const btn = findSendButton();
+            if (btn && isButtonEnabled(btn)) {
+              btn.click();
+              clicked = true;
+              break;
+            }
+            await sleep(150);
+          }
+          if (!clicked) {
+            triggerEnterSubmit(targetInput);
+          }
+        };
+
+        await attemptSubmitOnce(input);
+
+        const confirmStart = Date.now();
+        let confirmed = false;
+        while (Date.now() - confirmStart < 1800) {
+          if (
+            findStopControl() ||
+            getModelTurnElements().length > baselineCount ||
+            document.querySelectorAll(USER_TURN_SELECTOR).length > baselineUserCount
+          ) {
+            confirmed = true;
+            break;
+          }
+          const liveInput = findComposerInput();
+          if (liveInput && readInputDraft(liveInput).trim() === "") {
+            confirmed = true;
             break;
           }
           await sleep(150);
         }
-        if (!clicked) {
-          triggerEnterSubmit(targetInput);
+        if (!confirmed && !runState.cancelled) {
+          const retryInput = findComposerInput();
+          if (retryInput) await attemptSubmitOnce(retryInput);
         }
-      };
-
-      await attemptSubmitOnce(input);
-
-      const confirmStart = Date.now();
-      let confirmed = false;
-      while (Date.now() - confirmStart < 1800) {
-        if (
-          findStopControl() ||
-          getModelTurnElements().length > baselineCount ||
-          document.querySelectorAll(USER_TURN_SELECTOR).length > baselineUserCount
-        ) {
-          confirmed = true;
-          break;
-        }
-        const liveInput = findComposerInput();
-        if (liveInput && readInputDraft(liveInput).trim() === "") {
-          confirmed = true;
-          break;
-        }
-        await sleep(150);
+      } finally {
+        setTimeout(() => {
+          isProgrammaticSubmit = false;
+          scheduleDomMasking();
+        }, 180);
       }
-      if (!confirmed && !runState.cancelled) {
-        const retryInput = findComposerInput();
-        if (retryInput) await attemptSubmitOnce(retryInput);
-      }
-    } finally {
-      setTimeout(() => {
-        isProgrammaticSubmit = false;
-        scheduleDomMasking();
-      }, 180);
     }
 
     runState.startedAt = Date.now();
@@ -1809,6 +1821,48 @@
         sendResponse({ ok: true, status: "running" });
         return false;
       }
+
+      // Seamless adoption across Extension reload / Hub restart on Gemini Web
+      const liveStop = findStopControl();
+      const curTurns = getModelTurnElements();
+      if (liveStop && !activeRun) {
+        executePromptTurn(reqId, "", [], true);
+        sendResponse({ ok: true, status: "running", adopted: true });
+        return false;
+      }
+      if (!activeRun && curTurns.length > 0) {
+        const latestEl = curTurns[curTurns.length - 1];
+        const extracted = extractModelTurn(latestEl);
+        if (extracted.prose && extracted.prose.length > 0) {
+          const { model, subMode } = detectModelAndThinking();
+          const acct = detectAccountProfile();
+          const completePayload = {
+            type: "turn_complete",
+            provider: "gemini",
+            requestId: reqId,
+            fullText: extracted.prose,
+            thoughtText: extracted.thought || "",
+            durationMs: 1000,
+            thoughtDurationMs: 0,
+            url: location.href,
+            title: cleanGeminiDocumentTitle(),
+            model,
+            subMode,
+            accountEmail: acct.accountEmail,
+            accountAvatar: acct.accountAvatar,
+            accountTier: acct.accountTier,
+            nativeTools: { googleSearch: true, urlContext: true, codeExecution: true },
+            temporaryChat: detectTemporaryChat(),
+            legacyMcpDetected: false,
+            turnCount: curTurns.length,
+          };
+          rememberCompletedTurn(reqId, completePayload);
+          chrome.runtime.sendMessage(completePayload);
+          sendResponse({ ok: true, status: "completed", adopted: true });
+          return false;
+        }
+      }
+
       sendResponse({ ok: true, status: "missing" });
       return false;
     }

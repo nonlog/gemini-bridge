@@ -7,7 +7,7 @@
 4. **Preserve Google Account Index (`/u/<n>`)**: When navigating Chrome tabs between `/apps` and `/prompts/new_chat`, always preserve the active `/u/<n>` path prefix (cached across Service Worker restarts) so multi-account Chrome profiles stay on the user's Google AI Ultra account.
 5. **90s+ WS Reconnect Grace & Turn Reconciliation**: Never abort `activeRun` on transient MV3 Service Worker or Cloudflare Tunnel WS drops. Keep at least a 90s (`DEFAULT_RECONNECT_GRACE_MS = 120000`) grace window and reconcile via `reconcile_request` + `content.js` `recentCompletedTurns`.
 6. **Non-Destructive DOM Masking**: Keep Angular DOM nodes attached in place (`[data-mcp-bridge-masked-host="1"]`) and skip `[data-mcp-bridge-mask="1"]` in `serializeDomToMarkdown` so native visual pills never corrupt `extractModelTurn`.
-7. **DOM Size & Loop Exhaustion Guards**: Truncate individual MCP tool outputs above 12,000 characters and run an automatic no-tool Chinese synthesis turn when `maxToolRounds` (default `25`) is reached.
+7. **DOM Size & Loop Exhaustion Guards**: Truncate individual MCP tool outputs above 12,000 characters and run an automatic no-tool synthesis turn when `maxToolRounds` (default `50`) is reached.
 
 ## Validation Commands
 ```powershell

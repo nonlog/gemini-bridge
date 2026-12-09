@@ -63,7 +63,7 @@
     disabledMcpServers: [],
     disabledMcpTools: [],
     systemInstructions: "",
-    maxToolRounds: 25,
+    maxToolRounds: 50,
     geminiMaxToolRounds: 6,
     geminiPreferNativeMcp: true,
     foldFinishedWork: true,
@@ -73,6 +73,7 @@
     defaultAccountByProvider: {},
   };
   let activeRun = null;
+  let pendingQueueState = { steers: [], queued: [] };
   let streamPreview = null;
   let runningTools = [];
   let ws = null;
@@ -232,11 +233,15 @@
   const composerPopover = document.getElementById("composerPopover");
   const mentionPopover = document.getElementById("mentionPopover");
   const promptBox = document.getElementById("promptBox");
+  const pendingQueueStrip = document.getElementById("pendingQueueStrip");
   const attachmentStrip = document.getElementById("attachmentStrip");
   const promptTextarea = document.getElementById("promptTextarea");
   const filePickerInput = document.getElementById("filePickerInput");
   const attachFileBtn = document.getElementById("attachFileBtn");
   const composerChips = document.getElementById("composerChips");
+  const midRunActions = document.getElementById("midRunActions");
+  const steerPromptBtn = document.getElementById("steerPromptBtn");
+  const queuePromptBtn = document.getElementById("queuePromptBtn");
   const runOrStopBtn = document.getElementById("runOrStopBtn");
   const runSendSvg = document.getElementById("runSendSvg");
   const runStopGlyph = document.getElementById("runStopGlyph");
@@ -2164,7 +2169,7 @@
     }
     if (document.activeElement !== maxToolRoundsInput) {
       maxToolRoundsInput.value = String(
-        activeProvider === "gemini" ? hubSettings.geminiMaxToolRounds || 6 : hubSettings.maxToolRounds || 25
+        activeProvider === "gemini" ? hubSettings.geminiMaxToolRounds || 6 : hubSettings.maxToolRounds || 50
       );
     }
 
@@ -2203,15 +2208,21 @@
       ? `Active tab: ${ext.url}`
       : `No active ${provLabel} tab (auto-opens on first prompt)`;
 
-    // Circular Send (↑) / Stop (■) Button
+    // Circular Send (↑) / Stop (■) Button + Mid-Run Steer / Queue Pills
+    const hasDraft = getPromptText().trim().length > 0 || pendingAttachments.length > 0;
     if (isRunning) {
+      if (midRunActions) midRunActions.hidden = !hasDraft;
+      if (steerPromptBtn) {
+        const sameConv = activeRun && activeRun.conversationId === currentConvId;
+        steerPromptBtn.hidden = !sameConv;
+      }
       runOrStopBtn.className = "run-circle-btn running";
       runOrStopBtn.title = "Stop generation";
       runOrStopBtn.setAttribute("aria-label", "Stop generation");
       if (runSendSvg) runSendSvg.style.display = "none";
       if (runStopGlyph) runStopGlyph.hidden = false;
     } else {
-      const hasDraft = getPromptText().trim().length > 0 || pendingAttachments.length > 0;
+      if (midRunActions) midRunActions.hidden = true;
       runOrStopBtn.className = "run-circle-btn" + (hasDraft && ext.connected ? " ready" : "");
       const sendLabel = isBuildMode ? "Build (Enter / Ctrl+Enter)" : "Send (Enter / Ctrl+Enter)";
       runOrStopBtn.title = sendLabel;
@@ -2220,6 +2231,7 @@
       if (runStopGlyph) runStopGlyph.hidden = true;
     }
 
+    renderPendingQueueStrip();
     renderAlertBanner();
     renderMcpServersPanel();
     renderComposerChips();
@@ -3172,7 +3184,7 @@
       else if (nSteps > 0) usageParts.push(plural(nSteps, "step"));
       let usageLine = usageParts.length > 0 ? `${usageParts.join(" · ")} this turn` : `${turnModel}`;
       if (finalAssistantMsg.meta?.synthesizedAfterMaxRounds) {
-        usageLine += ` · synthesized at ${finalAssistantMsg.meta.maxToolRounds || 25}-round limit`;
+        usageLine += ` · synthesized at ${finalAssistantMsg.meta.maxToolRounds || 50}-round limit`;
       }
       const encodedReply = encodeURIComponent(finalMdText);
 
@@ -4188,7 +4200,58 @@
     }
   });
 
-  async function sendCurrentPrompt() {
+  function renderPendingQueueStrip() {
+    if (!pendingQueueStrip) return;
+    const steers = (pendingQueueState?.steers || []).filter((x) => !currentConvId || x.conversationId === currentConvId);
+    const queued = (pendingQueueState?.queued || []).filter((x) => !currentConvId || x.conversationId === currentConvId);
+    const all = [
+      ...steers.map((x) => ({ ...x, mode: "steer" })),
+      ...queued.map((x) => ({ ...x, mode: "queue" })),
+    ];
+    if (all.length === 0) {
+      pendingQueueStrip.hidden = true;
+      pendingQueueStrip.innerHTML = "";
+      return;
+    }
+    pendingQueueStrip.hidden = false;
+    pendingQueueStrip.innerHTML = all
+      .map((item) => {
+        const attNote = item.attachmentCount > 0 ? ` [${item.attachmentCount} file${item.attachmentCount > 1 ? "s" : ""}]` : "";
+        const label = (item.text || "(attachment)") + attNote;
+        return `
+          <div class="pending-queue-item" data-q-id="${escapeHtml(item.id)}">
+            <span class="pending-queue-badge ${item.mode === "steer" ? "steer" : "queue"}">${item.mode === "steer" ? "Steer" : "Queued"}</span>
+            <span class="pending-queue-text" title="${escapeHtml(label)}">${escapeHtml(label)}</span>
+            <button type="button" class="pending-queue-edit" data-edit-queue="${escapeHtml(item.id)}" title="Pull back into input to edit">Edit</button>
+            <button type="button" class="pending-queue-del" data-del-queue="${escapeHtml(item.id)}" title="Cancel">✕</button>
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  pendingQueueStrip?.addEventListener("click", async (ev) => {
+    const el = ev.target instanceof Element ? ev.target : null;
+    if (!el) return;
+    const editBtn = el.closest("[data-edit-queue]");
+    const delBtn = el.closest("[data-del-queue]");
+    const targetId = editBtn?.getAttribute("data-edit-queue") || delBtn?.getAttribute("data-del-queue");
+    if (!targetId) return;
+    try {
+      const res = await api(`/api/queue/${encodeURIComponent(targetId)}`, { method: "DELETE" });
+      if (res.queue) pendingQueueState = res.queue;
+      if (editBtn && res.removed?.text) {
+        const cur = getPromptText().trim();
+        setPromptText(cur ? `${res.removed.text}\n${cur}` : res.removed.text);
+        promptTextarea.focus();
+      }
+      renderStudioChromeAndSettings();
+    } catch (err) {
+      showToast(err.message || "Failed to update queue", 2600);
+    }
+  });
+
+  async function sendCurrentPrompt(explicitMidRunMode = null) {
     const text = getPromptText().trim();
     const attachmentsToSend = pendingAttachments.map(({ name, mimeType, size, dataUrl }) => ({
       name,
@@ -4197,9 +4260,11 @@
       dataUrl,
     }));
     if (!text && attachmentsToSend.length === 0) return;
+
+    let sendMode = "normal";
     if (activeRun) {
-      showToast("A prompt is currently running");
-      return;
+      const sameConv = activeRun.conversationId === currentConvId;
+      sendMode = explicitMidRunMode || (sameConv ? "steer" : "queue");
     }
 
     closeComposerPopover();
@@ -4213,14 +4278,31 @@
       renderAttachmentStrip();
       stickToBottom = true;
 
-      await api(`/api/conversations/${encodeURIComponent(currentConvId)}/send`, {
+      const res = await api(`/api/conversations/${encodeURIComponent(currentConvId)}/send`, {
         method: "POST",
-        body: JSON.stringify({ text, attachments: attachmentsToSend }),
+        body: JSON.stringify({
+          text,
+          attachments: attachmentsToSend,
+          ...(sendMode !== "normal" ? { mode: sendMode } : {}),
+        }),
       });
+      if (res?.enqueued) {
+        if (res.queue) pendingQueueState = res.queue;
+        showToast(
+          res.mode === "steer"
+            ? "⚡ Steered — will inject right after current tool step"
+            : "🕒 Queued — will run automatically when current turn finishes",
+          2400
+        );
+      }
+      renderStudioChromeAndSettings();
     } catch (err) {
       showToast(err.message || "Failed to send prompt", 3200);
     }
   }
+
+  steerPromptBtn?.addEventListener("click", () => sendCurrentPrompt("steer"));
+  queuePromptBtn?.addEventListener("click", () => sendCurrentPrompt("queue"));
 
   runOrStopBtn.addEventListener("click", () => {
     if (activeRun) {
@@ -4256,6 +4338,11 @@
           }
         }
       }
+    }
+    if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey) && ev.shiftKey && activeRun) {
+      ev.preventDefault();
+      sendCurrentPrompt("queue");
+      return;
     }
     if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) {
       ev.preventDefault();
@@ -4530,7 +4617,7 @@
 
   maxToolRoundsInput.addEventListener("change", () => {
     const isGem = getActiveProvider() === "gemini";
-    const defVal = isGem ? 6 : 25;
+    const defVal = isGem ? 6 : 50;
     const n = Math.max(1, Math.min(100, Number(maxToolRoundsInput.value) || defVal));
     maxToolRoundsInput.value = String(n);
     if (isGem) {
@@ -5151,8 +5238,9 @@
           mcpSummaries = freshState.mcp || mcpSummaries;
           if (Array.isArray(freshState.mcpServers)) mcpServers = freshState.mcpServers;
           if (Array.isArray(freshState.mentions)) mentionCatalog = freshState.mentions;
-          if (freshState.hubSettings) hubSettings = freshState.hubSettings;
+          hubSettings = freshState.hubSettings || hubSettings;
           activeRun = freshState.activeRun || null;
+          if (freshState.queue) pendingQueueState = freshState.queue;
           if (!activeRun) {
             streamPreview = null;
             runningTools = [];
@@ -5256,11 +5344,21 @@
           }
           if (msg.hubSettings) hubSettings = msg.hubSettings;
           activeRun = msg.activeRun || null;
+          if (msg.queue) pendingQueueState = msg.queue;
           if (hadActiveRun && !activeRun) {
             reconcileActiveConversationMessages();
           }
           renderStudioChromeAndSettings();
           renderMessages();
+          return;
+        }
+
+        if (msg.type === "queue_updated") {
+          pendingQueueState = {
+            steers: Array.isArray(msg.steers) ? msg.steers : [],
+            queued: Array.isArray(msg.queued) ? msg.queued : [],
+          };
+          renderStudioChromeAndSettings();
           return;
         }
 
@@ -5310,7 +5408,7 @@
             conversationId: msg.conversationId,
             provider: msg.provider || getActiveProvider(),
             round: 1,
-            maxToolRounds: msg.maxToolRounds || hubSettings.maxToolRounds || 25,
+            maxToolRounds: msg.maxToolRounds || hubSettings.maxToolRounds || 50,
             phase: "thinking",
             startedAt: msg.startedAt || Date.now(),
             reconnecting: false,
@@ -5432,6 +5530,7 @@
       if (Array.isArray(init.mentions)) mentionCatalog = init.mentions;
       hubSettings = init.hubSettings || hubSettings;
       activeRun = init.activeRun || null;
+      if (init.queue) pendingQueueState = init.queue;
       conversations = init.conversations || [];
 
       renderStudioChromeAndSettings();

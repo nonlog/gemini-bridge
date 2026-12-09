@@ -4,7 +4,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 
-export const DEFAULT_MAX_TOOL_ROUNDS = 25;
+export const DEFAULT_MAX_TOOL_ROUNDS = 50;
 export const DEFAULT_GEMINI_MAX_TOOL_ROUNDS = 6;
 
 export function normalizeAiStudioUrl(rawUrl) {
@@ -365,7 +365,14 @@ export class BridgeDb {
   }
 
   getHubSettings() {
-    const rawMaxRounds = this.getSetting("maxToolRounds", DEFAULT_MAX_TOOL_ROUNDS);
+    let rawMaxRounds = this.getSetting("maxToolRounds", DEFAULT_MAX_TOOL_ROUNDS);
+    if (!this.getSetting("maxToolRoundsMigrated_v4", false)) {
+      if (Number(rawMaxRounds) === 25) {
+        rawMaxRounds = DEFAULT_MAX_TOOL_ROUNDS;
+        this.setSetting("maxToolRounds", DEFAULT_MAX_TOOL_ROUNDS);
+      }
+      this.setSetting("maxToolRoundsMigrated_v4", true);
+    }
     const rawGemMaxRounds = this.getSetting("geminiMaxToolRounds", DEFAULT_GEMINI_MAX_TOOL_ROUNDS);
     const rawGemNative = this.getSetting("geminiPreferNativeMcp", true);
     const rawFold = this.getSetting("foldFinishedWork", true);
@@ -388,6 +395,18 @@ export class BridgeDb {
           ? rawDefaultByProv
           : {},
     };
+  }
+
+  getActiveRunCheckpoint() {
+    return this.getSetting("activeRunCheckpoint", null);
+  }
+
+  setActiveRunCheckpoint(checkpoint) {
+    if (!checkpoint) {
+      this.db.prepare(`DELETE FROM hub_settings WHERE key = 'activeRunCheckpoint'`).run();
+      return null;
+    }
+    return this.setSetting("activeRunCheckpoint", checkpoint);
   }
 
   updateHubSettings(patch = {}) {
