@@ -4,15 +4,15 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
   <meta id="metaThemeColor" name="theme-color" content="#ffffff" />
-  <link rel="icon" href="/icon-192.png?v=3.10.2" sizes="192x192" type="image/png" />
-  <link rel="icon" href="/icon.svg?v=3.10.2" type="image/svg+xml" />
-  <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=3.10.2" />
-  <link rel="manifest" href="/manifest.webmanifest?v=3.10.2" />
+  <link rel="icon" href="/icon-192.png?v=3.11.0" sizes="192x192" type="image/png" />
+  <link rel="icon" href="/icon.svg?v=3.11.0" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=3.11.0" />
+  <link rel="manifest" href="/manifest.webmanifest?v=3.11.0" />
   <title>Gemini Bridge</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Google+Sans+Text:wght@400;500&family=Inter:wght@400;500;600&family=Inter+Tight:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=3.10.2" />
+  <link rel="stylesheet" href="/styles.css?v=3.11.0" />
 </head>
 <body>
   <!-- Shared Gemini Brand Gradient SVG Defs -->
@@ -33,7 +33,7 @@
     <aside class="left-rail" aria-label="Navigation">
       <div class="rail-header">
         <div class="studio-wordmark">
-          <img class="brand-logo-img" src="/icon-192.png?v=3.10.2" alt="" width="22" height="22" />
+          <img class="brand-logo-img" src="/icon-192.png?v=3.11.0" alt="" width="22" height="22" />
           <span class="google-g">Gemini</span>
           <span id="brandSubTitle" class="studio-sub">Bridge</span>
         </div>
@@ -127,7 +127,7 @@
           </button>
           <span id="toolbarConvTitle" class="conv-heading" title="Click to rename">Untitled prompt</span>
           <span id="toolbarModelSummary" class="toolbar-subchip" hidden></span>
-          <span id="toolbarTokenBadge" class="toolbar-token-chip" hidden></span>
+          <button id="toolbarTokenBadge" class="toolbar-token-chip" type="button" title="Context usage — click to compact" hidden></button>
           <div id="statusAlertBanner" class="status-alert-banner" hidden></div>
         </div>
 
@@ -135,6 +135,11 @@
           <button id="toolbarNewChatBtn" class="icon-button" type="button" title="New chat">
             <svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true">
               <path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/>
+            </svg>
+          </button>
+          <button id="toolbarCompactBtn" class="icon-button" type="button" title="Compact conversation context (/compact)">
+            <svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 9h4V5H6v2H4v2zm12-4v4h4V7h-2V5h-2zM4 15v2h2v2h2v-4H4zm12 4h2v-2h2v-2h-4v4zM9 9h6v6H9V9z"/>
             </svg>
           </button>
           <button id="toolbarSyncBtn" class="icon-button" type="button" title="Sync Chrome &amp; MCP state">
@@ -475,6 +480,22 @@
               </div>
               <input id="maxToolRoundsInput" class="rounds-number-input" type="number" min="1" max="100" value="50" />
             </div>
+
+            <div class="tool-toggle-row">
+              <div class="tool-toggle-info">
+                <span class="tool-toggle-name">Auto-compact context</span>
+                <span class="tool-toggle-sub">Summarize &amp; roll into a fresh tab when context gets large</span>
+              </div>
+              <button id="swAutoCompact" class="m3-switch" type="button" role="switch" aria-checked="true"></button>
+            </div>
+
+            <div class="tool-toggle-row">
+              <div class="tool-toggle-info">
+                <span class="tool-toggle-name">Auto-compact threshold (K)</span>
+                <span class="tool-toggle-sub">Trigger threshold in thousands of tokens (or send /compact anytime)</span>
+              </div>
+              <input id="autoCompactTokensInput" class="rounds-number-input" type="number" min="50" max="950" step="50" value="600" />
+            </div>
           </div>
         </details>
 
@@ -629,6 +650,6 @@
   </div>
 
   <div id="studioToast" class="studio-toast"></div>
-  <script type="module" src="/app.js?v=3.10.2"></script>
+  <script type="module" src="/app.js?v=3.11.0"></script>
 </body>
 </html>

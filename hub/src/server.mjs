@@ -8,13 +8,18 @@ import { fileURLToPath } from "node:url";
 import { upgradeToWebSocket } from "./ws.mjs";
 import { BridgeDb, isConcreteAiStudioSessionUrl } from "./db.mjs";
 import { McpPool, importLocalMcpCredentials } from "./mcp-client.mjs";
-import { BridgeOrchestrator, DEFAULT_RECONNECT_GRACE_MS, normalizeExtractedDomTurns } from "./orchestrator.mjs";
+import {
+  BridgeOrchestrator,
+  DEFAULT_RECONNECT_GRACE_MS,
+  normalizeExtractedDomTurns,
+  estimateActiveContextTokens,
+} from "./orchestrator.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HUB_ROOT = path.resolve(__dirname, "..");
 const PUBLIC_DIR = path.join(HUB_ROOT, "public");
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(HUB_ROOT, "data"));
-export const HUB_VERSION = "3.10.2";
+export const HUB_VERSION = "3.11.0";
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -760,10 +765,12 @@ export async function createHubServer(options = {}) {
           if (req.method === "GET") {
             const conv = db.getConversation(id);
             if (!conv) return sendJson(res, 404, { ok: false, error: "Not found" });
+            const messages = db.getMessages(id);
             return sendJson(res, 200, {
               ok: true,
               conversation: conv,
-              messages: db.getMessages(id),
+              messages,
+              contextStats: estimateActiveContextTokens(messages),
             });
           }
           if (req.method === "PATCH") {
@@ -852,6 +859,25 @@ export async function createHubServer(options = {}) {
             hasBuildWorkspace: Boolean(extRes?.hasBuildWorkspace),
             isTaskSession: Boolean(extRes?.isTaskSession),
           });
+        }
+
+        const compactMatch = pathname.match(/^\/api\/conversations\/([^/]+)\/compact$/);
+        if (compactMatch && req.method === "POST") {
+          const id = decodeURIComponent(compactMatch[1]);
+          const conv = db.getConversation(id);
+          if (!conv) return sendJson(res, 404, { ok: false, error: "Conversation not found" });
+          if (orchestrator.getActiveRun()) {
+            return sendJson(res, 409, {
+              ok: false,
+              error: "A run is currently in progress. Wait or Stop before compacting.",
+            });
+          }
+          const body = await readJsonBody(req).catch(() => ({}));
+          const focusHint = String(body?.focusHint || "").trim();
+          orchestrator
+            .compactConversation(id, { focusHint, autoTriggered: false })
+            .catch(() => {});
+          return sendJson(res, 202, { ok: true, compacting: true });
         }
 
         const sendMatch = pathname.match(/^\/api\/conversations\/([^/]+)\/send$/);

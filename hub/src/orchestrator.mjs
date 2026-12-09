@@ -8,6 +8,7 @@ import crypto from "node:crypto";
 import {
   DEFAULT_GEMINI_MAX_TOOL_ROUNDS,
   DEFAULT_MAX_TOOL_ROUNDS,
+  DEFAULT_AUTO_COMPACT_TOKENS,
   isConcreteAiStudioSessionUrl,
   normalizeAiStudioUrl,
 } from "./db.mjs";
@@ -620,6 +621,191 @@ export function stripMcpCallBlocks(text) {
   return out;
 }
 
+export function estimateTextTokens(str) {
+  const s = String(str || "");
+  if (!s) return 0;
+  let ascii = 0;
+  let nonAscii = 0;
+  for (let i = 0; i < s.length; i++) {
+    if (s.charCodeAt(i) <= 0x7f) ascii += 1;
+    else nonAscii += 1;
+  }
+  return Math.ceil(ascii / 3.6 + nonAscii / 1.5);
+}
+
+export function estimateActiveContextTokens(messages = []) {
+  const list = Array.isArray(messages) ? messages : [];
+  let lastCompactIdx = -1;
+  let compactionCount = 0;
+  let totalTokens = 0;
+
+  for (let i = 0; i < list.length; i++) {
+    const m = list[i];
+    if (!m) continue;
+    const t = estimateTextTokens(m.content) + estimateTextTokens(m.meta?.thought || "") + 36;
+    totalTokens += t;
+    if (m.meta?.isCompaction) {
+      lastCompactIdx = i;
+      compactionCount += 1;
+    }
+  }
+
+  let activeTokens = 0;
+  let messagesSinceCompact = 0;
+  if (lastCompactIdx >= 0) {
+    const compactMsg = list[lastCompactIdx];
+    activeTokens += Math.max(1200, Math.round(estimateTextTokens(compactMsg?.content || "") * 2.1));
+    for (let i = lastCompactIdx + 1; i < list.length; i++) {
+      const m = list[i];
+      if (!m) continue;
+      messagesSinceCompact += 1;
+      activeTokens += estimateTextTokens(m.content) + estimateTextTokens(m.meta?.thought || "") + 36;
+    }
+  } else {
+    activeTokens = totalTokens;
+    messagesSinceCompact = list.length;
+  }
+
+  return {
+    activeTokens,
+    totalTokens,
+    messagesSinceCompact,
+    compactionCount,
+    lastCompactedAt: lastCompactIdx >= 0 ? list[lastCompactIdx]?.created_at || 0 : 0,
+  };
+}
+
+export function buildStructuredCompactionDigest(messages = [], convTitle = "", focusHint = "") {
+  const list = Array.isArray(messages) ? messages : [];
+  let lastCompactIdx = -1;
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (list[i]?.meta?.isCompaction) {
+      lastCompactIdx = i;
+      break;
+    }
+  }
+
+  const prevSummary = lastCompactIdx >= 0 ? String(list[lastCompactIdx]?.content || "").trim().slice(0, 7500) : "";
+  const slice = lastCompactIdx >= 0 ? list.slice(lastCompactIdx + 1) : list;
+
+  const userPrompts = [];
+  const modifiedFiles = new Set();
+  const readFiles = new Set();
+  const recentCommands = [];
+  const assistantReplies = [];
+
+  for (const m of slice) {
+    if (!m) continue;
+    if (m.role === "user") {
+      const txt = String(m.content || "")
+        .replace(/\[System Instructions\][\s\S]*?\[\/System Instructions\]/g, "")
+        .replace(/\[MCP Bridge Instructions\][\s\S]*?\[\/MCP Bridge Instructions\]/g, "")
+        .replace(/\[MCP Bridge Toolset Updated\][\s\S]*?\[\/MCP Bridge Toolset Updated\]/g, "")
+        .trim();
+      if (txt && !txt.includes("@@MCP-RESULT@@")) {
+        userPrompts.push(txt);
+      }
+      continue;
+    }
+
+    if (m.role === "tool") {
+      const tool = String(m.meta?.tool || "").toLowerCase();
+      const srv = String(m.meta?.server || "mcp");
+      const args = m.meta?.arguments || {};
+      const ok = m.meta?.ok !== false;
+
+      const recordPath = (p, isWrite) => {
+        const cleanP = String(p || "").trim();
+        if (!cleanP || cleanP.length > 220) return;
+        if (isWrite) modifiedFiles.add(cleanP);
+        else if (readFiles.size < 40) readFiles.add(cleanP);
+      };
+
+      if (/apply_edits|edit_file|write_file|file_edit|write_vps|write_pc/.test(tool)) {
+        recordPath(args.Path || args.path || args.TargetFile, true);
+        if (Array.isArray(args.edits)) {
+          for (const ed of args.edits) {
+            const full = args.cwd && ed?.path ? `${args.cwd}/${ed.path}` : ed?.path;
+            recordPath(full, true);
+          }
+        }
+      } else if (/read_file|read_slices|quick_outline|view_file|read_vps/.test(tool)) {
+        recordPath(args.Path || args.path || args.AbsolutePath, false);
+      } else if (/run_command|exec_command|run_checks|run_vps|run_pc|call|execute/.test(tool)) {
+        const cmdDesc =
+          args.toolSummary ||
+          args.CommandLine ||
+          args.command ||
+          args.script ||
+          (Array.isArray(args.calls) ? args.calls.map((c) => c?.path).join(", ") : args.calls?.path) ||
+          `${srv}.${tool}`;
+        const firstOut = String(m.content || "")
+          .replace(/\r/g, "")
+          .split("\n")
+          .map((l) => l.trim())
+          .filter(Boolean)
+          .slice(-2)
+          .join(" | ")
+          .slice(0, 160);
+        recentCommands.push(`[${ok ? "OK" : "ERR"}] ${String(cmdDesc).replace(/\s+/g, " ").slice(0, 160)}${firstOut ? ` -> ${firstOut}` : ""}`);
+      }
+      continue;
+    }
+
+    if (m.role === "assistant" && !m.meta?.isCompaction && !m.meta?.isError) {
+      const prose = stripMcpCallBlocks(m.meta?.cleanProse || m.content || "");
+      if (prose && prose.length >= 8) {
+        assistantReplies.push(prose);
+      }
+    }
+  }
+
+  const sections = [];
+  sections.push(`Conversation Title: ${convTitle || "Active Engineering Session"}`);
+  if (focusHint) {
+    sections.push(`User Explicit Preservation Focus: ${focusHint}`);
+  }
+  if (prevSummary) {
+    sections.push(`=== PRIOR COMPACTION CHECKPOINT ===\n${prevSummary}`);
+  }
+
+  if (userPrompts.length > 0) {
+    const formattedPrompts = userPrompts.map((p, idx) => {
+      const isRecent = idx >= userPrompts.length - 5;
+      const limit = isRecent ? 1400 : 380;
+      const clipped = p.length > limit ? p.slice(0, limit) + "…" : p;
+      return `${idx + 1}. ${clipped.replace(/\n+/g, " ")}`;
+    });
+    sections.push(`=== CHRONOLOGICAL USER REQUESTS (${userPrompts.length}) ===\n${formattedPrompts.slice(-18).join("\n")}`);
+  }
+
+  if (modifiedFiles.size > 0 || readFiles.size > 0) {
+    const fileLines = [];
+    if (modifiedFiles.size > 0) {
+      fileLines.push(`Modified / Written Files:\n- ${Array.from(modifiedFiles).slice(-35).join("\n- ")}`);
+    }
+    if (readFiles.size > 0) {
+      fileLines.push(`Inspected Files:\n- ${Array.from(readFiles).filter((f) => !modifiedFiles.has(f)).slice(-20).join("\n- ")}`);
+    }
+    sections.push(`=== WORKSPACE FILES TOUCHED ===\n${fileLines.join("\n\n")}`);
+  }
+
+  if (recentCommands.length > 0) {
+    sections.push(`=== RECENT COMMANDS & TOOL EXECUTIONS ===\n${recentCommands.slice(-22).join("\n")}`);
+  }
+
+  if (assistantReplies.length > 0) {
+    const tailReplies = assistantReplies.slice(-5).map((r, i, arr) => {
+      const isLatestTwo = i >= arr.length - 2;
+      const cap = isLatestTwo ? 3600 : 900;
+      return `[Checkpoint Reply ${i + 1}]\n${r.length > cap ? r.slice(0, cap) + "\n…(clipped)" : r}`;
+    });
+    sections.push(`=== LATEST ASSISTANT FINDINGS & PROGRESS ===\n${tailReplies.join("\n\n")}`);
+  }
+
+  return sections.join("\n\n").slice(0, 32000);
+}
+
 function recoverTruncatedMcpResultJson(rawBlock) {
   const body = String(rawBlock || "").trim();
   if (!body) return null;
@@ -992,15 +1178,21 @@ export class BridgeOrchestrator {
     const pending = this.pendingRequests.get(msg.requestId);
     if (!pending) return;
     if (this.activeRun && this.activeRun.requestId === msg.requestId) {
-      this.activeRun.phase = msg.phase || "streaming";
+      if (this.activeRun.phase !== "compacting" && this.activeRun.phase !== "synthesizing") {
+        this.activeRun.phase = msg.phase || "streaming";
+      }
       this.activeRun.reconnecting = false;
     }
+    const effectivePhase =
+      this.activeRun?.phase === "compacting" || this.activeRun?.phase === "synthesizing"
+        ? this.activeRun.phase
+        : msg.phase || "streaming";
     this.broadcastToClients({
       type: "stream_chunk",
       conversationId: pending.conversationId,
       requestId: msg.requestId,
       round: this.activeRun?.round || 1,
-      phase: msg.phase || "streaming",
+      phase: effectivePhase,
       text: msg.fullText || "",
       thought: msg.thoughtText || "",
       tokenCount: typeof msg.tokenCount === "number" ? msg.tokenCount : undefined,
@@ -1309,7 +1501,7 @@ export class BridgeOrchestrator {
     const requestId = "req-" + crypto.randomUUID();
     if (this.activeRun) {
       this.activeRun.requestId = requestId;
-      if (this.activeRun.phase !== "synthesizing") {
+      if (this.activeRun.phase !== "synthesizing" && this.activeRun.phase !== "compacting") {
         this.activeRun.phase = "thinking";
       }
       this._saveRunCheckpoint({ outboundPrompt: String(promptText || "").slice(0, 24000) });
@@ -1447,6 +1639,197 @@ export class BridgeOrchestrator {
     return true;
   }
 
+  async _executeCompactionToFreshSession(conv, options = {}) {
+    const conversationId = conv.id;
+    const convProvider = conv.provider === "gemini" ? "gemini" : "aistudio";
+    const hubSettings = this.db.getHubSettings();
+    const allMessages = this.db.getMessages(conversationId);
+    const beforeStats = estimateActiveContextTokens(allMessages);
+    if (beforeStats.messagesSinceCompact < 2) {
+      throw new Error("Not enough messages since last compaction to compact.");
+    }
+
+    const compactStartedAt = Date.now();
+    this.activeRun.phase = "compacting";
+    this._saveRunCheckpoint();
+    this.broadcastToClients({
+      type: "compaction_started",
+      conversationId,
+      beforeTokens: beforeStats.activeTokens,
+      autoTriggered: Boolean(options.autoTriggered),
+    });
+
+    const ext = this.getExtensionState();
+    const provState = ext?.providers?.[convProvider] || (ext?.provider === convProvider ? ext : null);
+    const desiredMode =
+      convProvider === "gemini"
+        ? "chat"
+        : conv.mode === "chat" || conv.mode === "apps"
+        ? conv.mode
+        : provState?.mode === "chat"
+        ? "chat"
+        : "apps";
+    const preferredEmail = String(
+      hubSettings?.defaultAccountByProvider?.[convProvider] || hubSettings?.defaultAccountEmail || ""
+    )
+      .trim()
+      .toLowerCase();
+
+    // 1. Open a brand-new clean underlying tab session (0s wasted prefilling bloated old tab!)
+    await this.sendControlCommand(
+      {
+        action: "new_session",
+        provider: convProvider,
+        targetMode: desiredMode,
+        accountEmail: preferredEmail || undefined,
+      },
+      24000
+    );
+
+    const extAfter = this.getExtensionState();
+    const provAfter = extAfter?.providers?.[convProvider] || extAfter;
+    if (
+      hubSettings.autoDisableTemporaryChat !== false &&
+      provAfter &&
+      (provAfter.mode === "chat" || convProvider === "gemini") &&
+      extAfter?.temporaryChat
+    ) {
+      await this.sendControlCommand({ action: "disable_temporary_chat", provider: convProvider }, 12000).catch(
+        () => {}
+      );
+    }
+
+    // 2. Synthesize structured engineering handoff summary in Turn 1 of the clean tab
+    const focusHint = String(options.focusHint || "").trim();
+    const digest = buildStructuredCompactionDigest(allMessages, conv.title, focusHint);
+    const handoffPrompt = [
+      "[Context Compaction & Session Handoff]",
+      "You are continuing an ongoing multi-turn engineering conversation in a fresh context window to keep latency fast and avoid token truncation.",
+      "Review the structured conversation digest below and output a dense, accurate **Context Handoff Summary** in the same primary language used by the user (e.g. Chinese if the user writes in Chinese).",
+      "CRITICAL RULES:",
+      "1. Preserve ALL exact file paths, repository locations, URLs, hostnames, ports, version numbers, git commit hashes, account/server identifiers, and user constraints verbatim.",
+      "2. Do NOT emit any @@MCP-CALL@@ block and do NOT execute any tools in this summary turn.",
+      "3. Organize concisely under 5 headings: (1) 核心目标与用户偏好, (2) 仓库路径与环境架构, (3) 已完成修改与验证状态, (4) 已定位根因与避坑记录, (5) 待办与下一步衔接点.",
+      focusHint ? `4. Pay special attention to preserving: ${focusHint}` : "",
+      "",
+      digest,
+      "[/Context Compaction & Session Handoff]",
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    const turnRes = await this._dispatchPromptAndWait(
+      conversationId,
+      handoffPrompt,
+      convProvider,
+      options.targetTabId || null,
+      []
+    );
+
+    let summaryText = stripMcpCallBlocks(turnRes.fullText || "").trim();
+    if (!summaryText) {
+      summaryText = `### 已自动整理历史上下文摘要\n\n\`\`\`text\n${digest.slice(0, 6000)}\n\`\`\``;
+    }
+
+    const oldUrl = conv.aistudio_url || "";
+    const newUrl = turnRes.url && turnRes.url !== oldUrl ? turnRes.url : "";
+    const updatedConv = this.db.updateConversation(conversationId, {
+      aistudio_url: newUrl,
+      ...(oldUrl ? { archive_url: oldUrl } : {}),
+      // Force fresh MCP tool declarations to inject cleanly on the next user prompt in the new tab!
+      tools_injected: false,
+      tools_signature: "",
+      ...(turnRes.model ? { model: turnRes.model } : {}),
+    });
+    this.broadcastToClients({ type: "conversation_updated", conversation: updatedConv });
+
+    const afterTokens = Math.max(1200, Math.round(estimateTextTokens(summaryText) * 2.1));
+    const compactDurationMs = Date.now() - compactStartedAt;
+    const compactMsg = this.db.addMessage(conversationId, "assistant", summaryText, {
+      isCompaction: true,
+      cleanProse: summaryText,
+      autoTriggered: Boolean(options.autoTriggered),
+      focusHint,
+      beforeTokens: beforeStats.activeTokens,
+      afterTokens,
+      compactedMessages: beforeStats.messagesSinceCompact,
+      archivedUrl: oldUrl,
+      newUrl,
+      durationMs: compactDurationMs,
+      toolCallCount: 0,
+      model: turnRes.model || updatedConv.model || "",
+    });
+    this.broadcastToClients({ type: "message_added", conversationId, message: compactMsg });
+
+    return {
+      conversation: updatedConv,
+      message: compactMsg,
+      beforeTokens: beforeStats.activeTokens,
+      afterTokens,
+      durationMs: compactDurationMs,
+    };
+  }
+
+  async compactConversation(conversationId, options = {}) {
+    if (this.activeRun) {
+      throw new Error("A run is currently in progress. Wait or click Stop before compacting.");
+    }
+    const extBefore = this.getExtensionState();
+    if (!extBefore || !extBefore.connected) {
+      throw new Error("Home Chrome extension is offline.");
+    }
+    const conv = this.db.getConversation(conversationId);
+    if (!conv) throw new Error("Conversation not found.");
+
+    const convProvider = conv.provider === "gemini" ? "gemini" : "aistudio";
+    const startedAt = Date.now();
+    this.activeRun = {
+      conversationId,
+      provider: convProvider,
+      targetTabId: options.targetTabId || null,
+      requestId: null,
+      round: 1,
+      maxToolRounds: 1,
+      phase: "compacting",
+      startedAt,
+      reconnecting: false,
+      cancelled: false,
+    };
+    this._saveRunCheckpoint();
+    this.broadcastToClients({
+      type: "run_started",
+      conversationId,
+      provider: convProvider,
+      startedAt,
+      maxToolRounds: 1,
+      phase: "compacting",
+    });
+
+    try {
+      const res = await this._executeCompactionToFreshSession(conv, options);
+      this.activeRun = null;
+      this._saveRunCheckpoint();
+      this.broadcastToClients({
+        type: "run_finished",
+        conversationId,
+        error: null,
+        durationMs: Date.now() - startedAt,
+        compacted: true,
+        beforeTokens: res.beforeTokens,
+        afterTokens: res.afterTokens,
+      });
+      this._drainNextQueuedRun();
+      return res;
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      this.activeRun = null;
+      this._saveRunCheckpoint();
+      this.broadcastToClients({ type: "run_finished", conversationId, error: errMsg });
+      this._drainNextQueuedRun();
+      throw err;
+    }
+  }
+
   async runUserMessage(conversationId, userText, options = {}) {
     const adoptedCheckpoint = options.adoptedCheckpoint || null;
     let adoptedTurnResult = options.adoptedTurnResult || null;
@@ -1463,6 +1846,21 @@ export class BridgeOrchestrator {
 
     const initialAttachments = Array.isArray(options.attachments) ? options.attachments : [];
     const attachmentMetas = Array.isArray(options.attachmentMetas) ? options.attachmentMetas : [];
+
+    // Slash command `/compact [optional focus]` directly compacts the active conversation without cluttering user bubbles!
+    const compactCmdMatch =
+      !adoptedCheckpoint && initialAttachments.length === 0
+        ? String(userText || "")
+            .trim()
+            .match(/^\/compact(?:\s+([\s\S]*))?$/i)
+        : null;
+    if (compactCmdMatch) {
+      return await this.compactConversation(conversationId, {
+        focusHint: String(compactCmdMatch[1] || "").trim(),
+        autoTriggered: false,
+        targetTabId: options.targetTabId || null,
+      });
+    }
 
     const deriveCleanInitialTitle = (rawText, fallback) => {
       let s = String(rawText || "")
@@ -1495,7 +1893,23 @@ export class BridgeOrchestrator {
 
     const convProvider = conv.provider === "gemini" ? "gemini" : "aistudio";
     const turnStartedAt = adoptedCheckpoint?.startedAt || Date.now();
-    if (!adoptedCheckpoint) {
+    const initialSettings = this.db.getHubSettings();
+    const preRunMessages = !adoptedCheckpoint ? this.db.getMessages(conversationId) : [];
+    const preRunCtx = !adoptedCheckpoint ? estimateActiveContextTokens(preRunMessages) : null;
+    const autoCompactLimit =
+      convProvider === "gemini"
+        ? Math.min(initialSettings.autoCompactTokens || DEFAULT_AUTO_COMPACT_TOKENS, 180000)
+        : initialSettings.autoCompactTokens || DEFAULT_AUTO_COMPACT_TOKENS;
+    const shouldAutoCompactFirst = Boolean(
+      !adoptedCheckpoint &&
+        !options.fromNativeTab &&
+        initialSettings.autoCompactEnabled !== false &&
+        preRunCtx &&
+        preRunCtx.activeTokens >= autoCompactLimit &&
+        preRunCtx.messagesSinceCompact >= 6
+    );
+
+    if (!adoptedCheckpoint && !shouldAutoCompactFirst) {
       const userMsg = this.db.addMessage(conversationId, "user", userText, {
         source: options.fromNativeTab
           ? convProvider === "gemini"
@@ -1506,8 +1920,6 @@ export class BridgeOrchestrator {
       });
       this.broadcastToClients({ type: "message_added", conversationId, message: userMsg });
     }
-
-    const initialSettings = this.db.getHubSettings();
     const resolveEffectiveMaxRounds = (s) =>
       Math.max(
         1,
@@ -1553,6 +1965,21 @@ export class BridgeOrchestrator {
     let latestTokenText = "";
 
     try {
+      if (shouldAutoCompactFirst) {
+        const compactOut = await this._executeCompactionToFreshSession(conv, {
+          autoTriggered: true,
+          focusHint: String(userText || "").slice(0, 240),
+          targetTabId: explicitTargetTabId,
+        });
+        conv = compactOut.conversation;
+        const userMsg = this.db.addMessage(conversationId, "user", userText, {
+          source: "bridge-pwa",
+          ...(attachmentMetas.length > 0 ? { attachments: attachmentMetas } : {}),
+        });
+        this.broadcastToClients({ type: "message_added", conversationId, message: userMsg });
+        this.activeRun.phase = "preparing";
+      }
+
       if (!adoptedCheckpoint) {
         await this._alignTabForConversation(conv, options, initialSettings);
 
@@ -1730,11 +2157,13 @@ export class BridgeOrchestrator {
             ) ||
             /^mcp\s+bridge\b/i.test(cleanOfficial);
           const curTitle = String(conv.title || "").trim();
+          const hasCompactedHistory = Array.isArray(conv.archived_urls) && conv.archived_urls.length > 0;
           const canUpgradeTitle =
             isPlaceholderConvTitle(curTitle) ||
-            (initialAutoSlug && curTitle === initialAutoSlug) ||
-            curTitle.endsWith("…") ||
-            curTitle.length >= 36;
+            (!hasCompactedHistory &&
+              ((initialAutoSlug && curTitle === initialAutoSlug) ||
+                curTitle.endsWith("…") ||
+                curTitle.length >= 36));
           if (!isBadOfficial && canUpgradeTitle && cleanOfficial !== curTitle) {
             patch.title = cleanOfficial.slice(0, 80);
           }

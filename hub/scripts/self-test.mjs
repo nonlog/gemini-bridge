@@ -1221,6 +1221,136 @@ async function run() {
         body: JSON.stringify({ disabledMcpServers: [], geminiPreferNativeMcp: true }),
       });
       console.log("[self-test] 10. Web @ Mention catalog, Gemini 1x-quota native MCP priority & per-turn auto-enable verified");
+
+      // 11. Seamless Context Compaction (/compact & POST /api/conversations/:id/compact) + Archived URL Deduplication
+      let sawNewSessionForCompact = false;
+      let sawCompactionHandoffPrompt = false;
+      let postCompactFollowupPrompt = "";
+      let compactPromptStep = 0;
+
+      const prevHandlerBeforeCompact = extWs.onmessage;
+      extWs.onmessage = (ev) => {
+        const m = JSON.parse(String(ev.data));
+        if (scenarioMode === "context_compaction") {
+          if (m.type === "control_command" && m.action === "new_session") {
+            sawNewSessionForCompact = true;
+            simState.provider = "aistudio";
+            simState.mode = "apps";
+            simState.url = `${httpsProto}${studioHost}/u/1/apps`;
+            simState.turnCount = 0;
+            extWs.send(JSON.stringify({ type: "control_result", requestId: m.requestId, ok: true, state: simState }));
+            return;
+          }
+          if (m.type === "submit_prompt") {
+            compactPromptStep += 1;
+            if (compactPromptStep === 1) {
+              sawCompactionHandoffPrompt = String(m.text || "").includes("[Context Compaction & Session Handoff]");
+              simState.url = `${httpsProto}${studioHost}/u/1/apps/fresh_compacted_app_99`;
+              extWs.send(
+                JSON.stringify({
+                  type: "turn_complete",
+                  provider: "aistudio",
+                  requestId: m.requestId,
+                  fullText: "### (1) 核心目标与用户偏好\n保留 Xposed 光标修复进度与仓库 D:/Workspace/gemini-companion-xposed。",
+                  durationMs: 210,
+                  url: simState.url,
+                  model: "Gemini 4 Neon",
+                })
+              );
+            } else {
+              postCompactFollowupPrompt = String(m.text || "");
+              extWs.send(
+                JSON.stringify({
+                  type: "turn_complete",
+                  provider: "aistudio",
+                  requestId: m.requestId,
+                  fullText: "已在全新压缩标签页无缝继续任务！",
+                  durationMs: 160,
+                  url: simState.url,
+                  model: "Gemini 4 Neon",
+                })
+              );
+            }
+            return;
+          }
+        }
+        prevHandlerBeforeCompact(ev);
+      };
+
+      const buildConvList = await fetch(`${baseHttp}/api/state`, { headers: authHeaders }).then((r) => r.json());
+      const existingBuildConv = buildConvList.conversations.find((c) =>
+        String(c.aistudio_url || "").includes("119ff7bf-5345-4519-8888-abcdef123456")
+      );
+      assert.ok(existingBuildConv, "Expected synced Build conversation from step 9");
+      hub.db.addMessage(existingBuildConv.id, "user", "修复安卓端输入框光标消失问题 " + "x".repeat(4000));
+      hub.db.addMessage(existingBuildConv.id, "assistant", "已完成第一阶段排查 " + "y".repeat(4000), {
+        cleanProse: "已完成第一阶段排查",
+      });
+
+      scenarioMode = "context_compaction";
+      const compactHttpRes = await fetch(`${baseHttp}/api/conversations/${existingBuildConv.id}/compact`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ focusHint: "保留 Xposed 光标修复进度" }),
+      }).then((r) => r.json());
+      assert.equal(compactHttpRes.ok, true, "POST /compact should return 202 ok");
+
+      for (let waitIdx = 0; waitIdx < 40; waitIdx++) {
+        await new Promise((r) => setTimeout(r, 120));
+        const st = await fetch(`${baseHttp}/api/state`, { headers: authHeaders }).then((r) => r.json());
+        if (!st.activeRun) break;
+      }
+
+      assert.equal(sawNewSessionForCompact, true, "Compaction must roll over to a fresh underlying session tab");
+      assert.equal(sawCompactionHandoffPrompt, true, "Compaction must send structured handoff digest to fresh tab");
+
+      const afterCompactDetail = await fetch(`${baseHttp}/api/conversations/${existingBuildConv.id}`, {
+        headers: authHeaders,
+      }).then((r) => r.json());
+      assert.ok(
+        String(afterCompactDetail.conversation.aistudio_url).includes("fresh_compacted_app_99"),
+        "Conversation URL must update to fresh compacted session URL"
+      );
+      assert.ok(
+        Array.isArray(afterCompactDetail.conversation.archived_urls) &&
+          afterCompactDetail.conversation.archived_urls.some((u) => u.includes("119ff7bf-5345-4519-8888-abcdef123456")),
+        "Old pre-compaction URL must be recorded in archived_urls"
+      );
+      const compactCheckpointMsg = afterCompactDetail.messages[afterCompactDetail.messages.length - 1];
+      assert.equal(compactCheckpointMsg?.meta?.isCompaction, true, "Checkpoint message must carry meta.isCompaction=true");
+      assert.ok(
+        afterCompactDetail.contextStats.activeTokens < compactCheckpointMsg.meta.beforeTokens,
+        "Active context tokens must drop after compaction"
+      );
+
+      // Verify /api/sessions/sync does NOT re-import archived pre-compaction URL as a duplicate conversation
+      const syncAfterCompact = await fetch(`${baseHttp}/api/sessions/sync`, {
+        method: "POST",
+        headers: authHeaders,
+      }).then((r) => r.json());
+      const matchingAfterSync = syncAfterCompact.conversations.filter(
+        (c) =>
+          String(c.aistudio_url || "").includes("119ff7bf-5345-4519-8888-abcdef123456") ||
+          String(c.aistudio_url || "").includes("fresh_compacted_app_99")
+      );
+      assert.equal(matchingAfterSync.length, 1, "Archived pre-compaction URL must never duplicate on session sync");
+
+      // Verify follow-up prompt in the compacted conversation re-injects [MCP Bridge Instructions] cleanly
+      await fetch(`${baseHttp}/api/conversations/${existingBuildConv.id}/send`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ text: "继续完成剩余单元测试" }),
+      });
+      for (let waitIdx = 0; waitIdx < 40; waitIdx++) {
+        await new Promise((r) => setTimeout(r, 120));
+        const st = await fetch(`${baseHttp}/api/state`, { headers: authHeaders }).then((r) => r.json());
+        if (!st.activeRun) break;
+      }
+      assert.ok(
+        postCompactFollowupPrompt.includes("[MCP Bridge Instructions]"),
+        "First prompt after compaction must re-inject MCP Bridge Instructions into the fresh tab"
+      );
+      console.log("[self-test] 11. Seamless Context Compaction, archived URL sync guard & fresh-tab MCP bootstrap verified");
     } finally {
       await new Promise((r) => mockMcp.close(r));
     }

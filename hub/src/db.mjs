@@ -6,6 +6,13 @@ import { DatabaseSync } from "node:sqlite";
 
 export const DEFAULT_MAX_TOOL_ROUNDS = 50;
 export const DEFAULT_GEMINI_MAX_TOOL_ROUNDS = 6;
+export const DEFAULT_AUTO_COMPACT_TOKENS = 600000;
+
+function clampAutoCompactTokens(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return DEFAULT_AUTO_COMPACT_TOKENS;
+  return Math.max(50000, Math.min(950000, Math.round(n)));
+}
 
 export function normalizeAiStudioUrl(rawUrl) {
   if (!rawUrl || typeof rawUrl !== "string") return "";
@@ -185,6 +192,9 @@ export class BridgeDb {
     }
     if (!cols.has("tools_signature")) {
       this.db.exec(`ALTER TABLE conversations ADD COLUMN tools_signature TEXT DEFAULT ''`);
+    }
+    if (!cols.has("archived_urls_json")) {
+      this.db.exec(`ALTER TABLE conversations ADD COLUMN archived_urls_json TEXT DEFAULT '[]'`);
     }
   }
 
@@ -378,6 +388,8 @@ export class BridgeDb {
     const rawFold = this.getSetting("foldFinishedWork", true);
     const rawAutoTemp = this.getSetting("autoDisableTemporaryChat", true);
     const rawHaptics = this.getSetting("hapticsEnabled", true);
+    const rawAutoCompact = this.getSetting("autoCompactEnabled", true);
+    const rawAutoCompactTokens = this.getSetting("autoCompactTokens", DEFAULT_AUTO_COMPACT_TOKENS);
     const rawDefaultByProv = this.getSetting("defaultAccountByProvider", {});
     return {
       disabledMcpServers: this.getSetting("disabledMcpServers", []),
@@ -389,6 +401,8 @@ export class BridgeDb {
       foldFinishedWork: rawFold !== false,
       autoDisableTemporaryChat: rawAutoTemp !== false,
       hapticsEnabled: rawHaptics !== false,
+      autoCompactEnabled: rawAutoCompact !== false,
+      autoCompactTokens: clampAutoCompactTokens(rawAutoCompactTokens),
       defaultAccountEmail: String(this.getSetting("defaultAccountEmail", "") || ""),
       defaultAccountByProvider:
         rawDefaultByProv && typeof rawDefaultByProv === "object" && !Array.isArray(rawDefaultByProv)
@@ -438,6 +452,12 @@ export class BridgeDb {
           : cur.autoDisableTemporaryChat,
       hapticsEnabled:
         patch.hapticsEnabled !== undefined ? Boolean(patch.hapticsEnabled) : cur.hapticsEnabled,
+      autoCompactEnabled:
+        patch.autoCompactEnabled !== undefined ? Boolean(patch.autoCompactEnabled) : cur.autoCompactEnabled,
+      autoCompactTokens:
+        patch.autoCompactTokens !== undefined
+          ? clampAutoCompactTokens(patch.autoCompactTokens)
+          : cur.autoCompactTokens,
       defaultAccountEmail:
         patch.defaultAccountEmail !== undefined
           ? String(patch.defaultAccountEmail || "").trim()
@@ -456,19 +476,32 @@ export class BridgeDb {
     this.setSetting("foldFinishedWork", next.foldFinishedWork);
     this.setSetting("autoDisableTemporaryChat", next.autoDisableTemporaryChat);
     this.setSetting("hapticsEnabled", next.hapticsEnabled);
+    this.setSetting("autoCompactEnabled", next.autoCompactEnabled);
+    this.setSetting("autoCompactTokens", next.autoCompactTokens);
     this.setSetting("defaultAccountEmail", next.defaultAccountEmail);
     this.setSetting("defaultAccountByProvider", next.defaultAccountByProvider);
     return next;
   }
 
+  _formatConvRow(r) {
+    if (!r) return null;
+    const archivedRaw = safeParseJsonArray(r.archived_urls_json);
+    const { archived_urls_json, ...rest } = r;
+    return {
+      ...rest,
+      archived_urls: archivedRaw,
+    };
+  }
+
   listConversations() {
-    return this.db
+    const rows = this.db
       .prepare(
         `SELECT
            c.id,
            c.title,
            c.provider,
            c.aistudio_url,
+           c.archived_urls_json,
            c.mode,
            c.model,
            c.tools_injected,
@@ -480,10 +513,11 @@ export class BridgeDb {
          ORDER BY c.updated_at DESC`
       )
       .all();
+    return rows.map((r) => this._formatConvRow(r));
   }
 
   getConversation(id) {
-    return (
+    const row =
       this.db
         .prepare(
           `SELECT
@@ -491,6 +525,7 @@ export class BridgeDb {
              c.title,
              c.provider,
              c.aistudio_url,
+             c.archived_urls_json,
              c.mode,
              c.model,
              c.tools_injected,
@@ -501,8 +536,8 @@ export class BridgeDb {
            FROM conversations c
            WHERE c.id = ?`
         )
-        .get(id) || null
-    );
+        .get(id) || null;
+    return this._formatConvRow(row);
   }
 
   findConversationByAiStudioUrl(rawUrl) {
@@ -512,6 +547,11 @@ export class BridgeDb {
     for (const c of all) {
       if (c.aistudio_url && canonicalSessionKey(c.aistudio_url) === key) {
         return c;
+      }
+    }
+    for (const c of all) {
+      if (Array.isArray(c.archived_urls) && c.archived_urls.some((u) => canonicalSessionKey(u) === key)) {
+        return { ...c, _matchedArchivedUrl: true };
       }
     }
     return null;
@@ -548,6 +588,10 @@ export class BridgeDb {
       const existing = this.findConversationByAiStudioUrl(item.url);
       const cleanTitle = String(item.title || "").replace(/\s+/g, " ").trim().slice(0, 120);
       if (existing) {
+        if (existing._matchedArchivedUrl) {
+          // Rolled-over pre-compaction tab URL: never duplicate or overwrite the newer post-compaction URL
+          return;
+        }
         const patch = { touch: false };
         let needPatch = false;
         const isPromptDump =
@@ -637,7 +681,15 @@ export class BridgeDb {
         }
         return groups;
       };
-      const existingGroups = splitIntoUserGroups(existing);
+      let lastCompactIdx = -1;
+      for (let ei = existing.length - 1; ei >= 0; ei--) {
+        if (existing[ei]?.meta?.isCompaction) {
+          lastCompactIdx = ei;
+          break;
+        }
+      }
+      const postCompactExisting = lastCompactIdx >= 0 ? existing.slice(lastCompactIdx + 1) : existing;
+      const existingGroups = splitIntoUserGroups(postCompactExisting);
       const incomingGroups = splitIntoUserGroups(incomingMessages);
       const normPrompt = (s) => String(s || "").replace(/\s+/g, " ").trim().slice(0, 120);
       const lastExistingUserPrompt = normPrompt(existingGroups[existingGroups.length - 1]?.[0]?.content);
@@ -773,15 +825,36 @@ export class BridgeDb {
       patch.tools_injected !== undefined ? (patch.tools_injected ? 1 : 0) : existing.tools_injected;
     const toolsSignature =
       patch.tools_signature !== undefined ? String(patch.tools_signature) : existing.tools_signature || "";
+    let archivedUrls = Array.isArray(existing.archived_urls) ? [...existing.archived_urls] : [];
+    if (Array.isArray(patch.archived_urls)) {
+      archivedUrls = Array.from(new Set(patch.archived_urls.map(String).filter(Boolean)));
+    }
+    if (patch.archive_url && isConcreteAiStudioSessionUrl(patch.archive_url)) {
+      const normOld = normalizeAiStudioUrl(patch.archive_url);
+      if (normOld && !archivedUrls.some((u) => canonicalSessionKey(u) === canonicalSessionKey(normOld))) {
+        archivedUrls.push(normOld);
+      }
+    }
     const updatedAt = patch.touch === false ? existing.updated_at : Date.now();
 
     this.db
       .prepare(
         `UPDATE conversations
-         SET title = ?, provider = ?, aistudio_url = ?, mode = ?, model = ?, tools_injected = ?, tools_signature = ?, updated_at = ?
+         SET title = ?, provider = ?, aistudio_url = ?, archived_urls_json = ?, mode = ?, model = ?, tools_injected = ?, tools_signature = ?, updated_at = ?
          WHERE id = ?`
       )
-      .run(title, provider, aistudioUrl, mode, model, toolsInjected, toolsSignature, updatedAt, id);
+      .run(
+        title,
+        provider,
+        aistudioUrl,
+        JSON.stringify(archivedUrls),
+        mode,
+        model,
+        toolsInjected,
+        toolsSignature,
+        updatedAt,
+        id
+      );
     return this.getConversation(id);
   }
 
@@ -839,5 +912,14 @@ function safeParseJson(str) {
     return JSON.parse(str || "{}");
   } catch (_) {
     return {};
+  }
+}
+
+function safeParseJsonArray(str) {
+  try {
+    const parsed = JSON.parse(str || "[]");
+    return Array.isArray(parsed) ? parsed.map(String).filter(Boolean) : [];
+  } catch (_) {
+    return [];
   }
 }

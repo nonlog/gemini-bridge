@@ -193,6 +193,7 @@
   const newChatRailBtn = document.getElementById("newChatRailBtn");
   const newPromptBtnLabel = document.getElementById("newPromptBtnLabel");
   const toolbarNewChatBtn = document.getElementById("toolbarNewChatBtn");
+  const toolbarCompactBtn = document.getElementById("toolbarCompactBtn");
   const toolbarSyncBtn = document.getElementById("toolbarSyncBtn");
   const navGeminiBtn = document.getElementById("navGeminiBtn");
   const navPlaygroundBtn = document.getElementById("navPlaygroundBtn");
@@ -282,6 +283,8 @@
   const maxToolRoundsLabel = document.getElementById("maxToolRoundsLabel");
   const maxToolRoundsSub = document.getElementById("maxToolRoundsSub");
   const maxToolRoundsInput = document.getElementById("maxToolRoundsInput");
+  const swAutoCompact = document.getElementById("swAutoCompact");
+  const autoCompactTokensInput = document.getElementById("autoCompactTokensInput");
 
   const enabledMcpSummary = document.getElementById("enabledMcpSummary");
   const nativeToolsBlock = document.getElementById("nativeToolsBlock");
@@ -935,9 +938,53 @@
 
   function compactCount(n) {
     if (!n || n <= 0) return "0";
-    if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+    if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
     if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
     return String(n);
+  }
+
+  function estimateTextTokensClient(str) {
+    const s = String(str || "");
+    if (!s) return 0;
+    let ascii = 0;
+    let nonAscii = 0;
+    for (let i = 0; i < s.length; i++) {
+      if (s.charCodeAt(i) <= 0x7f) ascii += 1;
+      else nonAscii += 1;
+    }
+    return Math.ceil(ascii / 3.6 + nonAscii / 1.5);
+  }
+
+  function computeActiveContextStatsClient(messages = []) {
+    const list = Array.isArray(messages) ? messages : [];
+    let lastCompactIdx = -1;
+    let compactionCount = 0;
+    for (let i = 0; i < list.length; i++) {
+      if (list[i]?.meta?.isCompaction) {
+        lastCompactIdx = i;
+        compactionCount += 1;
+      }
+    }
+    let activeTokens = 0;
+    let messagesSinceCompact = 0;
+    if (lastCompactIdx >= 0) {
+      const cm = list[lastCompactIdx];
+      activeTokens += Math.max(1200, Math.round(estimateTextTokensClient(cm?.content || "") * 2.1));
+      for (let i = lastCompactIdx + 1; i < list.length; i++) {
+        const m = list[i];
+        if (!m) continue;
+        messagesSinceCompact += 1;
+        activeTokens += estimateTextTokensClient(m.content) + estimateTextTokensClient(m.meta?.thought || "") + 36;
+      }
+    } else {
+      for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m) continue;
+        messagesSinceCompact += 1;
+        activeTokens += estimateTextTokensClient(m.content) + estimateTextTokensClient(m.meta?.thought || "") + 36;
+      }
+    }
+    return { activeTokens, messagesSinceCompact, compactionCount };
   }
 
   function plural(n, word) {
@@ -2096,10 +2143,35 @@
     toolbarConvTitle.textContent = activeConv ? activeConv.title || "Untitled prompt" : "Untitled prompt";
     toolbarModelSummary.textContent = `${activeModel}${ext.subMode ? ` · ${ext.subMode}` : ""}`;
 
-    if (ext.tokenCount > 0 && activeProvider === "aistudio") {
+    const ctxStats = computeActiveContextStatsClient(currentMessages);
+    const sameBoundUrl = Boolean(
+      activeConv?.aistudio_url &&
+        ext.url &&
+        activeConv.aistudio_url.split("?")[0] === String(ext.url).split("?")[0]
+    );
+    const liveTokens =
+      sameBoundUrl && ext.tokenCount > 0 && activeProvider === "aistudio"
+        ? Math.max(ext.tokenCount, ctxStats.activeTokens)
+        : ctxStats.activeTokens;
+    const compactThreshold =
+      activeProvider === "gemini"
+        ? Math.min(Number(hubSettings.autoCompactTokens) || 600000, 180000)
+        : Number(hubSettings.autoCompactTokens) || 600000;
+
+    if (toolbarCompactBtn) {
+      toolbarCompactBtn.disabled = isRunning || !currentConvId || ctxStats.messagesSinceCompact < 2;
+    }
+
+    if (liveTokens > 0 && currentConvId && currentMessages.length > 0) {
+      const ratio = liveTokens / Math.max(1, compactThreshold);
+      const cls = ratio >= 1 ? "toolbar-token-chip high" : ratio >= 0.75 ? "toolbar-token-chip warn" : "toolbar-token-chip";
       toolbarTokenBadge.hidden = false;
-      toolbarTokenBadge.textContent = `${ext.tokenCount.toLocaleString()} tokens`;
-      toolbarTokenBadge.title = ext.tokenText || `${ext.tokenCount.toLocaleString()} tokens`;
+      toolbarTokenBadge.className = cls;
+      toolbarTokenBadge.textContent =
+        ratio >= 1 ? `${compactCount(liveTokens)} tok · Compact` : `${compactCount(liveTokens)} tok`;
+      toolbarTokenBadge.title = `Active context ~${liveTokens.toLocaleString()} tokens${
+        ctxStats.compactionCount > 0 ? ` (${ctxStats.compactionCount}x compacted)` : ""
+      } — click to compact into a fresh tab (/compact)`;
     } else {
       toolbarTokenBadge.hidden = true;
     }
@@ -2213,6 +2285,12 @@
       maxToolRoundsInput.value = String(
         activeProvider === "gemini" ? hubSettings.geminiMaxToolRounds || 6 : hubSettings.maxToolRounds || 50
       );
+    }
+    if (swAutoCompact) {
+      setSwitchVisual(swAutoCompact, hubSettings.autoCompactEnabled !== false, false);
+    }
+    if (autoCompactTokensInput && document.activeElement !== autoCompactTokensInput) {
+      autoCompactTokensInput.value = String(Math.round((Number(hubSettings.autoCompactTokens) || 600000) / 1000));
     }
 
     // Native Google Tools — ONLY visible in AI Studio Playground (hidden in Build & Gemini Web)
@@ -2650,6 +2728,19 @@
 
     while (i < messages.length) {
       const m = messages[i];
+      if (m.meta?.isCompaction) {
+        turns.push({
+          key: m.id,
+          isCompactionTurn: true,
+          compactMsg: m,
+          userMsg: null,
+          items: [],
+          nSteps: 0,
+          nThoughts: 0,
+        });
+        i += 1;
+        continue;
+      }
       if (m.role === "user") {
         const turn = {
           key: m.id,
@@ -2659,7 +2750,7 @@
           nThoughts: 0,
         };
         i += 1;
-        while (i < messages.length && messages[i].role !== "user") {
+        while (i < messages.length && messages[i].role !== "user" && !messages[i].meta?.isCompaction) {
           turn.items.push(messages[i]);
           i += 1;
         }
@@ -2667,7 +2758,7 @@
       } else {
         const turn = { key: m.id, userMsg: null, items: [m], nSteps: 0, nThoughts: 0 };
         i += 1;
-        while (i < messages.length && messages[i].role !== "user") {
+        while (i < messages.length && messages[i].role !== "user" && !messages[i].meta?.isCompaction) {
           turn.items.push(messages[i]);
           i += 1;
         }
@@ -2675,8 +2766,11 @@
       }
     }
 
-    if (isRunningHere && turns.length === 0) {
-      turns.push({ key: "live-turn", userMsg: null, items: [], nSteps: 0, nThoughts: 0 });
+    if (isRunningHere && (turns.length === 0 || activeRun?.phase === "compacting")) {
+      const lastTurn = turns[turns.length - 1];
+      if (!lastTurn || lastTurn.isCompactionTurn || lastTurn.userMsg || lastTurn.items.length > 0) {
+        turns.push({ key: "live-turn", userMsg: null, items: [], nSteps: 0, nThoughts: 0 });
+      }
     }
     return turns;
   }
@@ -2923,6 +3017,37 @@
   }
 
   function renderTurnHtml(turn, turnIdx, isLiveTurn, _prevTurnTs) {
+    if (turn.isCompactionTurn && turn.compactMsg) {
+      const cm = turn.compactMsg;
+      const expandKey = `compact:${cm.id}`;
+      const isOpen = uiExpandState.get(expandKey) === true;
+      const beforeTok = Number(cm.meta?.beforeTokens || 0);
+      const afterTok = Number(cm.meta?.afterTokens || 0);
+      const savedPct =
+        beforeTok > afterTok && beforeTok > 0 ? Math.max(1, Math.min(99, Math.round((1 - afterTok / beforeTok) * 100))) : 0;
+      const modeTag = cm.meta?.autoTriggered ? "Auto-compacted" : "Context compacted";
+      const statsTag =
+        beforeTok > 0 && afterTok > 0
+          ? ` · ${compactCount(beforeTok)} → ${compactCount(afterTok)} tok${savedPct > 0 ? ` (-${savedPct}%)` : ""}`
+          : "";
+      const label = `⚡ ${modeTag}${statsTag}`;
+      return `
+        <article class="turn-block" data-turn-idx="${turnIdx}">
+          <div class="compaction-turn-wrap ${isOpen ? "" : "collapsed"}" data-expand-key="${escapeHtml(expandKey)}">
+            <div class="compaction-divider-row">
+              <span class="compaction-divider-line"></span>
+              <button type="button" class="compaction-pill-btn" data-toggle-expand="${escapeHtml(expandKey)}" title="Click to inspect context handoff summary">
+                ${CHEVRON_SVG}
+                <span class="compaction-pill-label">${escapeHtml(label)}</span>
+              </button>
+              <span class="compaction-divider-line"></span>
+            </div>
+            <div class="compaction-summary-body prose">${renderMarkdown(cm.content || "")}</div>
+          </div>
+        </article>
+      `;
+    }
+
     const parts = [];
     const blockInner = [];
 
@@ -3080,6 +3205,8 @@
           (activeRun?.provider || getActiveProvider()) === "gemini"
             ? "Aligning Gemini Web tab…"
             : "Aligning AI Studio tab…";
+      } else if (activeRun?.phase === "compacting") {
+        livePhaseSuffix = "Compacting context into fresh session…";
       } else if (activeRun?.phase === "synthesizing") {
         livePhaseSuffix = "Synthesizing final summary…";
       }
@@ -3155,9 +3282,10 @@
         const startedAt = activeRun?.startedAt || turn.userMsg?.created_at || Date.now();
         const elapsedStr = fmtWorkDuration(Date.now() - startedAt);
         const liveModelLabel = String(turnModel || "Model").replace(/\s*\((?:Preview|Experimental)\)\s*$/i, "");
+        const workingVerb = activeRun?.phase === "compacting" ? "is compacting context…" : "is working…";
         headInner = `
           ${CHEVRON_SVG}
-          <span class="tw-shimmer">${escapeHtml(liveModelLabel)} is working…</span>
+          <span class="tw-shimmer">${escapeHtml(liveModelLabel)} ${workingVerb}</span>
           <span class="tw-live-timer" data-live-started-at="${startedAt}">${escapeHtml(elapsedStr)}</span>
           ${livePhaseSuffix ? `<span class="tw-live-phase">· ${escapeHtml(livePhaseSuffix)}</span>` : ""}
         `;
@@ -3268,6 +3396,7 @@
           "tl-tick-btn",
           idx === activeTimelineIdx ? "active" : "",
           t.isLive ? "live" : "",
+          t.isCompactionTurn ? "compact" : "",
         ]
           .filter(Boolean)
           .join(" ");
@@ -3314,8 +3443,10 @@
     const t = currentTurnsCache[idx];
     if (!t) return;
 
-    const ts = t.userMsg?.created_at || t.items[0]?.created_at || 0;
-    const promptTxt = (t.userMsg?.content || "Assistant output").replace(/\s+/g, " ").trim();
+    const ts = t.compactMsg?.created_at || t.userMsg?.created_at || t.items[0]?.created_at || 0;
+    const promptTxt = t.isCompactionTurn
+      ? "⚡ Context compacted (fresh tab handoff)"
+      : (t.userMsg?.content || "Assistant output").replace(/\s+/g, " ").trim();
     const metaBadges = [];
     if (t.isLive) metaBadges.push("Working…");
     else {
@@ -4656,6 +4787,66 @@
     );
   });
 
+  swAutoCompact?.addEventListener("click", () => {
+    const next = swAutoCompact.getAttribute("aria-checked") !== "true";
+    saveHubSettingsPatch(
+      { autoCompactEnabled: next },
+      next ? "Auto-compact context: ON" : "Auto-compact context: OFF"
+    );
+  });
+
+  autoCompactTokensInput?.addEventListener("change", () => {
+    const kVal = Math.max(50, Math.min(950, Number(autoCompactTokensInput.value) || 600));
+    autoCompactTokensInput.value = String(kVal);
+    saveHubSettingsPatch(
+      { autoCompactTokens: kVal * 1000 },
+      `Auto-compact threshold set to ${kVal}K tokens`
+    );
+  });
+
+  async function triggerConversationCompact() {
+    if (!currentConvId) return;
+    if (activeRun) {
+      showToast("Wait for the active run to finish or click Stop before compacting.", 2800);
+      return;
+    }
+    const ctxStats = computeActiveContextStatsClient(currentMessages);
+    if (ctxStats.messagesSinceCompact < 2) {
+      showToast("Conversation is already compact — need at least 1 completed turn first.", 2600);
+      return;
+    }
+    const focusInput = await openStudioModal({
+      title: "Compact conversation context",
+      description: `Summarizes prior history (~${compactCount(
+        ctxStats.activeTokens
+      )} tokens across ${ctxStats.messagesSinceCompact} messages) and rolls seamlessly into a fresh underlying tab while keeping all chat history above intact.`,
+      hasInput: true,
+      inputValue: "",
+      placeholder: "Optional: specific details to focus on preserving (leave blank for full summary)…",
+      confirmText: "Compact now",
+      cancelText: "Cancel",
+    });
+    if (focusInput === null) return;
+    try {
+      stickToBottom = true;
+      await api(`/api/conversations/${encodeURIComponent(currentConvId)}/compact`, {
+        method: "POST",
+        body: JSON.stringify({ focusHint: String(focusInput || "").trim() }),
+      });
+      showToast("⚡ Compacting context into a fresh tab…", 2400);
+    } catch (err) {
+      showToast(err.message || "Compaction failed", 3200);
+    }
+  }
+
+  toolbarCompactBtn?.addEventListener("click", () => {
+    triggerConversationCompact();
+  });
+
+  toolbarTokenBadge?.addEventListener("click", () => {
+    triggerConversationCompact();
+  });
+
   maxToolRoundsInput.addEventListener("change", () => {
     const isGem = getActiveProvider() === "gemini";
     const defVal = isGem ? 6 : 50;
@@ -5445,18 +5636,30 @@
         }
 
         if (msg.type === "run_started") {
+          const initPhase = msg.phase || "thinking";
           activeRun = {
             conversationId: msg.conversationId,
             provider: msg.provider || getActiveProvider(),
             round: 1,
             maxToolRounds: msg.maxToolRounds || hubSettings.maxToolRounds || 50,
-            phase: "thinking",
+            phase: initPhase,
             startedAt: msg.startedAt || Date.now(),
             reconnecting: false,
           };
-          streamPreview = { round: 1, phase: "thinking", text: "", thought: "" };
+          streamPreview = { round: 1, phase: initPhase, text: "", thought: "" };
           runningTools = [];
           if (!currentConvId) currentConvId = msg.conversationId;
+          renderStudioChromeAndSettings();
+          renderMessages();
+          return;
+        }
+
+        if (msg.type === "compaction_started") {
+          if (activeRun) {
+            activeRun.phase = "compacting";
+          }
+          runningTools = [];
+          streamPreview = { round: 1, phase: "compacting", text: "", thought: "" };
           renderStudioChromeAndSettings();
           renderMessages();
           return;
@@ -5533,6 +5736,12 @@
             haptic(msg.error ? "warn" : "success");
           }
           renderStudioChromeAndSettings();
+          if (msg.compacted && !msg.error) {
+            showToast(
+              `⚡ Context compacted (${compactCount(msg.beforeTokens)} → ${compactCount(msg.afterTokens)} tok)`,
+              2800
+            );
+          }
           if (msg.error && msg.conversationId === currentConvId) {
             currentMessages.push({
               id: "err-" + Date.now(),

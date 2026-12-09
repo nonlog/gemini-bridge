@@ -820,10 +820,108 @@ button, input, select, textarea {
 }
 
 .toolbar-token-chip {
-  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-card);
+  background: var(--surface-tonal);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
   color: var(--text-muted);
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.toolbar-token-chip:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.toolbar-token-chip.warn {
+  color: #f59e0b;
+  border-color: rgba(245, 158, 11, 0.36);
+  background: rgba(245, 158, 11, 0.1);
+}
+
+.toolbar-token-chip.high {
+  color: var(--err);
+  border-color: rgba(239, 68, 68, 0.42);
+  background: rgba(239, 68, 68, 0.12);
+}
+
+/* In-Chat Seamless Context Compaction Divider & Collapsible Summary Card */
+.compaction-turn-wrap {
+  margin: 14px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.compaction-divider-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.compaction-divider-line {
+  flex: 1;
+  height: 1px;
+  background: var(--border-subtle);
+}
+
+.compaction-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(138, 180, 248, 0.28);
+  background: rgba(138, 180, 248, 0.08);
+  color: var(--accent);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+  max-width: 100%;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.compaction-pill-btn:hover {
+  background: rgba(138, 180, 248, 0.15);
+  border-color: rgba(138, 180, 248, 0.45);
+}
+
+.compaction-pill-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.compaction-turn-wrap:not(.collapsed) .compaction-pill-btn .tw-chevron {
+  transform: rotate(90deg);
+}
+
+.compaction-summary-body {
+  padding: 12px 15px;
+  border-radius: 12px;
+  border: 1px solid var(--border-card);
+  background: var(--surface-tonal);
+  font-size: 13px;
+}
+
+.compaction-turn-wrap.collapsed .compaction-summary-body {
+  display: none;
+}
+
+.tl-tick-btn.compact .tl-tick-bar {
+  background: var(--accent);
+  opacity: 0.85;
 }
 
 .toolbar-right {
@@ -3582,7 +3680,7 @@ button, input, select, textarea {
   }
 
   .toolbar-subchip,
-  .toolbar-token-chip,
+  .toolbar-token-chip:not(.warn):not(.high),
   .run-shortcut {
     display: none !important;
   }
