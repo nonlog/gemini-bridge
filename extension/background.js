@@ -1340,19 +1340,30 @@ async function handleControlCommand(msg) {
           tab = await chrome.tabs.get(tabId);
         }
       }
-      const res = await sendToTabWithAutoInject(
-        tabId,
-        {
-          type: action === "probe" ? "probe_status" : action,
-          model: msg.model,
-          subMode: msg.subMode,
-          toolKey: msg.toolKey,
-          enabled: msg.enabled,
-          wsConnected,
-          directIntercept: settings.directIntercept,
-        },
-        prov
-      );
+      let tempControlTicker = null;
+      if (action !== "probe" && !activeTurnTickTimer) {
+        tempControlTicker = setInterval(() => {
+          chrome.tabs.sendMessage(tabId, { type: "bridge_tick" }).catch(() => {});
+        }, 75);
+      }
+      let res;
+      try {
+        res = await sendToTabWithAutoInject(
+          tabId,
+          {
+            type: action === "probe" ? "probe_status" : action,
+            model: msg.model,
+            subMode: msg.subMode,
+            toolKey: msg.toolKey,
+            enabled: msg.enabled,
+            wsConnected,
+            directIntercept: settings.directIntercept,
+          },
+          prov
+        );
+      } finally {
+        if (tempControlTicker) clearInterval(tempControlTicker);
+      }
       if (!res || !res.ok) {
         throw new Error((res && res.error) || `Failed executing ${action}`);
       }
@@ -1462,6 +1473,9 @@ async function handleHubMessage(msg) {
       });
       return;
     }
+    // Start IPC tick pulse BEFORE dispatching submit_prompt so background/collapsed tabs never freeze
+    // on Chrome's 5-minute Intensive Wake Up Throttling during waitUntilIdleBeforeSend / attemptSubmitOnce!
+    startActiveTurnTicker(tabId);
     const ack = await sendToTabWithAutoInject(
       tabId,
       {
@@ -1480,8 +1494,6 @@ async function handleHubMessage(msg) {
         requestId: msg.requestId,
         error: (ack && ack.error) || `Failed to inject prompt into ${prov === "gemini" ? "Gemini Web" : "AI Studio"}`,
       });
-    } else {
-      startActiveTurnTicker(tabId);
     }
     return;
   }

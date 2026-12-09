@@ -1540,11 +1540,13 @@
           const on = !disabledSrv.has(srv.name);
           const count = (srv.tools || []).length;
           const canOAuth = srv.authType !== "none" && srv.authType !== "headers" && srv.authType !== "bearer";
-          const needsSignIn = Boolean(srv.authRequired) || (!srv.connected && canOAuth);
+          const hasSavedAuth = Boolean(srv.hasOAuthToken || srv.hasBearerToken);
+          const needsSignIn = Boolean(srv.authRequired) || (!srv.connected && canOAuth && !hasSavedAuth && !srv.error);
+          const needsReconnect = !needsSignIn && !srv.connected && Boolean(srv.error);
           const subText = srv.authRequired
             ? "Sign in required"
             : srv.error
-            ? `Connection issue (${count} tools)`
+            ? `Reconnecting (${count} tools)`
             : `Connected · ${count} tools`;
           return `
             <div class="popover-switch-row">
@@ -1555,6 +1557,8 @@
               ${
                 needsSignIn
                   ? `<button type="button" class="mcp-oauth-btn" data-pop-oauth="${escapeHtml(srv.name)}">Sign in</button>`
+                  : needsReconnect
+                  ? `<button type="button" class="mcp-oauth-btn" data-pop-reload="${escapeHtml(srv.name)}">Reconnect</button>`
                   : `<button type="button" class="m3-switch" role="switch" aria-checked="${on ? "true" : "false"}" data-pop-mcp-srv="${escapeHtml(srv.name)}"></button>`
               }
             </div>
@@ -1630,6 +1634,31 @@
       const srvName = popOauthBtn.getAttribute("data-pop-oauth");
       closeComposerPopover();
       if (srvName) startMcpOAuthLogin(srvName);
+      return;
+    }
+
+    const popReloadBtn = el.closest("[data-pop-reload]");
+    if (popReloadBtn) {
+      const srvName = popReloadBtn.getAttribute("data-pop-reload");
+      if (!srvName) return;
+      popReloadBtn.disabled = true;
+      popReloadBtn.textContent = "Reconnecting…";
+      try {
+        const res = await api(`/api/mcp/servers/${encodeURIComponent(srvName)}/reload`, { method: "POST" });
+        if (res.mcp) mcpSummaries = res.mcp;
+        if (Array.isArray(res.mcpServers)) mcpServers = res.mcpServers;
+        renderStudioChromeAndSettings();
+        renderOpenComposerPopover();
+        if (res.server?.connected) {
+          haptic("success");
+          showToast(`Reconnected ${srvName} (${res.server.toolCount} tools)`);
+        } else {
+          showToast(res.server?.error || `${srvName} still unreachable`, 3000);
+        }
+      } catch (err) {
+        showToast(err.message || "Reconnect failed", 2800);
+        renderOpenComposerPopover();
+      }
       return;
     }
 
@@ -1787,8 +1816,10 @@
         const hasErr = Boolean(srv.error);
         const needsAuth = Boolean(srv.authRequired);
         const canOAuth = srv.authType !== "none" && srv.authType !== "headers" && srv.authType !== "bearer";
+        const hasSavedAuth = Boolean(srv.hasOAuthToken || srv.hasBearerToken);
         const isConnected = Boolean(srv.connected) && !needsAuth && !hasErr;
-        const showSignInBtn = canOAuth && (needsAuth || !srv.connected);
+        const showSignInBtn = canOAuth && (needsAuth || (!srv.connected && !hasSavedAuth && !hasErr));
+        const showReconnectBtn = !isConnected && hasErr && !showSignInBtn;
         const expanded = uiExpandState.get(`mcp-srv:${srv.name}`) === true;
 
         let urlShort = srv.url || "";
@@ -1817,6 +1848,8 @@
                 ${
                   showSignInBtn
                     ? `<button type="button" class="mcp-oauth-btn" data-oauth-srv="${escapeHtml(srv.name)}">Sign in</button>`
+                    : showReconnectBtn
+                    ? `<button type="button" class="mcp-oauth-btn" data-reload-srv="${escapeHtml(srv.name)}">Reconnect</button>`
                     : ""
                 }
               </div>

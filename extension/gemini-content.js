@@ -111,8 +111,39 @@
 
   // Native composer interception & DOM bubble mutation permanently disabled in v3.3+
 
+  const pendingSleeps = new Set();
+  function flushDueSleeps() {
+    if (pendingSleeps.size === 0) return;
+    const now = Date.now();
+    for (const entry of Array.from(pendingSleeps)) {
+      if (now >= entry.dueAt) {
+        pendingSleeps.delete(entry);
+        clearTimeout(entry.timer);
+        entry.resolve();
+      }
+    }
+  }
+  function clearAllPendingSleeps() {
+    for (const entry of Array.from(pendingSleeps)) {
+      pendingSleeps.delete(entry);
+      clearTimeout(entry.timer);
+    }
+  }
   function sleep(ms) {
-    return new Promise((r) => setTimeout(r, ms));
+    const delay = Math.max(0, Number(ms) || 0);
+    return new Promise((resolve) => {
+      const entry = {
+        dueAt: Date.now() + delay,
+        timer: 0,
+        resolve,
+      };
+      entry.timer = setTimeout(() => {
+        if (pendingSleeps.delete(entry)) {
+          resolve();
+        }
+      }, delay);
+      pendingSleeps.add(entry);
+    });
   }
 
   function clearChildren(node) {
@@ -1779,6 +1810,7 @@
 
     if (msg.type === "bridge_tick") {
       try {
+        flushDueSleeps();
         window.dispatchEvent(new CustomEvent("__bridge_raf_tick"));
         tickCounter += 1;
         if (tickCounter % 3 === 0) {
@@ -1991,6 +2023,7 @@
     if (cleanedUp) return;
     cleanedUp = true;
     clearInterval(watchTimer);
+    clearAllPendingSleeps();
     if (activeRun?.timer) clearInterval(activeRun.timer);
     window.removeEventListener("keydown", onAltEnterKeydown, true);
     document.removeEventListener("__gemini_bridge_supersede", onSupersede);

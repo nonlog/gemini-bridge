@@ -14,7 +14,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HUB_ROOT = path.resolve(__dirname, "..");
 const PUBLIC_DIR = path.join(HUB_ROOT, "public");
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(HUB_ROOT, "data"));
-export const HUB_VERSION = "3.10.0";
+export const HUB_VERSION = "3.10.1";
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -1154,8 +1154,18 @@ export async function createHubServer(options = {}) {
     socket.destroy();
   });
 
+  let mcpHealTimer = null;
   if (options.autoRefreshMcp !== false) {
     mcpPool.refreshAll().then(() => broadcastBridgeState());
+    mcpHealTimer = setInterval(() => {
+      mcpPool
+        .healDisconnectedServers()
+        .then((changed) => {
+          if (changed) broadcastBridgeState();
+        })
+        .catch(() => {});
+    }, 20_000);
+    mcpHealTimer.unref?.();
   }
 
   await new Promise((resolve) => server.listen(port, host, resolve));
@@ -1168,6 +1178,10 @@ export async function createHubServer(options = {}) {
     mcpPool,
     orchestrator,
     close: async (gracefulRestart = false) => {
+      if (mcpHealTimer) {
+        clearInterval(mcpHealTimer);
+        mcpHealTimer = null;
+      }
       if (gracefulRestart) {
         orchestrator.prepareForGracefulRestart();
       } else {

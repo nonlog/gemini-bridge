@@ -8,6 +8,16 @@ import path from "node:path";
 import crypto from "node:crypto";
 
 const OAUTH_FLOW_TTL_MS = 15 * 60 * 1000;
+const TRANSIENT_HTTP_STATUSES = new Set([502, 503, 504, 520, 521, 522, 523, 524, 530]);
+
+function delayMs(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+function isTransientNetworkError(err) {
+  const msg = String(err?.cause?.code || err?.code || err?.message || err || "");
+  return /fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|UND_ERR_|socket hang up|network/i.test(msg);
+}
 
 export function importLocalMcpCredentials(servers, tokenStoreFile, overwriteExisting = false) {
   const home = os.homedir();
@@ -414,7 +424,7 @@ class RemoteMcpConnection {
     return "";
   }
 
-  async _rpc(method, params = {}, isNotification = false, allowRetry = true) {
+  async _rpc(method, params = {}, isNotification = false, allowRetry = true, transientAttempt = 0) {
     const reqId = isNotification ? undefined : this.nextId++;
     const rpcBody = isNotification
       ? { jsonrpc: "2.0", method, params }
@@ -429,11 +439,26 @@ class RemoteMcpConnection {
     if (token) headers.Authorization = `Bearer ${token}`;
     if (this.sessionId) headers["Mcp-Session-Id"] = this.sessionId;
 
-    let res = await fetch(this.url, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(rpcBody),
-    });
+    let res;
+    try {
+      res = await fetch(this.url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(rpcBody),
+      });
+    } catch (err) {
+      if (transientAttempt < 2 && isTransientNetworkError(err)) {
+        await delayMs(transientAttempt === 0 ? 750 : 1800);
+        return await this._rpc(method, params, isNotification, allowRetry, transientAttempt + 1);
+      }
+      throw err;
+    }
+
+    if (TRANSIENT_HTTP_STATUSES.has(res.status) && transientAttempt < 2) {
+      await res.text().catch(() => "");
+      await delayMs(transientAttempt === 0 ? 750 : 1800);
+      return await this._rpc(method, params, isNotification, allowRetry, transientAttempt + 1);
+    }
 
     if (res.status === 401 && allowRetry && this.authType !== "none") {
       const creds = this._readCreds();
@@ -524,10 +549,18 @@ class RemoteMcpConnection {
 
   async callTool(toolName, args = {}) {
     await this.ensureInitialized();
-    return await this._rpc("tools/call", {
+    const result = await this._rpc("tools/call", {
       name: toolName,
       arguments: args || {},
     });
+    if (this.lastError) {
+      this.lastError = null;
+      this.authRequired = false;
+      if (this.tools.length === 0) {
+        this.refreshTools().catch(() => {});
+      }
+    }
+    return result;
   }
 
   getSummary() {
@@ -804,6 +837,35 @@ export class McpPool {
     await Promise.all(Array.from(this.servers.values()).map((s) => s.refreshTools()));
     await this._refreshExecutorCatalog();
     return this.getSummaries();
+  }
+
+  async healDisconnectedServers() {
+    const candidates = Array.from(this.servers.values()).filter((conn) => {
+      if (!conn.lastError && conn.tools.length > 0) return false;
+      const sum = conn.getSummary();
+      return !sum.authRequired;
+    });
+    if (candidates.length === 0) return false;
+
+    let changed = false;
+    let recoveredExecutor = false;
+    await Promise.all(
+      candidates.map(async (conn) => {
+        const prevErr = conn.lastError;
+        const prevCount = conn.tools.length;
+        await conn.refreshTools();
+        if (conn.lastError !== prevErr || conn.tools.length !== prevCount) {
+          changed = true;
+          if (!conn.lastError && conn.tools.some((t) => t.name === "skills")) {
+            recoveredExecutor = true;
+          }
+        }
+      })
+    );
+    if (recoveredExecutor) {
+      await this._refreshExecutorCatalog();
+    }
+    return changed;
   }
 
   async startOAuthFlow(serverName, callbackUrl) {

@@ -79,8 +79,41 @@
     if (res?.cachedAppsModel) cachedAppsModel = res.cachedAppsModel;
   });
 
+  // Isolated-world sleep registry flushed by MV3 Service Worker `bridge_tick` pulses (every 75ms)
+  // so Chrome's 5-minute Intensive Background Timer Throttling never freezes prompt submission!
+  const pendingSleeps = new Set();
+  function flushDueSleeps() {
+    if (pendingSleeps.size === 0) return;
+    const now = Date.now();
+    for (const entry of Array.from(pendingSleeps)) {
+      if (now >= entry.dueAt) {
+        pendingSleeps.delete(entry);
+        clearTimeout(entry.timer);
+        entry.resolve();
+      }
+    }
+  }
+  function clearAllPendingSleeps() {
+    for (const entry of Array.from(pendingSleeps)) {
+      pendingSleeps.delete(entry);
+      clearTimeout(entry.timer);
+    }
+  }
   function sleep(ms) {
-    return new Promise((r) => setTimeout(r, ms));
+    const delay = Math.max(0, Number(ms) || 0);
+    return new Promise((resolve) => {
+      const entry = {
+        dueAt: Date.now() + delay,
+        timer: 0,
+        resolve,
+      };
+      entry.timer = setTimeout(() => {
+        if (pendingSleeps.delete(entry)) {
+          resolve();
+        }
+      }, delay);
+      pendingSleeps.add(entry);
+    });
   }
 
   function rememberCompletedTurn(requestId, payload) {
@@ -496,6 +529,11 @@
             "button.build-button",
             'button[aria-label="Send" i]',
             'button[aria-label="Build" i]',
+            'button[aria-label*="Send prompt" i]',
+            'button[aria-label*="Send message" i]',
+            'button[aria-label*="Submit" i]',
+            'button[mattooltip="Send" i]',
+            'button[mattooltip*="Send" i]',
             'button[aria-label="发送" i]',
             'button[aria-label="提交" i]',
             'button[type="submit"]',
@@ -512,12 +550,64 @@
     for (const sel of selectors) {
       for (const btn of scope.querySelectorAll(sel)) {
         if (!isVisible(btn)) continue;
-        if (isButtonShowingStop(btn)) {
-          continue;
-        }
+        if (isButtonShowingStop(btn)) continue;
+        const label = ((btn.getAttribute("aria-label") || "") + " " + (btn.getAttribute("title") || "")).trim();
+        if (/feedback|thumb|share|copy|voice|mic|attach|upload|add\s+file|mode/i.test(label)) continue;
         return btn;
       }
     }
+
+    // Structural fallback for AI Studio Build's icon-only circular/rounded upward-arrow submit button
+    if (mode === "apps") {
+      const input = findComposerInput("apps");
+      const composerBox =
+        (input &&
+          input.closest(
+            ".input-container, .prompt-input-container, .chat-input-container, .composer-container, form, ms-applet-generator-form, ms-code-assistant-chat"
+          )) ||
+        scope;
+      const candidates = [];
+      for (const btn of composerBox.querySelectorAll("button")) {
+        if (!isVisible(btn) || isButtonShowingStop(btn)) continue;
+        if (btn.classList.contains("mode-selector-button") || btn.closest("ms-mode-selector, mat-select")) continue;
+        // Must not be inside an earlier chat message turn bubble
+        if (btn.closest(".bubble, [data-turn-role]")) continue;
+        const ariaAndTitle = (
+          (btn.getAttribute("aria-label") || "") +
+          " " +
+          (btn.getAttribute("title") || "") +
+          " " +
+          (btn.getAttribute("mattooltip") || "")
+        ).trim();
+        const rawTxt = (btn.innerText || btn.textContent || "").replace(/\s+/g, " ").trim();
+        if (
+          /^(?:\+|add|add_circle|add_circle_outline|attach_file|upload|mic|mic_none|keyboard_voice|graphic_eq|voice|default|plan|max|close|clear|cancel|delete|history|more_vert|settings|back|edit|copy|thumb_up|thumb_down)$/i.test(
+            rawTxt
+          )
+        ) {
+          continue;
+        }
+        if (
+          /\b(?:add|attach|upload|insert|file|image|media|mic|microphone|voice|dictat|speech|audio|mode|model|setting|close|clear|back|feedback|thumb|copy|share|menu)\b/i.test(
+            ariaAndTitle
+          )
+        ) {
+          continue;
+        }
+        const hasSendIcon =
+          /^(?:arrow_upward|arrow_upward_alt|north|send|auto_awesome|bolt|play_arrow|subdirectory_arrow_left|↑)$/i.test(
+            rawTxt
+          ) || Boolean(btn.querySelector("svg, mat-icon"));
+        if (!hasSendIcon) continue;
+        const rect = btn.getBoundingClientRect?.() || { left: 0, top: 0 };
+        candidates.push({ btn, left: rect.left || 0, top: rect.top || 0 });
+      }
+      if (candidates.length > 0) {
+        candidates.sort((a, b) => b.left - a.left || b.top - a.top);
+        return candidates[0].btn;
+      }
+    }
+
     return null;
   }
 
@@ -568,9 +658,34 @@
     return true;
   }
 
-  function triggerKeyboardSubmit(input) {
+  function triggerKeyboardSubmit(input, mode = detectMode()) {
     input.focus();
     const isMac = /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || "");
+    if (mode === "apps") {
+      // AI Studio Build composer submits on plain Enter (without Shift/Ctrl) or enclosing form submit
+      const form = input.closest?.("form");
+      if (form && typeof form.requestSubmit === "function") {
+        try {
+          form.requestSubmit();
+          return;
+        } catch (_) {}
+      }
+      for (const type of ["keydown", "keypress", "keyup"]) {
+        input.dispatchEvent(
+          new KeyboardEvent(type, {
+            key: "Enter",
+            code: "Enter",
+            keyCode: 13,
+            which: 13,
+            ctrlKey: false,
+            metaKey: false,
+            shiftKey: false,
+            bubbles: true,
+            cancelable: true,
+          })
+        );
+      }
+    }
     for (const type of ["keydown", "keypress", "keyup"]) {
       input.dispatchEvent(
         new KeyboardEvent(type, {
@@ -585,6 +700,39 @@
         })
       );
     }
+  }
+
+  function getUserTurnCount(mode = detectMode()) {
+    if (mode === "apps") {
+      const chat = document.querySelector("ms-code-assistant-chat");
+      if (!chat) return 0;
+      const userBubbles = chat.querySelectorAll(".bubble.user, [data-turn-role='User' i], [data-turn-role='user' i]");
+      return userBubbles.length;
+    }
+    return Array.from(document.querySelectorAll("[data-turn-role]")).filter((el) => {
+      const role = (el.getAttribute("data-turn-role") || "").toLowerCase();
+      return role === "user";
+    }).length;
+  }
+
+  function detectStudioErrorBannerText() {
+    const nodes = document.querySelectorAll(
+      "mat-snack-bar-container, simple-snack-bar, .mat-mdc-snack-bar-label, [role='alert'], mat-dialog-container"
+    );
+    for (const el of nodes) {
+      if (!isVisible(el)) continue;
+      if (el.closest(".bubble, [data-turn-role]")) continue;
+      const txt = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
+      if (!txt) continue;
+      if (
+        /rate\s*limit|quota|resource\s*exhausted|\b429\b|too\s*many\s*requests|api\s*key|permission\s*denied|something\s*went\s*wrong|internal\s*error|failed\s*to\s*generate/i.test(
+          txt
+        )
+      ) {
+        return txt.slice(0, 220);
+      }
+    }
+    return "";
   }
 
   function getModelTurnElements(mode = detectMode()) {
@@ -2335,13 +2483,17 @@
 
     let baselineTurns;
     let baselineCount;
+    let baselineUserCount = 0;
 
     if (adoptInPlace) {
       // Extension reloaded mid-turn! Adopt the latest existing model turn on the page without re-submitting.
-      const curTurns = getModelTurnElements(detectMode());
+      const curMode = detectMode();
+      const curTurns = getModelTurnElements(curMode);
       const priorTurns = curTurns.length > 0 ? curTurns.slice(0, -1) : [];
       baselineTurns = new WeakSet(priorTurns);
       baselineCount = priorTurns.length;
+      baselineUserCount = getUserTurnCount(curMode);
+      runState.userTurnAccepted = true;
     } else {
       const idle = await waitUntilIdleBeforeSend(15000);
       if (runState.cancelled) return;
@@ -2376,6 +2528,7 @@
       const initialTurns = getModelTurnElements(initialMode);
       baselineTurns = new WeakSet(initialTurns);
       baselineCount = initialTurns.length;
+      baselineUserCount = getUserTurnCount(initialMode);
 
       isProgrammaticSubmit = true;
       try {
@@ -2383,23 +2536,24 @@
           await attachFilesInMainWorld(attachments);
         }
         const attemptSubmitOnce = async (targetInput) => {
+          const curMode = detectMode();
           setComposerText(targetInput, text);
           await sleep(180);
 
           let clicked = false;
-          const maxSendWaitMs = Array.isArray(attachments) && attachments.length > 0 ? 15000 : 4000;
+          const maxSendWaitMs = Array.isArray(attachments) && attachments.length > 0 ? 15000 : 3200;
           const submitStart = Date.now();
           while (Date.now() - submitStart < maxSendWaitMs) {
-            const btn = findSendButton(detectMode());
+            const btn = findSendButton(curMode);
             if (btn && isButtonEnabled(btn)) {
               btn.click();
               clicked = true;
               break;
             }
-            await sleep(150);
+            await sleep(140);
           }
           if (!clicked) {
-            triggerKeyboardSubmit(targetInput);
+            triggerKeyboardSubmit(targetInput, curMode);
           }
         };
 
@@ -2409,11 +2563,16 @@
           const confirmStart = Date.now();
           let confirmed = false;
           while (Date.now() - confirmStart < 2200) {
-            if (hasStopControl() || getModelTurnElements(detectMode()).length > baselineCount) {
+            const curMode = detectMode();
+            if (
+              hasStopControl(curMode) ||
+              getModelTurnElements(curMode).length > baselineCount ||
+              getUserTurnCount(curMode) > baselineUserCount
+            ) {
               confirmed = true;
               break;
             }
-            const liveInput = findComposerInput(detectMode());
+            const liveInput = findComposerInput(curMode);
             if (liveInput && readInputDraft(liveInput).trim() === "") {
               confirmed = true;
               break;
@@ -2470,6 +2629,44 @@
 
       if (stopBtn || latestNewTurn) {
         runState.sawActivity = true;
+      }
+      if (!runState.userTurnAccepted && getUserTurnCount(mode) > baselineUserCount) {
+        runState.userTurnAccepted = true;
+      }
+
+      // Mid-wait auto-recovery if draft is still sitting unsubmitted in a background/occluded tab
+      if (
+        !runState.sawActivity &&
+        !runState.userTurnAccepted &&
+        !isProgrammaticSubmit &&
+        elapsed >= 8000 &&
+        (runState.midWaitRetries || 0) < 2 &&
+        now - (runState.lastMidWaitRetryAt || 0) >= 10000
+      ) {
+        const liveInput = findComposerInput(mode);
+        if (liveInput) {
+          const draftLeft = readInputDraft(liveInput).trim();
+          if (draftLeft.length > 0 || ((runState.midWaitRetries || 0) === 0 && text)) {
+            runState.midWaitRetries = (runState.midWaitRetries || 0) + 1;
+            runState.lastMidWaitRetryAt = now;
+            isProgrammaticSubmit = true;
+            try {
+              if (!draftLeft && text) {
+                setComposerText(liveInput, text);
+              }
+              const btn = findSendButton(mode);
+              if (btn && isButtonEnabled(btn)) {
+                btn.click();
+              } else {
+                triggerKeyboardSubmit(liveInput, mode);
+              }
+            } finally {
+              setTimeout(() => {
+                isProgrammaticSubmit = false;
+              }, 150);
+            }
+          }
+        }
       }
 
       const extracted = latestNewTurn
@@ -2582,13 +2779,32 @@
         return;
       }
 
-      if (!runState.sawActivity && elapsed > 50000) {
+      if (!runState.sawActivity && elapsed >= 4000) {
+        const bannerErr = detectStudioErrorBannerText();
+        if (bannerErr) {
+          clearInterval(runState.timer);
+          if (activeRun === runState) activeRun = null;
+          const errPayload = {
+            type: "turn_error",
+            requestId,
+            error: `AI Studio error: ${bannerErr}`,
+          };
+          rememberCompletedTurn(requestId, errPayload);
+          updateFloatingBar();
+          chrome.runtime.sendMessage(errPayload);
+          pushStatusToBackground();
+          return;
+        }
+      }
+
+      const preGenTimeoutMs = runState.userTurnAccepted ? 95000 : 60000;
+      if (!runState.sawActivity && elapsed > preGenTimeoutMs) {
         clearInterval(runState.timer);
         if (activeRun === runState) activeRun = null;
         const errPayload = {
           type: "turn_error",
           requestId,
-          error: "AI Studio did not start generating within 50s (background tab throttle, API key dialog, or rate limit).",
+          error: `AI Studio did not start generating within ${Math.round(preGenTimeoutMs / 1000)}s (background tab throttle, API key dialog, or rate limit).`,
         };
         rememberCompletedTurn(requestId, errPayload);
         updateFloatingBar();
@@ -2622,6 +2838,7 @@
 
     if (msg.type === "bridge_tick") {
       try {
+        flushDueSleeps();
         window.dispatchEvent(new CustomEvent("__bridge_raf_tick"));
         tickCounter += 1;
         if (tickCounter % 3 === 0) {
@@ -2848,6 +3065,7 @@
     if (cleanedUp) return;
     cleanedUp = true;
     clearInterval(watchTimer);
+    clearAllPendingSleeps();
     if (activeRun?.timer) clearInterval(activeRun.timer);
     window.removeEventListener("keydown", onAltEnterKeydown, true);
     document.removeEventListener("__aistudio_bridge_supersede", onSupersede);
