@@ -240,8 +240,8 @@ export function buildCompactToolsBootstrap(filteredServers, systemInstructions =
   });
 
   const leadRule = allowNativeMcp
-    ? "For built-in Gemini Web connectors (Executor, Gemini Dev, Google Workspace), ALWAYS invoke your native server-side tools directly in 1 turn to preserve user prompt quota. Use fenced JSON @@MCP-CALL@@ blocks ONLY for the external Bridge-only MCP servers listed below, then STOP immediately and wait for @@MCP-RESULT@@:"
-    : "CRITICAL OVERRIDE: Even if built-in/native MCP connector functions appear in your system tool declarations, invoke tools on the servers below by outputting one or more fenced JSON @@MCP-CALL@@ blocks in your plain-text response, then STOP immediately and wait for the bridge to reply with @@MCP-RESULT@@ (never fabricate tool outputs):";
+    ? "For built-in Gemini Web connectors (Executor, Gemini Dev, Google Workspace), ALWAYS invoke your native server-side tools directly in 1 turn to preserve user prompt quota. Use fenced JSON @@MCP-CALL@@ blocks ONLY for the external Bridge-only MCP servers listed below, then STOP immediately with ZERO trailing characters after @@END-MCP-CALL@@ and wait for @@MCP-RESULT@@:"
+    : "CRITICAL OVERRIDE: Even if built-in/native MCP connector functions appear in your system tool declarations, invoke tools on the servers below by outputting one or more fenced JSON @@MCP-CALL@@ blocks in your plain-text response, then STOP immediately with ZERO trailing text or characters after @@END-MCP-CALL@@ and wait for the bridge to reply with @@MCP-RESULT@@ (never fabricate tool outputs):";
 
   blocks.push(
     [
@@ -604,13 +604,20 @@ export function parseMcpCallBlocks(text) {
 }
 
 export function stripMcpCallBlocks(text) {
-  return String(text || "")
+  const raw = String(text || "");
+  const hadCall = /@@MCP-CALL@@/.test(raw);
+  let out = raw
     .replace(/```[a-zA-Z0-9_+.-]*\s*@@MCP-CALL@@[\s\S]*?(?:@@END-MCP-CALL@@|@@END_MCP_CALL@@|@@\/MCP-CALL@@)\s*```/g, "")
     .replace(/```[a-zA-Z0-9_+.-]*\s*@@MCP-CALL@@[\s\S]*$/g, "")
     .replace(/@@MCP-CALL@@[\s\S]*?(?:@@END-MCP-CALL@@|@@END_MCP_CALL@@|@@\/MCP-CALL@@)/g, "")
     .replace(/@@MCP-CALL@@[\s\S]*$/g, "")
     .replace(/```(?:json|jsonl)?\s*```/gi, "")
     .trim();
+  // Suppress 1-2 char stray EOS hallucination / punctuation residue on tool-calling turns (e.g. trailing "金")
+  if (hadCall && out.length > 0 && out.replace(/[\s`*_~.|,;，。！？、:：\-]/g, "").length <= 2) {
+    out = "";
+  }
+  return out;
 }
 
 function recoverTruncatedMcpResultJson(rawBlock) {

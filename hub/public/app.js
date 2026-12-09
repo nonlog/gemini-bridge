@@ -1015,7 +1015,9 @@
   }
 
   function stripMcpCallFences(raw) {
-    return String(raw || "")
+    const src = String(raw || "");
+    const hadCall = /@@MCP-CALL@@|@@MCP-[A-Z_-]*$/.test(src);
+    let out = src
       .replace(/```[a-zA-Z0-9_+.-]*\s*@@MCP-CALL@@[\s\S]*?(?:@@END-MCP-CALL@@|@@END_MCP_CALL@@|@@\/MCP-CALL@@)\s*```/g, "")
       .replace(/```[a-zA-Z0-9_+.-]*\s*@@MCP-CALL@@[\s\S]*$/g, "")
       .replace(/```[a-zA-Z0-9_+.-]*\s*@@MCP-[A-Z_-]*$/g, "")
@@ -1024,6 +1026,10 @@
       .replace(/@@MCP-[A-Z_-]*$/g, "")
       .replace(/```(?:json|jsonl)?\s*```/gi, "")
       .trim();
+    if (hadCall && out.length > 0 && out.replace(/[\s`*_~.|,;，。！？、:：\-]/g, "").length <= 2) {
+      out = "";
+    }
+    return out;
   }
 
   function extractKeyArgSummary(server, tool, args) {
@@ -1951,8 +1957,7 @@
       closeComposerPopover();
     }
 
-    const isNarrowMobile = window.innerWidth <= 480;
-    const displayModel = isNarrowMobile ? model.replace(/^Gemini\s+/i, "") : model;
+    const displayModel = model.replace(/\s*\((?:Preview|Experimental)\)\s*$/i, "");
 
     const chips = [
       `<button type="button" class="filter-chip ${openPopoverKind === "model" ? "active-chip" : ""}" data-popover-trigger="model" title="Select model (${escapeHtml(model)})">
@@ -1998,7 +2003,11 @@
     }
     document.title = "Gemini Bridge";
     if (promptTextarea) {
-      const ph = isBuildMode
+      const ph = isRunning
+        ? activeRun && activeRun.conversationId === currentConvId
+          ? "Type to steer current run or queue follow-up…"
+          : "Type to queue message after active run…"
+        : isBuildMode
         ? "Describe an app or type @ for skills & connectors"
         : activeProvider === "gemini"
         ? "Ask Gemini or type @…"
@@ -3145,8 +3154,7 @@
       if (isLiveTurn) {
         const startedAt = activeRun?.startedAt || turn.userMsg?.created_at || Date.now();
         const elapsedStr = fmtWorkDuration(Date.now() - startedAt);
-        const liveModelLabel =
-          window.innerWidth <= 520 ? String(turnModel || "Model").replace(/^Gemini\s+/i, "") : turnModel;
+        const liveModelLabel = String(turnModel || "Model").replace(/\s*\((?:Preview|Experimental)\)\s*$/i, "");
         headInner = `
           ${CHEVRON_SVG}
           <span class="tw-shimmer">${escapeHtml(liveModelLabel)} is working…</span>
