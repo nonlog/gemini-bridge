@@ -1351,6 +1351,155 @@ async function run() {
         "First prompt after compaction must re-inject MCP Bridge Instructions into the fresh tab"
       );
       console.log("[self-test] 11. Seamless Context Compaction, archived URL sync guard & fresh-tab MCP bootstrap verified");
+
+      // 12. Frontend app.js Cold-Boot & Empty-Tab-URL (post-reboot ext.url === "") VM Smoke Test + Gzip API Check
+      const vm = await import("node:vm");
+      const { fileURLToPath: f2p } = await import("node:url");
+      const appJsSrc = fs.readFileSync(path.join(path.dirname(f2p(import.meta.url)), "..", "public", "app.js"), "utf8");
+      const makeMockEl = (id = "") => {
+        const attrs = new Map();
+        const classes = new Set();
+        return {
+          id,
+          hidden: false,
+          disabled: false,
+          open: false,
+          value: "",
+          textContent: "",
+          innerHTML: "",
+          title: "",
+          style: {},
+          dataset: {},
+          classList: {
+            add: (...c) => c.forEach((x) => classes.add(x)),
+            remove: (...c) => c.forEach((x) => classes.delete(x)),
+            toggle: (c, f) => {
+              const on = f !== undefined ? Boolean(f) : !classes.has(c);
+              if (on) classes.add(c);
+              else classes.delete(c);
+              return on;
+            },
+            contains: (c) => classes.has(c),
+          },
+          setAttribute: (k, v) => attrs.set(k, String(v)),
+          getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+          removeAttribute: (k) => attrs.delete(k),
+          hasAttribute: (k) => attrs.has(k),
+          addEventListener: () => {},
+          removeEventListener: () => {},
+          querySelector: () => null,
+          querySelectorAll: () => [],
+          closest: () => null,
+          contains: () => false,
+          focus: () => {},
+          select: () => {},
+          scrollIntoView: () => {},
+          getBoundingClientRect: () => ({ top: 0, left: 0, width: 300, height: 40 }),
+        };
+      };
+      const elMap = new Map();
+      let bootApiFailure = null;
+      const origConsoleError = console.error;
+      const capturedUiErrors = [];
+      const mockWindow = {
+        URL,
+        URLSearchParams,
+        encodeURIComponent,
+        decodeURIComponent,
+        innerWidth: 1280,
+        innerHeight: 800,
+        scrollY: 0,
+        location: {
+          protocol: "https:",
+          host: "bridge.example.test",
+          search: "",
+          hash: "",
+          pathname: "/",
+          reload: () => {},
+        },
+        history: { replaceState: () => {} },
+        localStorage: {
+          getItem: () => "test-secret-token",
+          setItem: () => {},
+          removeItem: () => {},
+        },
+        matchMedia: () => ({ matches: true, addEventListener: () => {} }),
+        getComputedStyle: () => ({ colorScheme: "dark" }),
+        requestAnimationFrame: (fn) => fn(),
+        setTimeout: () => 1,
+        clearTimeout: () => {},
+        setInterval: () => 1,
+        clearInterval: () => {},
+        scrollTo: () => {},
+        addEventListener: () => {},
+        navigator: { userAgent: "Mozilla/5.0", vibrate: () => {} },
+        WebSocket: class MockWs {
+          constructor() {
+            this.readyState = 1;
+          }
+          send() {}
+          close() {}
+        },
+        Element: class MockElement {},
+        Node: class MockNode {},
+        HTMLInputElement: class MockInput {},
+        fetch: async (urlPath) => {
+          const target = `${baseHttp}${urlPath}`;
+          return await fetch(target, { headers: { ...authHeaders, "Accept-Encoding": "gzip" } });
+        },
+        console: {
+          ...console,
+          error: (...args) => {
+            capturedUiErrors.push(args.map(String).join(" "));
+            origConsoleError(...args);
+          },
+        },
+        document: {
+          title: "",
+          visibilityState: "visible",
+          activeElement: null,
+          documentElement: makeMockEl("html"),
+          scrollingElement: { scrollTop: 0, scrollHeight: 800, clientHeight: 800 },
+          getElementById: (id) => {
+            if (!elMap.has(id)) elMap.set(id, makeMockEl(id));
+            return elMap.get(id);
+          },
+          querySelector: () => makeMockEl("qs"),
+          querySelectorAll: () => [],
+          addEventListener: () => {},
+        },
+      };
+      mockWindow.window = mockWindow;
+      mockWindow.globalThis = mockWindow;
+
+      // Simulate fresh PC/Chrome reboot where extension connected with NO open AI Studio tab (ext.url === "")
+      simState.url = "";
+      simState.mode = "none";
+      simState.ready = false;
+      extWs.send(JSON.stringify({ type: "bridge_status", ...simState }));
+      await new Promise((r) => setTimeout(r, 80));
+
+      try {
+        vm.runInNewContext(appJsSrc, mockWindow, { filename: "public/app.js" });
+        await new Promise((r) => setTimeout(r, 250));
+      } catch (err) {
+        bootApiFailure = err;
+      }
+      assert.equal(bootApiFailure, null, "app.js must execute cleanly on cold boot with empty ext.url");
+      assert.equal(
+        capturedUiErrors.length,
+        0,
+        `app.js must emit zero UI ReferenceError/TypeError on post-reboot cold boot, got: ${capturedUiErrors.join("; ")}`
+      );
+      assert.ok(
+        (elMap.get("mcpServersContainer")?.innerHTML || "").includes("executor"),
+        "MCP servers panel must render completely when ext.url is empty after reboot"
+      );
+      assert.ok(
+        (elMap.get("composerChips")?.innerHTML || "").includes("filter-chip"),
+        "Composer model/submode chips must render completely when ext.url is empty after reboot"
+      );
+      console.log("[self-test] 12. Post-reboot cold-boot UI smoke test (ext.url === '') & gzip JSON API verified");
     } finally {
       await new Promise((r) => mockMcp.close(r));
     }

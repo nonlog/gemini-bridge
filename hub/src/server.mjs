@@ -4,6 +4,7 @@
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
+import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 import { upgradeToWebSocket } from "./ws.mjs";
 import { BridgeDb, isConcreteAiStudioSessionUrl } from "./db.mjs";
@@ -19,7 +20,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HUB_ROOT = path.resolve(__dirname, "..");
 const PUBLIC_DIR = path.join(HUB_ROOT, "public");
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(HUB_ROOT, "data"));
-export const HUB_VERSION = "3.11.0";
+export const HUB_VERSION = "3.11.1";
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -417,11 +418,24 @@ export async function createHubServer(options = {}) {
   }
 
   function sendJson(res, status, obj) {
+    const raw = JSON.stringify(obj);
+    const acceptEnc = String(res.req?.headers?.["accept-encoding"] || "");
+    if (raw.length > 2048 && /\bgzip\b/i.test(acceptEnc)) {
+      const compressed = zlib.gzipSync(Buffer.from(raw, "utf8"), { level: 6 });
+      res.writeHead(status, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Content-Encoding": "gzip",
+        Vary: "Accept-Encoding",
+        "Cache-Control": "no-store",
+      });
+      res.end(compressed);
+      return;
+    }
     res.writeHead(status, {
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",
     });
-    res.end(JSON.stringify(obj));
+    res.end(raw);
   }
 
   function sendHtml(res, status, html) {

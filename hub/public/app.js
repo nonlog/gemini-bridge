@@ -2038,6 +2038,7 @@
     const activeProvider = getActiveProvider();
     const activeMode = getActiveMode(activeProvider);
     const isBuildMode = activeProvider === "aistudio" && activeMode === "apps";
+    const provLabel = activeProvider === "gemini" ? "Gemini Web" : "AI Studio";
     const activeModel = ext.model || (activeProvider === "gemini" ? "Gemini Pro" : "Gemini 4 Neon");
     const offline = !ext.connected && !ext.reconnecting;
 
@@ -2324,9 +2325,11 @@
     // Bridge & Connection toggles
     if (swDirectIntercept) setSwitchVisual(swDirectIntercept, Boolean(ext.directIntercept), offline);
     setSwitchVisual(swAutoDisableTempChat, hubSettings.autoDisableTemporaryChat !== false, false);
-    boundTabUrlHint.textContent = ext.url
-      ? `Active tab: ${ext.url}`
-      : `No active ${provLabel} tab (auto-opens on first prompt)`;
+    if (boundTabUrlHint) {
+      boundTabUrlHint.textContent = ext.url
+        ? `Active tab: ${ext.url}`
+        : `No active ${provLabel} tab (auto-opens on first prompt)`;
+    }
 
     // Circular Send (↑) / Stop (■) Button + Mid-Run Steer / Queue Pills
     const hasDraft = getPromptText().trim().length > 0 || pendingAttachments.length > 0;
@@ -3682,6 +3685,7 @@
   // --- Conversation Lifecycle ---
   async function selectConversation(id) {
     const mySeq = ++selectConvSeq;
+    const isSwitchingConv = currentConvId !== id;
     currentConvId = id;
     activeTimelineIdx = -1;
     const conv = conversations.find((c) => c.id === id);
@@ -3691,6 +3695,17 @@
       if (targetProv === "gemini") extensionState.mode = "chat";
       else if (conv.mode) extensionState.mode = conv.mode;
     }
+    if (isSwitchingConv) {
+      currentMessages = [];
+      if (conv && Number(conv.message_count || 0) > 0) {
+        chatColumn.innerHTML = `
+          <div class="zero-state">
+            <div class="zero-model-pill">Loading session…</div>
+            <h1 class="zero-heading">${escapeHtml(conv.title || "Loading…")}</h1>
+          </div>
+        `;
+      }
+    }
     renderHistoryList();
     renderStudioChromeAndSettings();
 
@@ -3698,6 +3713,7 @@
     if (mySeq !== selectConvSeq || currentConvId !== id) return;
     currentMessages = data.messages || [];
     stickToBottom = true;
+    renderStudioChromeAndSettings();
 
     // If this is a synced official conversation whose messages haven't been pulled into Hub yet, auto-hydrate now!
     if (
@@ -5772,32 +5788,13 @@
   // --- Initial Bootstrap ---
   (async () => {
     tokenField.value = bridgeToken;
+    let init;
     try {
-      const init = await api("/api/state");
-      extensionState = init.extension || extensionState;
-      mcpSummaries = init.mcp || [];
-      mcpServers = init.mcpServers || [];
-      if (Array.isArray(init.mentions)) mentionCatalog = init.mentions;
-      hubSettings = init.hubSettings || hubSettings;
-      activeRun = init.activeRun || null;
-      if (init.queue) pendingQueueState = init.queue;
-      conversations = init.conversations || [];
-
-      renderStudioChromeAndSettings();
-      renderHistoryList();
-
-      if (conversations.length > 0) {
-        await selectConversation(conversations[0].id);
-      } else {
-        renderMessages();
-      }
-      connectWs();
-      if (extensionState.connected && !activeRun && !autoSyncedOnce) {
-        autoSyncedOnce = true;
-        setTimeout(() => syncOfficialSessions(true), 800);
-      }
+      init = await api("/api/state");
     } catch (err) {
-      renderStudioChromeAndSettings();
+      try {
+        renderStudioChromeAndSettings();
+      } catch (_) {}
       chatColumn.innerHTML = `
         <div class="zero-state">
           <h1 class="zero-heading">Authentication required</h1>
@@ -5812,6 +5809,37 @@
         syncOverlayScrollLock();
         tokenField.focus();
       });
+      return;
+    }
+
+    extensionState = init.extension || extensionState;
+    mcpSummaries = init.mcp || [];
+    mcpServers = init.mcpServers || [];
+    if (Array.isArray(init.mentions)) mentionCatalog = init.mentions;
+    hubSettings = init.hubSettings || hubSettings;
+    activeRun = init.activeRun || null;
+    if (init.queue) pendingQueueState = init.queue;
+    conversations = init.conversations || [];
+
+    renderHistoryList();
+    try {
+      renderStudioChromeAndSettings();
+    } catch (uiErr) {
+      console.error("[Gemini Bridge] renderStudioChromeAndSettings failed:", uiErr);
+    }
+    connectWs();
+
+    if (conversations.length > 0) {
+      await selectConversation(conversations[0].id).catch((selErr) => {
+        console.error("[Gemini Bridge] selectConversation failed:", selErr);
+        renderMessages();
+      });
+    } else {
+      renderMessages();
+    }
+    if (extensionState.connected && !activeRun && !autoSyncedOnce) {
+      autoSyncedOnce = true;
+      setTimeout(() => syncOfficialSessions(true), 800);
     }
   })();
 })();
