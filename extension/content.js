@@ -2019,9 +2019,11 @@
       ensureThoughtPanelsExpanded(turnEl);
     }
 
-    const hasCompletedAppsDuration = Boolean(
-      (turnEl.querySelector(".turn-header .duration")?.textContent || "").trim()
+    const rawDurTxt = (turnEl.querySelector(".turn-header .duration")?.textContent || "").trim();
+    const durMatch = rawDurTxt.match(
+      /^(?:(\d+)\s*m(?:in(?:ute)?s?)?\s*)?(\d+(?:\.\d+)?)\s*(?:s|sec|seconds?)?$/i
     );
+    const parsedAppsDurMs = durMatch ? parseDurationPhraseMs(durMatch[1], durMatch[2]) : 0;
     const workingTrace = turnEl.querySelector(
       ".initial-working-trace:not(.animate-exit), [role='status'].initial-working-trace:not(.animate-exit), ms-thinking-mark.status-running, .loading-line-container:not(.animate-exit), .loading-text:not(.animate-exit), .thinking:not(.animate-exit), .running-spinner:not(.animate-exit)"
     );
@@ -2040,6 +2042,11 @@
         hdrTxt
       );
     });
+    // IMPORTANT: AI Studio Build mounts ".turn-header .duration" with placeholder "0s" ("Ran for 0s") while STILL thinking/generating!
+    // Only treat duration as completed when strictly > 0ms AND neither composer Stop nor "Thinking..." panel is active!
+    const hasCompletedAppsDuration = Boolean(
+      parsedAppsDurMs > 0 && !hasActiveThinkingPanel && !hasStopControl("apps")
+    );
     let hasUnfinishedAppsHeader = false;
     if (
       !hasCompletedAppsDuration &&
@@ -3892,14 +3899,27 @@
     }
     if (!parsed || typeof parsed !== "object") return null;
     const cid = String(parsed.id || fallbackId);
+    let outOk = parsed.ok !== false;
+    let outContent = String(outOk ? (parsed.result ?? "") : (parsed.error ?? ""));
+    if (outOk && outContent.startsWith('{"isError":true')) {
+      try {
+        const innerErr = JSON.parse(outContent);
+        if (innerErr && innerErr.isError === true) {
+          outOk = false;
+          outContent = String(innerErr.text ?? innerErr.error ?? outContent);
+        }
+      } catch (_) {
+        outOk = false;
+      }
+    }
     return {
       role: "tool",
-      content: String(parsed.ok !== false ? (parsed.result ?? "") : (parsed.error ?? "")),
+      content: outContent,
       meta: {
         id: cid,
         server: String(parsed.server || "mcp"),
         tool: String(parsed.tool || "call"),
-        ok: parsed.ok !== false,
+        ok: outOk,
         ...(typeof parsed.durationMs === "number" ? { durationMs: parsed.durationMs } : {}),
         ...(pendingArgs.has(cid) ? { arguments: pendingArgs.get(cid) } : {}),
       },
@@ -4747,6 +4767,8 @@
         if (isTailItem) {
           const pCalls = Array.isArray(item.meta?.parsedCalls) ? item.meta.parsedCalls : [];
           if (pCalls.length > 0) {
+            // Always flush any completed step group from the preceding round so trailing live/interrupted calls never merge into it!
+            flushStepGroup();
             for (const pc of pCalls) {
               nSteps += 1;
               pendingStepGroup.push({
@@ -4791,6 +4813,12 @@
     const finalMdText = finalAssistantMsg
       ? stripStageMcpCallFences(finalAssistantMsg.content || finalAssistantMsg.meta?.cleanProse || "")
       : "";
+    const hasTrailingUnexecutedCalls = Boolean(
+      !isLiveTurn &&
+        lastItem?.role === "assistant" &&
+        Array.isArray(lastItem.meta?.parsedCalls) &&
+        lastItem.meta.parsedCalls.length > 0
+    );
     const finalImages = Array.isArray(finalAssistantMsg?.meta?.images) ? finalAssistantMsg.meta.images : [];
 
     const modelNodes = [];
@@ -4842,6 +4870,10 @@
               .join("")}</div>`
           : "";
       modelNodes.push(`<div class="gb-turn-final-prose gb-prose">${renderStageMarkdown(finalMdText)}${imgHtml}</div>`);
+    } else if (hasTrailingUnexecutedCalls) {
+      modelNodes.push(
+        `<div class="gb-turn-final-prose gb-prose"><p>⚠️ <strong>本轮工具调用尚未执行完成</strong> — 直接发送 <strong>继续</strong> 即可接着执行上述工具。</p></div>`
+      );
     }
 
     if (!isLiveTurn && (finalMdText || finalImages.length > 0)) {
@@ -6390,6 +6422,71 @@
         .then((r) => sendResponse(r))
         .catch((err) => sendResponse({ ok: false, turns: [], error: err instanceof Error ? err.message : String(err) }));
       return true;
+    }
+
+    if (msg.type === "inspect_tail_dom") {
+      try {
+        const mode = detectMode();
+        const chat = document.querySelector("ms-code-assistant-chat");
+        const tc = chat?.querySelector(".turn-container") || null;
+        const tcChildren = tc
+          ? Array.from(tc.children)
+              .slice(-8)
+              .map((el) => ({
+                tag: el.tagName,
+                id: el.id || "",
+                cls: typeof el.className === "string" ? el.className : "",
+                hasUserBubble: Boolean(el.querySelector?.(".bubble.user")),
+                hasAnyBubble: Boolean(el.querySelector?.(".bubble")),
+                dur: (el.querySelector?.(".turn-header .duration")?.textContent || "").trim(),
+                hdrModel: (el.querySelector?.(".turn-header .model-name")?.textContent || "").trim(),
+                textHead: (el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 140),
+              }))
+          : [];
+        const modelTurns = getModelTurnElements(mode);
+        const tailExtracted = modelTurns.slice(-3).map((el) => ({
+          tag: el.tagName,
+          cls: typeof el.className === "string" ? el.className : "",
+          ...extractModelTurn(el, false),
+        }));
+        const input = findComposerInput(mode);
+        const box = mode === "apps" ? findTightAppsComposerBox(input) : null;
+        const boxBtns = box
+          ? Array.from(box.querySelectorAll("button")).map((b) => ({
+              cls: typeof b.className === "string" ? b.className : "",
+              aria: b.getAttribute("aria-label") || "",
+              mattooltip: b.getAttribute("mattooltip") || "",
+              disabled: Boolean(b.disabled || b.getAttribute("aria-disabled") === "true"),
+              isStop: Boolean(isButtonShowingStop(b)),
+              html: (b.innerHTML || "").slice(0, 140),
+            }))
+          : [];
+        sendResponse({
+          ok: true,
+          mode,
+          hidden: Boolean(document.hidden),
+          bridgeChatUi,
+          modelTurnCount: modelTurns.length,
+          userTurnCount: getUserTurnCount(mode),
+          stopDetected: Boolean(hasStopControl(mode)),
+          sendDetected: Boolean(findSendButton(mode)),
+          recentCompleted: Array.from(recentCompletedTurns.entries()).slice(-4),
+          tcChildren,
+          tailExtracted: tailExtracted.map((x) => ({
+            tag: x.tag,
+            cls: x.cls,
+            stillThinking: x.stillThinking,
+            hasCompletedAppsDuration: x.hasCompletedAppsDuration,
+            proseLen: (x.prose || "").length,
+            thoughtLen: (x.thought || "").length,
+            proseHead: (x.prose || "").slice(0, 120),
+          })),
+          boxBtns,
+        });
+      } catch (err) {
+        sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) });
+      }
+      return false;
     }
 
     if (msg.type === "disable_temporary_chat") {

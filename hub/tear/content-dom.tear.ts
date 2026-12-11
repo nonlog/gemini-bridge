@@ -195,8 +195,8 @@ function createContentHarness(bug: string | null): ContentHarness {
     modelGroup.className = "turn-group";
     const modelDiv = doc.createElement("div");
     modelDiv.className = "turn";
-    // During initial Gemini 4 Carbon Max thinking, AI Studio mounts loading trace inside .turn-group > .turn before .turn-header!
-    modelDiv.innerHTML = `<div class="loading-line-container"><span class="loading-text">Noodling</span></div>`;
+    // During initial Gemini 4 Carbon Max thinking, AI Studio mounts .turn-header with placeholder "Ran for 0s" + loading trace!
+    modelDiv.innerHTML = `<div class="turn-header"><span class="model-name">Gemini 4 Carbon</span><span>Ran for <span class="duration">0s</span></span></div><div class="loading-line-container"><span class="loading-text">Noodling</span></div>`;
     modelGroup.appendChild(modelDiv);
 
     if (stage && stage.parentElement === tc) {
@@ -387,13 +387,18 @@ const contentHost = host<ContentHarness, Act, unknown, ContentSnap>({
       Object.defineProperty(doc, "hidden", { value: true, configurable: true });
       // Model finishes in 6s with 0 thoughts, 1 closed @@MCP-CALL@@, and .turn-header .duration = "6s",
       // while Chromium hidden-tab keeps .loading-line-container frozen in DOM!
-      const headerDiv = doc.createElement("div");
-      headerDiv.className = "turn-header";
-      headerDiv.innerHTML = `<span class="model-name">Gemini 4 Carbon</span><span>Ran for <span class="duration">6s</span></span>`;
+      const existingHdr = h.currentModelTurn.querySelector(".turn-header");
+      if (existingHdr) {
+        existingHdr.innerHTML = `<span class="model-name">Gemini 4 Carbon</span><span>Ran for <span class="duration">6s</span></span>`;
+      } else {
+        const headerDiv = doc.createElement("div");
+        headerDiv.className = "turn-header";
+        headerDiv.innerHTML = `<span class="model-name">Gemini 4 Carbon</span><span>Ran for <span class="duration">6s</span></span>`;
+        h.currentModelTurn.insertBefore(headerDiv, h.currentModelTurn.firstChild);
+      }
       const bubbleDiv = doc.createElement("div");
       bubbleDiv.className = "bubble";
       bubbleDiv.innerHTML = `<div class="v4-prose-markdown"><pre><code>${CALL_OPEN}\n{"id":"c1","server":"executor","tool":"ping","arguments":{}}\n${CALL_CLOSE}</code></pre></div>`;
-      h.currentModelTurn.insertBefore(headerDiv, h.currentModelTurn.firstChild);
       h.currentModelTurn.appendChild(bubbleDiv);
       h.setStopButtonActive(false);
 

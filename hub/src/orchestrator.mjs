@@ -983,13 +983,106 @@ export function truncateToolPayload(value, maxChars = MAX_TOOL_OUTPUT_CHARS) {
 
 function extractReadableToolResult(ok, payload) {
   let compact = payload;
-  if (ok && payload && Array.isArray(payload.content)) {
+  if (payload && typeof payload === "object" && Array.isArray(payload.content)) {
     const texts = payload.content
       .map((item) => (typeof item.text === "string" ? item.text : JSON.stringify(item)))
       .join("\n");
-    compact = payload.isError ? { isError: true, text: texts } : texts;
+    compact = texts;
   }
   return truncateToolPayload(compact);
+}
+
+const COMMON_PARAM_ALIASES = {
+  filepath: "path",
+  file_path: "path",
+  targetfile: "path",
+  target_file: "path",
+  absolutepath: "path",
+  absolute_path: "path",
+  start_line: "startline",
+  fromline: "startline",
+  end_line: "endline",
+  toline: "endline",
+  byte_offset: "byteoffset",
+  cmd: "commandline",
+  command: "commandline",
+  command_line: "commandline",
+  wait_ms_before_async: "waitmsbeforeasync",
+  notification_timeout_seconds: "notificationtimeoutseconds",
+  summary: "toolsummary",
+  tool_summary: "toolsummary",
+  explanation: "toolsummary",
+};
+
+export function normalizeToolArgumentsAgainstSchema(rawArgs, inputSchema, serverName = "") {
+  if (!rawArgs || typeof rawArgs !== "object" || Array.isArray(rawArgs)) return {};
+  if (!inputSchema || typeof inputSchema !== "object" || !inputSchema.properties) {
+    return { ...rawArgs };
+  }
+  const schemaProps = inputSchema.properties;
+  const propKeys = Object.keys(schemaProps);
+  if (propKeys.length === 0) return { ...rawArgs };
+
+  const canonicalByLower = new Map();
+  for (const pk of propKeys) {
+    canonicalByLower.set(pk.toLowerCase(), pk);
+  }
+
+  const out = {};
+  let extractedCwd = "";
+
+  // First pass: keep exact schema matches verbatim
+  for (const [k, v] of Object.entries(rawArgs)) {
+    if (Object.prototype.hasOwnProperty.call(schemaProps, k)) {
+      out[k] = v;
+    }
+  }
+
+  // Second pass: remap case-insensitive matches & common aliases when canonical key is not set yet
+  for (const [k, v] of Object.entries(rawArgs)) {
+    if (Object.prototype.hasOwnProperty.call(schemaProps, k)) continue;
+    const lower = k.toLowerCase();
+    const compactLower = lower.replace(/[_-]/g, "");
+
+    if ((lower === "cwd" || lower === "workdir" || lower === "workingdirectory") && typeof v === "string" && v.trim()) {
+      const directCwd = canonicalByLower.get(lower) || canonicalByLower.get("cwd");
+      if (directCwd) {
+        if (out[directCwd] === undefined) out[directCwd] = v;
+        continue;
+      }
+      if (canonicalByLower.has("commandline")) {
+        extractedCwd = v.trim();
+        continue;
+      }
+    }
+
+    const mappedCanonical =
+      canonicalByLower.get(lower) ||
+      canonicalByLower.get(compactLower) ||
+      (COMMON_PARAM_ALIASES[lower] ? canonicalByLower.get(COMMON_PARAM_ALIASES[lower]) : undefined) ||
+      (COMMON_PARAM_ALIASES[compactLower] ? canonicalByLower.get(COMMON_PARAM_ALIASES[compactLower]) : undefined);
+
+    if (mappedCanonical && out[mappedCanonical] === undefined) {
+      out[mappedCanonical] = v;
+      continue;
+    }
+
+    const strictAdditional =
+      inputSchema.additionalProperties === false || serverName === "gemini-workspace";
+    if (!strictAdditional) {
+      out[k] = v;
+    }
+  }
+
+  if (extractedCwd && canonicalByLower.has("commandline")) {
+    const cmdKey = canonicalByLower.get("commandline");
+    if (typeof out[cmdKey] === "string" && out[cmdKey].trim()) {
+      const safeCwd = extractedCwd.replace(/'/g, "''");
+      out[cmdKey] = `Set-Location '${safeCwd}'; ${out[cmdKey]}`;
+    }
+  }
+
+  return out;
 }
 
 function formatMcpResultPayload(call, ok, readableText, durationMs = undefined) {
@@ -2278,9 +2371,8 @@ export class BridgeOrchestrator {
               break;
             } catch (dispatchErr) {
               const msg = dispatchErr instanceof Error ? dispatchErr.message : String(dispatchErr);
-              const isTransient =
-                /did not start generating|still generating|empty response|disconnected|reconnect/i.test(msg);
-              if (dispatchAttempt === 1 && isTransient && !this.activeRun?.cancelled) {
+              const isSocketTransient = /disconnected|reconnect/i.test(msg);
+              if (dispatchAttempt === 1 && isSocketTransient && !this.activeRun?.cancelled) {
                 await new Promise((r) => setTimeout(r, 2500));
                 continue;
               }
@@ -2476,17 +2568,27 @@ export class BridgeOrchestrator {
               }
 
               const startedAt = Date.now();
+              let effectiveArgs = call.arguments || {};
               try {
-                const rawRes = await this.mcpPool.callTool(call.server, call.tool, call.arguments);
-                const readable = extractReadableToolResult(true, rawRes);
+                const srvDef = (this.mcpPool.getAllToolsByServer?.() || []).find((s) => s.name === call.server);
+                const toolDef = (srvDef?.tools || []).find((t) => t.name === call.tool);
+                if (toolDef?.inputSchema) {
+                  effectiveArgs = normalizeToolArgumentsAgainstSchema(effectiveArgs, toolDef.inputSchema, call.server);
+                }
+              } catch (_) {}
+              try {
+                const rawRes = await this.mcpPool.callTool(call.server, call.tool, effectiveArgs);
+                const isToolErr = Boolean(rawRes && typeof rawRes === "object" && rawRes.isError === true);
+                const callOk = !isToolErr;
+                const readable = extractReadableToolResult(callOk, rawRes);
                 const durationMs = Date.now() - startedAt;
-                const block = formatMcpResultPayload(call, true, readable, durationMs);
+                const block = formatMcpResultPayload(call, callOk, readable, durationMs);
                 const toolMsg = this.db.addMessage(conversationId, "tool", readable, {
                   id: call.id,
                   server: call.server,
                   tool: call.tool,
-                  arguments: call.arguments,
-                  ok: true,
+                  arguments: effectiveArgs,
+                  ok: callOk,
                   durationMs,
                 });
                 this.broadcastToClients({ type: "message_added", conversationId, message: toolMsg });

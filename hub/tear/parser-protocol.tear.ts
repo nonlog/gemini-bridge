@@ -1,6 +1,7 @@
 import { assert, choice, expect, g, generated, host, test, type Choice } from "@anomaly/tear/mbt";
 import {
   normalizeExtractedDomTurns,
+  normalizeToolArgumentsAgainstSchema,
   parseMcpCallBlocks,
   stripMcpCallBlocks,
 } from "../src/orchestrator.mjs";
@@ -32,6 +33,10 @@ type Act =
       withBootstrap: boolean;
       truncatedResult: boolean;
       hasEmbeddedFenceArg: boolean;
+    }
+  | {
+      op: "normalizeSchemaArgs";
+      kind: "read_file" | "run_command";
     };
 
 interface ParserApp {
@@ -99,6 +104,39 @@ const protocolHost = host<ParserApp, Act, unknown, Snap>({
       const calls = parseMcpCallBlocks(raw);
       const stripped = stripMcpCallBlocks(raw);
       return { calls, stripped };
+    }
+
+    if (a.op === "normalizeSchemaArgs") {
+      if (a.kind === "read_file") {
+        const schema = {
+          type: "object",
+          properties: { Path: { type: "string" }, StartLine: { type: "integer" }, EndLine: { type: "integer" } },
+          required: ["Path"],
+          additionalProperties: false,
+        };
+        const out = normalizeToolArgumentsAgainstSchema(
+          { filePath: "D:/repo/main.rs", startLine: 10, endLine: 80, toolSummary: "Read slice" },
+          schema,
+          "gemini-workspace"
+        );
+        return { kind: "read_file", out };
+      }
+      const schema = {
+        type: "object",
+        properties: {
+          CommandLine: { type: "string" },
+          WaitMsBeforeAsync: { type: "integer" },
+          toolSummary: { type: "string" },
+        },
+        required: ["CommandLine", "WaitMsBeforeAsync", "toolSummary"],
+        additionalProperties: false,
+      };
+      const out = normalizeToolArgumentsAgainstSchema(
+        { cmd: "gh run view 123", Cwd: "D:\\Workspace\\Conduit", wait_ms_before_async: 5000, summary: "Check CI" },
+        schema,
+        "gemini-workspace"
+      );
+      return { kind: "run_command", out };
     }
 
     // appendDomExchange
@@ -202,6 +240,13 @@ export default test<Act, Record<string, never>, { proto: typeof protocolHost }>(
         }),
         2
       ),
+      generated(
+        "normalizeSchemaArgs",
+        g.object({
+          op: g.constant("normalizeSchemaArgs" as const),
+          kind: g.element(["read_file", "run_command"] as const),
+        })
+      ),
     ];
   },
   act(w, a) {
@@ -230,6 +275,23 @@ export default test<Act, Record<string, never>, { proto: typeof protocolHost }>(
       expect(r.calls.length, "truncated-never-silently-empty").toEqual(1);
       assert(r.calls[0].ok === false, "truncated-flagged-invalid");
       assert(!r.stripped.includes(CALL_OPEN), "truncated-stripped-from-prose");
+    } else if (sent.action.op === "normalizeSchemaArgs") {
+      const r = rawReply as { kind: string; out: any };
+      if (r.kind === "read_file") {
+        expect(r.out, "schema-remaps-read-file-aliases-and-strips-extras").toEqual({
+          Path: "D:/repo/main.rs",
+          StartLine: 10,
+          EndLine: 80,
+        });
+      } else {
+        expect(r.out.WaitMsBeforeAsync, "schema-remaps-wait-ms").toEqual(5000);
+        expect(r.out.toolSummary, "schema-remaps-summary").toEqual("Check CI");
+        assert(
+          String(r.out.CommandLine || "").includes("Set-Location 'D:\\Workspace\\Conduit'; gh run view 123"),
+          "schema-folds-cwd-into-commandline"
+        );
+        assert(!("Cwd" in r.out), "schema-strips-unallowed-cwd-key");
+      }
     }
   },
   check(w) {

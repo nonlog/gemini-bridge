@@ -309,7 +309,9 @@ function pickBestTabForProvider(provider) {
   if (provider && dedicatedTabIds[provider] && tabStates.has(dedicatedTabIds[provider])) {
     return tabStates.get(dedicatedTabIds[provider]);
   }
-  // Keep Bridge Web UI worker tab state strictly isolated from manual foreground tabs.
+  // If dedicatedTabIds[provider] was cleared or closed, fall back to an open non-task tab of that provider
+  const uiFallback = pickUiTargetTab(provider);
+  if (uiFallback && !uiFallback.isTaskSession) return uiFallback;
   return null;
 }
 
@@ -1121,7 +1123,43 @@ async function ensureTargetTabId(provider, initialUrlIfMissing = null) {
     }
   }
 
-  // Never hijack pre-existing manual AI Studio or Gemini Web tabs; always open a dedicated background worker tab.
+  // If a concrete session URL is requested and already open in Chrome, reuse that exact tab instead of opening a conflicting duplicate!
+  const desiredKey = initialUrlIfMissing ? canonicalSessionKeyBg(initialUrlIfMissing) : "";
+  if (desiredKey) {
+    try {
+      const openTabs = await chrome.tabs.query({ url: ALL_PROVIDER_MATCHES });
+      const sameUrlTab = openTabs.find(
+        (t) =>
+          t.id &&
+          !t.discarded &&
+          detectProviderFromUrl(t.url) === prov &&
+          canonicalSessionKeyBg(t.url) === desiredKey &&
+          !tabStates.get(t.id)?.isTaskSession
+      );
+      if (sameUrlTab && sameUrlTab.id) {
+        dedicatedTabIds[prov] = sameUrlTab.id;
+        persistDedicatedTabIds();
+        await ensureBridgeTabGroup(sameUrlTab.id);
+        return sameUrlTab.id;
+      }
+    } catch (_) {}
+  }
+
+  // If dedicatedTabIds[prov] is empty and no concrete new URL was forced, reuse an already-ready open non-task tab if available
+  if (!initialUrlIfMissing) {
+    const fallbackExisting = pickUiTargetTab(prov);
+    if (fallbackExisting && fallbackExisting.tabId && !fallbackExisting.isTaskSession) {
+      try {
+        const t = await chrome.tabs.get(fallbackExisting.tabId);
+        if (t && t.id && !t.discarded && detectProviderFromUrl(t.url) === prov) {
+          dedicatedTabIds[prov] = t.id;
+          persistDedicatedTabIds();
+          await ensureBridgeTabGroup(t.id);
+          return t.id;
+        }
+      } catch (_) {}
+    }
+  }
 
   const urlToOpen = initialUrlIfMissing || defaultHomeUrlForProvider(prov, prov === "gemini" ? "chat" : "apps");
   const created = await chrome.tabs.create({ url: urlToOpen, active: false });
@@ -1147,15 +1185,35 @@ async function navigateTabAndWaitReady(targetUrl, providerHint = null, maxWaitMs
   }
   if (!tabId) throw new Error(`Could not find or open ${prov === "gemini" ? "Gemini Web" : "AI Studio"} tab`);
 
+  const currentTab = await chrome.tabs.get(tabId);
+  const curKey = canonicalSessionKeyBg(currentTab.url || "");
+  const tgtKey = canonicalSessionKeyBg(targetUrl || "");
+  // If the tab is ALREADY on the exact requested concrete session and ready, NEVER reload and wipe its live DOM!
+  if (currentTab.status === "complete" && ((curKey && curKey === tgtKey) || currentTab.url === targetUrl)) {
+    const liveProbe = await sendToTabWithAutoInject(
+      tabId,
+      {
+        type: "probe_status",
+        wsConnected,
+        directIntercept: settings.directIntercept,
+      },
+      prov
+    );
+    if (liveProbe && liveProbe.ok && liveProbe.ready) {
+      liveProbe.updatedAt = Date.now();
+      storeTabStatus(tabId, liveProbe, currentTab);
+      return tabStates.get(tabId);
+    }
+  }
+
   const navNonce = `nav-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   try {
     await chrome.tabs.sendMessage(tabId, { type: "mark_pre_nav", navNonce });
   } catch (_) {}
 
-  const currentTab = await chrome.tabs.get(tabId);
   if (currentTab.url !== targetUrl) {
     await chrome.tabs.update(tabId, { url: targetUrl });
-  } else {
+  } else if (currentTab.status === "complete") {
     await chrome.tabs.reload(tabId);
   }
 
@@ -1273,6 +1331,51 @@ async function handleControlCommand(msg) {
         state: buildStatusPayload("bridge_status"),
       });
       setTimeout(() => chrome.runtime.reload(), 150);
+      return;
+    }
+
+    if (action === "list_open_tabs") {
+      const openTabs = await chrome.tabs.query({ url: ALL_PROVIDER_MATCHES });
+      const urlFilter = String(msg.urlFilter || "");
+      const details = [];
+      for (const t of openTabs) {
+        if (!t.id) continue;
+        const prov = detectProviderFromUrl(t.url) || "aistudio";
+        let tail = null;
+        if (
+          msg.includeDom &&
+          !t.discarded &&
+          t.status === "complete" &&
+          prov === "aistudio" &&
+          (!urlFilter || String(t.url || "").includes(urlFilter))
+        ) {
+          tail = await Promise.race([
+            sendToTabWithAutoInject(t.id, { type: "inspect_tail_dom" }, prov),
+            new Promise((r) => setTimeout(() => r({ timeout: true }), 2500)),
+          ]);
+        }
+        details.push({
+          id: t.id,
+          windowId: t.windowId,
+          active: Boolean(t.active),
+          discarded: Boolean(t.discarded),
+          status: t.status || "",
+          url: t.url || "",
+          title: t.title || "",
+          isDedicated: dedicatedTabIds[prov] === t.id,
+          turnCount: tabStates.get(t.id)?.turnCount || 0,
+          model: tabStates.get(t.id)?.model || "",
+          tail,
+        });
+      }
+      sendToHub({
+        type: "control_result",
+        requestId,
+        ok: true,
+        dedicatedTabIds: { ...dedicatedTabIds },
+        tabs: details,
+        state: buildStatusPayload("bridge_status"),
+      });
       return;
     }
 
