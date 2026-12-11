@@ -2400,11 +2400,12 @@
         box-sizing: border-box !important;
       }
       html[data-gb-wide-build="1"] ms-code-assistant-chat .input-container,
-      html[data-gb-wide-build="1"] [data-gb-composer-box="1"] {
+      html[data-gb-wide-build="1"] [data-gb-composer-dock="1"] {
         max-width: 800px !important;
-        width: 100% !important;
+        width: min(800px, calc(100% - 32px)) !important;
         margin-left: auto !important;
         margin-right: auto !important;
+        align-self: center !important;
         box-sizing: border-box !important;
       }
       html[data-gb-wide-build="1"] ms-code-assistant-chat .bubble {
@@ -2781,51 +2782,14 @@
         box-sizing: border-box !important;
       }
 
-      /* 1:1 gemini.414222.xyz centered 800px composer dock & single rounded prompt box */
-      html[data-gb-bridge-ui="1"] [data-gb-composer-shell="1"] {
-        width: 100% !important;
-        max-width: 100% !important;
-        margin: 0 !important;
-        padding: 0 !important;
-        background: transparent !important;
-        border: none !important;
-        box-shadow: none !important;
-        border-radius: 0 !important;
-        box-sizing: border-box !important;
-      }
-      html[data-gb-bridge-ui="1"] [data-gb-composer-dock="1"]:not([data-gb-composer-same="1"]) {
-        width: 100% !important;
-        max-width: 100% !important;
-        margin: 0 !important;
-        padding: 8px 16px 18px !important;
-        box-sizing: border-box !important;
-        background: var(--gb-page-canvas) !important;
-        border: none !important;
-        box-shadow: none !important;
-        border-radius: 0 !important;
-        display: flex !important;
-        flex-direction: column !important;
-        align-items: center !important;
-      }
-      html[data-gb-bridge-ui="1"] [data-gb-composer-box="1"] {
-        width: 100% !important;
+      /* 1:1 gemini.414222.xyz centered 800px composer (shrink outer dock itself — never nest a second box!) */
+      html[data-gb-bridge-ui="1"] [data-gb-composer-dock="1"] {
+        width: min(800px, calc(100% - 32px)) !important;
         max-width: 800px !important;
         margin-left: auto !important;
         margin-right: auto !important;
-        border-radius: 24px !important;
-        background: var(--gb-page-composer) !important;
-        box-shadow: var(--gb-page-composer-shadow) !important;
-        border: none !important;
+        align-self: center !important;
         box-sizing: border-box !important;
-        transition: box-shadow 0.18s ease, background 0.14s ease !important;
-      }
-      html[data-gb-bridge-ui="1"] [data-gb-composer-box="1"][data-gb-composer-same="1"] {
-        width: calc(100% - 32px) !important;
-        max-width: 800px !important;
-        margin: 8px auto 18px !important;
-      }
-      html[data-gb-bridge-ui="1"] [data-gb-composer-box="1"]:focus-within {
-        box-shadow: var(--gb-page-composer-shadow-focus) !important;
       }
 
       html[data-gb-bridge-ui="1"] ms-code-assistant-chat .turn-container[data-gb-stage-mounted="1"] > :not(#gb-bridge-chat-stage),
@@ -5302,19 +5266,6 @@
     } catch (_) {}
   }
 
-  function isElementVisuallyStyledBox(el) {
-    try {
-      const st = window.getComputedStyle(el);
-      const rad = parseFloat(st.borderTopLeftRadius || st.borderRadius || "0");
-      const bg = String(st.backgroundColor || "");
-      const hasOpaqueBg = Boolean(bg && bg !== "transparent" && bg !== "rgba(0, 0, 0, 0)");
-      const bw = parseFloat(st.borderTopWidth || "0") + parseFloat(st.borderLeftWidth || "0");
-      return rad >= 10 || (hasOpaqueBg && bw > 0) || (rad >= 6 && hasOpaqueBg);
-    } catch (_) {
-      return false;
-    }
-  }
-
   function syncBridgeComposerLayout(mode, host, theme) {
     try {
       const root = document.documentElement;
@@ -5329,76 +5280,22 @@
           ? document.querySelector("ms-code-assistant-chat") || document.body
           : document.querySelector("ms-playground, main") || document.body;
 
-      // Build ancestor chain from innermost (input.parentElement) to outermost (just below common ancestor with host)
-      const chain = [];
+      // Walk up to the OUTERMOST composer dock (direct child below the common ancestor with host/.turn-container)
+      // and constrain THAT single container to 800px centered so native rounded borders & glow shrink cleanly with it.
+      let dockEl = null;
       let cur = input.parentElement;
       while (cur && cur !== boundary && cur !== document.body && cur !== document.documentElement) {
         if (host && (cur === host || cur.contains(host))) break;
-        chain.push(cur);
+        dockEl = cur;
         cur = cur.parentElement;
       }
-      if (chain.length === 0) return;
-
-      const dockEl = chain[chain.length - 1];
-      // Pick the OUTERMOST visually styled rounded box in the chain so we shrink AI Studio's actual pill
-      // instead of nesting a second 800px box inside a full-width native pill!
-      let boxIdx = -1;
-      for (let i = chain.length - 1; i >= 0; i--) {
-        const el = chain[i];
-        if (
-          isElementVisuallyStyledBox(el) ||
-          el.matches(
-            ".prompt-box, .prompt-box-container, .input-container, .prompt-input-container, .chat-input-container, .composer-container, ms-prompt-box, ms-prompt-input-wrapper, ms-applet-generator-form"
-          )
-        ) {
-          boxIdx = i;
-          break;
-        }
-      }
-      if (boxIdx === -1) boxIdx = chain.length - 1;
-      const boxEl = chain[boxIdx];
-      const isSame = dockEl === boxEl;
-
-      // Any intermediate wrapper strictly between dockEl and boxEl must be transparent/borderless
-      const shellSet = new Set();
-      for (let i = boxIdx + 1; i < chain.length - 1; i++) {
-        shellSet.add(chain[i]);
-      }
+      if (!dockEl) return;
 
       document.querySelectorAll("[data-gb-composer-dock]").forEach((el) => {
-        if (el !== dockEl) {
-          el.removeAttribute("data-gb-composer-dock");
-          el.removeAttribute("data-gb-composer-same");
-        }
+        if (el !== dockEl) el.removeAttribute("data-gb-composer-dock");
       });
-      document.querySelectorAll("[data-gb-composer-box]").forEach((el) => {
-        if (el !== boxEl) {
-          el.removeAttribute("data-gb-composer-box");
-          el.removeAttribute("data-gb-composer-same");
-        }
-      });
-      document.querySelectorAll("[data-gb-composer-shell]").forEach((el) => {
-        if (!shellSet.has(el)) el.removeAttribute("data-gb-composer-shell");
-      });
-
-      for (const sh of shellSet) {
-        if (sh.getAttribute("data-gb-composer-shell") !== "1") {
-          sh.setAttribute("data-gb-composer-shell", "1");
-        }
-      }
       if (dockEl.getAttribute("data-gb-composer-dock") !== "1") {
         dockEl.setAttribute("data-gb-composer-dock", "1");
-      }
-      if (boxEl.getAttribute("data-gb-composer-box") !== "1") {
-        boxEl.setAttribute("data-gb-composer-box", "1");
-      }
-      if (isSame) {
-        if (boxEl.getAttribute("data-gb-composer-same") !== "1") {
-          boxEl.setAttribute("data-gb-composer-same", "1");
-        }
-      } else {
-        dockEl.removeAttribute("data-gb-composer-same");
-        boxEl.removeAttribute("data-gb-composer-same");
       }
     } catch (_) {}
   }
