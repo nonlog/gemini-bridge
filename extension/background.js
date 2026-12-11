@@ -118,6 +118,46 @@ const tabStates = new Map();
 const pendingTurnOutbox = [];
 // Map<requestId, { resolve, timer }> for native_user_submit -> native_submit_ack handshake
 const pendingNativeSubmits = new Map();
+// Latest active run reported by Hub over /ws/extension so Bridge UI never false-alarms while tools execute
+let hubActiveRun = null;
+
+function hubRunForTab(run, tabId, tabUrl) {
+  if (!run || typeof run !== "object") return null;
+  if (typeof run.targetTabId === "number" && typeof tabId === "number" && run.targetTabId === tabId) {
+    return run;
+  }
+  const runKey = canonicalSessionKeyBg(run.aistudioUrl || "");
+  const tabKey = canonicalSessionKeyBg(tabUrl || "");
+  if (runKey && tabKey && runKey === tabKey) {
+    return run;
+  }
+  if (!run.targetTabId && !runKey && typeof tabId === "number") {
+    const prov = run.provider === "gemini" ? "gemini" : "aistudio";
+    if (tabId === activeTurnTabId || tabId === lastActiveTabByProvider[prov]) {
+      return run;
+    }
+  }
+  return null;
+}
+
+function notifyTabsHubRunState() {
+  chrome.tabs
+    .query({ url: ALL_PROVIDER_MATCHES })
+    .then((tabs) => {
+      for (const t of tabs) {
+        if (t.id) {
+          chrome.tabs
+            .sendMessage(t.id, {
+              type: "hub_run_state",
+              wsConnected,
+              hubActiveRun: hubRunForTab(hubActiveRun, t.id, t.url || ""),
+            })
+            .catch(() => {});
+        }
+      }
+    })
+    .catch(() => {});
+}
 
 function canonicalSessionKeyBg(rawUrl) {
   if (!rawUrl || typeof rawUrl !== "string") return "";
@@ -1766,6 +1806,12 @@ async function handleHubMessage(msg) {
     return;
   }
 
+  if (msg.type === "hub_run_state") {
+    hubActiveRun = msg.activeRun && typeof msg.activeRun === "object" ? msg.activeRun : null;
+    notifyTabsHubRunState();
+    return;
+  }
+
   if (msg.type === "sync_account_prefs") {
     if (msg.defaultAccountEmail !== undefined) {
       settings.defaultAccountEmail = String(msg.defaultAccountEmail || "").trim().toLowerCase();
@@ -1969,6 +2015,7 @@ function notifyTabsConnectionState() {
               type: "hub_connection_changed",
               wsConnected,
               directIntercept: settings.directIntercept,
+              hubActiveRun: hubRunForTab(hubActiveRun, t.id, t.url || ""),
             })
             .catch(() => {});
         }
@@ -1998,6 +2045,7 @@ async function connectHub() {
       ws = null;
     }
     wsConnected = false;
+    hubActiveRun = null;
     updateBadge();
     notifyTabsConnectionState();
     return;
@@ -2084,6 +2132,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       ok: true,
       wsConnected,
       directIntercept: settings.directIntercept,
+      hubActiveRun: hubRunForTab(hubActiveRun, sender.tab.id, msg.url || sender.tab.url || ""),
     });
     return false;
   }

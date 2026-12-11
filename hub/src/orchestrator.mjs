@@ -1185,6 +1185,7 @@ export class BridgeOrchestrator {
           pendingQueue: this._stripLargeDataUrlsForCheckpoint(this.pendingQueue),
         });
       }
+      this._syncRunStateToExtension();
       return;
     }
     this.db.setActiveRunCheckpoint({
@@ -1201,6 +1202,7 @@ export class BridgeOrchestrator {
       pendingQueue: this._stripLargeDataUrlsForCheckpoint(this.pendingQueue),
       ...extra,
     });
+    this._syncRunStateToExtension();
   }
 
   getQueueSnapshot() {
@@ -1305,18 +1307,31 @@ export class BridgeOrchestrator {
 
   getActiveRun() {
     if (!this.activeRun) return null;
+    const conv = this.activeRun.conversationId ? this.db.getConversation?.(this.activeRun.conversationId) : null;
     return {
       conversationId: this.activeRun.conversationId,
       provider: this.activeRun.provider || "aistudio",
+      targetTabId: typeof this.activeRun.targetTabId === "number" ? this.activeRun.targetTabId : null,
+      aistudioUrl: conv?.aistudio_url || "",
       requestId: this.activeRun.requestId,
       round: this.activeRun.round,
       maxToolRounds: this.activeRun.maxToolRounds || DEFAULT_MAX_TOOL_ROUNDS,
       phase: this.activeRun.phase || "thinking",
+      activeTools: Array.isArray(this.activeRun.activeTools) ? this.activeRun.activeTools : [],
       startedAt: this.activeRun.startedAt,
       reconnecting: Boolean(this.activeRun.reconnecting),
       steerCount: this.pendingSteers.length,
       queueCount: this.pendingQueue.length,
     };
+  }
+
+  _syncRunStateToExtension() {
+    try {
+      this.sendToExtension?.({
+        type: "hub_run_state",
+        activeRun: this.getActiveRun(),
+      });
+    } catch (_) {}
   }
 
   onExtensionStream(msg) {
@@ -1508,6 +1523,7 @@ export class BridgeOrchestrator {
     if (!conv) {
       this.activeRun = null;
       this.db.setActiveRunCheckpoint?.(null);
+      this._syncRunStateToExtension();
       return;
     }
     const convProvider = cp.provider === "gemini" ? "gemini" : "aistudio";
@@ -1542,6 +1558,7 @@ export class BridgeOrchestrator {
       const errMsg = err instanceof Error ? err.message : String(err);
       this.activeRun = null;
       this.db.setActiveRunCheckpoint?.(null);
+      this._syncRunStateToExtension();
       this.broadcastToClients({ type: "run_finished", conversationId, error: errMsg });
       this._drainNextQueuedRun();
     }
@@ -1659,6 +1676,7 @@ export class BridgeOrchestrator {
     const requestId = "req-" + crypto.randomUUID();
     if (this.activeRun) {
       this.activeRun.requestId = requestId;
+      this.activeRun.activeTools = [];
       if (this.activeRun.phase !== "synthesizing" && this.activeRun.phase !== "compacting") {
         this.activeRun.phase = "thinking";
       }
@@ -2707,6 +2725,11 @@ export class BridgeOrchestrator {
         if (calls.length > 0) {
           totalToolSteps += calls.length;
           this.activeRun.phase = "tool";
+          this.activeRun.activeTools = calls.map((c) => ({
+            id: c.id,
+            server: c.server || "bridge",
+            tool: c.tool || "json-parser",
+          }));
           this._saveRunCheckpoint();
           this.broadcastToClients({
             type: "tool_running",

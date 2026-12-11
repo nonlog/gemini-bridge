@@ -20,7 +20,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HUB_ROOT = path.resolve(__dirname, "..");
 const PUBLIC_DIR = path.join(HUB_ROOT, "public");
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(HUB_ROOT, "data"));
-export const HUB_VERSION = "3.12.9";
+export const HUB_VERSION = "3.12.10";
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -269,6 +269,13 @@ export async function createHubServer(options = {}) {
       type: "sync_account_prefs",
       defaultAccountEmail: hs.defaultAccountEmail || "",
       defaultAccountByProvider: hs.defaultAccountByProvider || {},
+    });
+  }
+
+  function syncRunStateToExtension() {
+    sendToExtension({
+      type: "hub_run_state",
+      activeRun: orchestrator.getActiveRun(),
     });
   }
 
@@ -1034,6 +1041,7 @@ export async function createHubServer(options = {}) {
       extensionState = { ...extensionState, connected: true };
       orchestrator.pauseDisconnectTimerOnUpgrade();
       syncAccountPrefsToExtension();
+      syncRunStateToExtension();
       broadcastBridgeState();
 
       conn.on("json", (msg) => {
@@ -1047,6 +1055,7 @@ export async function createHubServer(options = {}) {
           if (!connHandshakeReconciled) {
             connHandshakeReconciled = true;
             syncAccountPrefsToExtension();
+            syncRunStateToExtension();
             if (wasDisconnectedOrActive || orchestrator.pendingRequests.size > 0 || orchestrator.pendingControls.size > 0) {
               orchestrator.onExtensionReconnected(extensionState);
             }
@@ -1073,13 +1082,19 @@ export async function createHubServer(options = {}) {
             if (reqId) conn.sendJson({ type: "native_submit_ack", requestId: reqId, ok: false, error: "Prompt is empty." });
             return;
           }
-          if (orchestrator.getActiveRun()) {
+          const activeNow = orchestrator.getActiveRun();
+          if (activeNow) {
+            syncRunStateToExtension();
             if (reqId) {
+              const busyMsg =
+                activeNow.phase === "tool"
+                  ? "MCP Bridge Hub is currently executing MCP tools for this run — please wait for tool results."
+                  : "MCP Bridge Hub is currently busy with another run.";
               conn.sendJson({
                 type: "native_submit_ack",
                 requestId: reqId,
                 ok: false,
-                error: "MCP Bridge Hub is currently busy with another run.",
+                error: busyMsg,
               });
             }
             return;

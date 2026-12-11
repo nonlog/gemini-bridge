@@ -407,7 +407,42 @@ const contentHost = host<ContentHarness, Act, unknown, ContentSnap>({
 
       await h.advanceClock(2600);
       const done = h.emitted.find((e) => e.type === "turn_complete" && e.requestId === reqId);
-      return { completedPromptly: Boolean(done), fullText: done?.fullText || "" };
+
+      // Verify Bridge UI does NOT flash false-alarm "本轮工具调用尚未执行完成" while Hub is executing MCP tools
+      Object.defineProperty(doc, "hidden", { value: false, configurable: true });
+      await h.sendToContent({ type: "set_bridge_ui", enabled: true });
+      await h.sendToContent({
+        type: "hub_run_state",
+        wsConnected: true,
+        hubActiveRun: {
+          conversationId: "conv-tear",
+          provider: "aistudio",
+          requestId: reqId,
+          round: 1,
+          phase: "tool",
+          activeTools: [{ id: "c1", server: "executor", tool: "ping" }],
+          startedAt: Date.now() - 4000,
+        },
+      });
+      await h.advanceClock(300);
+      const stageDuringTool = doc.getElementById("gb-bridge-chat-stage");
+      const lastTurnDuringToolText = String(stageDuringTool?.lastElementChild?.textContent || "");
+      const falseWarningDuringTool = lastTurnDuringToolText.includes("本轮工具调用尚未执行完成");
+      const showsRunningTools = lastTurnDuringToolText.includes("Running tools");
+
+      // Clear Hub active run and confirm the interrupted warning appears once Hub is truly idle
+      await h.sendToContent({ type: "hub_run_state", wsConnected: true, hubActiveRun: null });
+      await h.advanceClock(5000);
+      const stageAfterIdle = doc.getElementById("gb-bridge-chat-stage");
+      const showsWarningAfterIdle = String(stageAfterIdle?.lastElementChild?.textContent || "").includes("本轮工具调用尚未执行完成");
+
+      return {
+        completedPromptly: Boolean(done),
+        fullText: done?.fullText || "",
+        falseWarningDuringTool,
+        showsRunningTools,
+        showsWarningAfterIdle,
+      };
     }
 
     if (a.op === "probeWithFrozenMatSelectOverlay") {
@@ -519,7 +554,14 @@ export default test<Act, Record<string, never>, { dom: typeof contentHost }>({
       }
     }
     if (sent.action.op === "finishTurnHiddenTabFrozenLoader") {
-      const r = rawReply as { noop?: boolean; completedPromptly?: boolean; fullText?: string };
+      const r = rawReply as {
+        noop?: boolean;
+        completedPromptly?: boolean;
+        fullText?: string;
+        falseWarningDuringTool?: boolean;
+        showsRunningTools?: boolean;
+        showsWarningAfterIdle?: boolean;
+      };
       if (!r.noop) {
         assert(
           Boolean(r.completedPromptly),
@@ -529,6 +571,16 @@ export default test<Act, Record<string, never>, { dom: typeof contentHost }>({
         assert(
           String(r.fullText || "").includes(CALL_OPEN),
           "completed-turn-preserves-mcp-call"
+        );
+        assert(
+          !r.falseWarningDuringTool && Boolean(r.showsRunningTools),
+          "no-false-interrupted-warning-while-hub-executes-tools",
+          `Unexpected stage state during Hub tool execution: falseWarning=${r.falseWarningDuringTool}, showsRunningTools=${r.showsRunningTools}`
+        );
+        assert(
+          Boolean(r.showsWarningAfterIdle),
+          "shows-interrupted-warning-only-after-hub-idle",
+          "Expected interrupted warning once Hub cleared activeRun while @@MCP-CALL@@ remained unexecuted"
         );
       }
     }

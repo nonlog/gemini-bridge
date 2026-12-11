@@ -92,6 +92,38 @@
   let foldObserver = null;
   let lastNativeUserDraft = "";
   let nativeDispatchPending = false;
+  let hubActiveRun = null;
+  let hubStatusSynced = false;
+  const contentBootedAt = Date.now();
+  let mcpHandoffGraceUntil = 0;
+  let mcpHandoffGraceTimer = null;
+
+  function serializeHubRunKey(run) {
+    if (!run || typeof run !== "object") return "";
+    const tools = Array.isArray(run.activeTools)
+      ? run.activeTools.map((t) => `${t?.server || ""}.${t?.tool || ""}`).join(",")
+      : "";
+    return `${run.conversationId || ""}|${run.requestId || ""}|${run.round || 0}|${run.phase || ""}|${tools}`;
+  }
+
+  function applyHubActiveRunUpdate(nextRun) {
+    hubStatusSynced = true;
+    const normalized = nextRun && typeof nextRun === "object" ? nextRun : null;
+    if (normalized) {
+      mcpHandoffGraceUntil = 0;
+      if (mcpHandoffGraceTimer) {
+        clearTimeout(mcpHandoffGraceTimer);
+        mcpHandoffGraceTimer = null;
+      }
+    }
+    const prevKey = serializeHubRunKey(hubActiveRun);
+    const nextKey = serializeHubRunKey(normalized);
+    hubActiveRun = normalized;
+    if (prevKey !== nextKey) {
+      updateFloatingBar();
+      scheduleDomMasking();
+    }
+  }
 
   chrome.storage?.local?.get(["cachedAppsModel", "wideBuildChat", "bridgeChatUi"], (res) => {
     if (res?.cachedAppsModel) {
@@ -4988,24 +5020,28 @@
         }
 
         // If this is the trailing assistant message and its @@MCP-CALL@@ hasn't received @@MCP-RESULT@@:
-        // - While live, show pending tool call(s) with a live spinner inside the step group.
+        // - While live (or briefly awaiting initial Hub run sync right after page load), show pending tool call(s) with a live spinner inside the step group.
         // - If settled (e.g. an interrupted historical turn), show them as interrupted steps so they never vanish silently.
         if (isTailItem) {
           const pCalls = Array.isArray(item.meta?.parsedCalls) ? item.meta.parsedCalls : [];
+          const awaitingInitialHubSync = Boolean(
+            !isLiveTurn && pageTokenInfo?.isLastTurn && wsConnected && !hubStatusSynced && Date.now() - contentBootedAt < 2500
+          );
+          const treatCallsAsRunning = Boolean(isLiveTurn || awaitingInitialHubSync);
           if (pCalls.length > 0) {
             // Always flush any completed step group from the preceding round so trailing live/interrupted calls never merge into it!
             flushStepGroup();
             for (const pc of pCalls) {
               nSteps += 1;
               pendingStepGroup.push({
-                key: `${isLiveTurn ? "live" : "interrupted"}-${pc.id}`,
+                key: `${treatCallsAsRunning ? "live" : "interrupted"}-${pc.id}`,
                 server: pc.server || "mcp",
                 tool: pc.tool || "call",
                 arguments: pc.arguments || {},
-                output: isLiveTurn ? "" : "Interrupted before MCP tool execution — send \"继续\" to resume.",
-                ok: isLiveTurn,
+                output: treatCallsAsRunning ? "" : "Interrupted before MCP tool execution — send \"继续\" to resume.",
+                ok: treatCallsAsRunning,
                 durationMs: 0,
-                running: Boolean(isLiveTurn),
+                running: treatCallsAsRunning,
               });
             }
             if (isLiveTurn) {
@@ -5039,8 +5075,12 @@
     const finalMdText = finalAssistantMsg
       ? stripStageMcpCallFences(finalAssistantMsg.content || finalAssistantMsg.meta?.cleanProse || "")
       : "";
+    const awaitingInitialHubSyncForTail = Boolean(
+      !isLiveTurn && pageTokenInfo?.isLastTurn && wsConnected && !hubStatusSynced && Date.now() - contentBootedAt < 2500
+    );
     const hasTrailingUnexecutedCalls = Boolean(
       !isLiveTurn &&
+        !awaitingInitialHubSyncForTail &&
         lastItem?.role === "assistant" &&
         Array.isArray(lastItem.meta?.parsedCalls) &&
         lastItem.meta.parsedCalls.length > 0
@@ -5059,7 +5099,7 @@
 
       let headInner = "";
       if (isLiveTurn) {
-        const startedAt = activeRun?.startedAt || liveTurnStartedAt || Date.now();
+        const startedAt = activeRun?.startedAt || pageTokenInfo?.hubActiveRun?.startedAt || liveTurnStartedAt || Date.now();
         const elapsedStr =
           pageTokenInfo?.nativeRunningText ||
           `Running for ${fmtStageWorkDuration(Math.max(1000, Date.now() - startedAt))}`;
@@ -5103,7 +5143,22 @@
       }
 
       if (isLiveTurn) {
-        const liveVerb = pageTokenInfo?.nativeStatusVerb || "Thinking";
+        const hubPhase = pageTokenInfo?.hubActiveRun?.phase || "";
+        const hubTools = Array.isArray(pageTokenInfo?.hubActiveRun?.activeTools)
+          ? pageTokenInfo.hubActiveRun.activeTools
+          : [];
+        if (!livePhaseSuffix && hubPhase === "tool" && hubTools.length > 0) {
+          livePhaseSuffix = hubTools.map((c) => `${c.server}.${c.tool}`).join(", ");
+        }
+        const liveVerb =
+          pageTokenInfo?.nativeStatusVerb ||
+          (hubPhase === "tool"
+            ? "Running tools"
+            : hubPhase === "compacting"
+              ? "Compacting"
+              : hubPhase === "synthesizing"
+                ? "Synthesizing"
+                : "Thinking");
         modelNodes.push(`
           <div class="gb-live-thinking-row">
             ${GB_GEMINI_SPINNER_SVG}
@@ -5217,7 +5272,7 @@
     });
   }
 
-  function computeTurnSignature(turn, turnIdx, isLiveTurn, theme, defaultModel, nativeLiveMeta) {
+  function computeTurnSignature(turn, turnIdx, isLiveTurn, theme, defaultModel, nativeLiveMeta, activeHubRun = null) {
     const u = turn.userMsg;
     const itemSigs = (turn.items || []).map((it) =>
       [
@@ -5234,11 +5289,12 @@
         (it.meta?.images || []).length,
       ].join(":")
     );
-    const liveOrigin = activeRun?.startedAt || liveTurnStartedAt || Date.now();
+    const liveOrigin = activeRun?.startedAt || activeHubRun?.startedAt || liveTurnStartedAt || Date.now();
     const liveBucket = isLiveTurn ? Math.floor((Date.now() - liveOrigin) / 500) : 0;
+    const hubRunSig = isLiveTurn ? serializeHubRunKey(activeHubRun) : hubStatusSynced ? "HS" : "HU";
     const liveMetaSig = isLiveTurn
-      ? `${nativeLiveMeta?.runningText || ""}:${nativeLiveMeta?.statusVerb || ""}`
-      : "";
+      ? `${nativeLiveMeta?.runningText || ""}:${nativeLiveMeta?.statusVerb || ""}:${hubRunSig}`
+      : hubRunSig;
     return [
       turnIdx,
       isLiveTurn ? `L${liveBucket}:${liveMetaSig}` : "S",
@@ -5408,14 +5464,18 @@
         stage.setAttribute("data-gb-theme", theme);
       }
 
+      const activeHubRun = wsConnected && hubActiveRun ? hubActiveRun : null;
+      const inMcpHandoffGrace = Boolean(wsConnected && mcpHandoffGraceUntil > Date.now());
       const isGeneratingNow = Boolean(
         nativeDispatchPending ||
           activeRun ||
+          activeHubRun ||
+          inMcpHandoffGrace ||
           hasStopControl(mode) ||
           (mode === "chat" && !isChatRunButtonIdle())
       );
       if (isGeneratingNow) {
-        if (!liveTurnStartedAt) liveTurnStartedAt = activeRun?.startedAt || Date.now();
+        if (!liveTurnStartedAt) liveTurnStartedAt = activeRun?.startedAt || activeHubRun?.startedAt || Date.now();
         if (!liveStageTickTimer) {
           liveStageTickTimer = setInterval(() => {
             if (!isInstanceAlive() || !bridgeChatUi) {
@@ -5451,7 +5511,7 @@
       for (let idx = 0; idx < turns.length; idx++) {
         const turn = turns[idx];
         const isLiveTurn = Boolean(isGeneratingNow && idx === lastTurnIdx);
-        const sig = computeTurnSignature(turn, idx, isLiveTurn, theme, defaultModel, nativeLiveMeta);
+        const sig = computeTurnSignature(turn, idx, isLiveTurn, theme, defaultModel, nativeLiveMeta, activeHubRun);
 
         let article = stage.children[idx];
         if (!article || article.tagName !== "ARTICLE") {
@@ -5475,6 +5535,7 @@
             tokenText: tok.tokenText,
             nativeRunningText: nativeLiveMeta?.runningText || "",
             nativeStatusVerb: nativeLiveMeta?.statusVerb || "",
+            hubActiveRun: activeHubRun,
           });
           setStageTrustedHtml(article, innerHtml);
           article.setAttribute("data-turn-sig", sig);
@@ -6040,6 +6101,11 @@
             if (typeof res.directIntercept === "boolean") {
               directIntercept = res.directIntercept;
             }
+            if ("hubActiveRun" in res) {
+              applyHubActiveRunUpdate(res.hubActiveRun || null);
+            } else {
+              hubStatusSynced = true;
+            }
             updateFloatingBar();
           }
         }
@@ -6552,6 +6618,14 @@
           });
         }
         rememberCompletedTurn(requestId, completePayload);
+        if (wsConnected && /@@MCP-CALL@@/i.test(completePayload.fullText || "")) {
+          mcpHandoffGraceUntil = Date.now() + 4500;
+          if (mcpHandoffGraceTimer) clearTimeout(mcpHandoffGraceTimer);
+          mcpHandoffGraceTimer = setTimeout(() => {
+            mcpHandoffGraceTimer = null;
+            if (isInstanceAlive()) scheduleDomMasking();
+          }, 4600);
+        }
         updateFloatingBar();
         chrome.runtime.sendMessage(completePayload);
         pushStatusToBackground();
@@ -6680,7 +6754,16 @@
     if (typeof msg.wsConnected === "boolean") wsConnected = msg.wsConnected;
     if (typeof msg.directIntercept === "boolean") directIntercept = msg.directIntercept;
 
+    if (msg.type === "hub_run_state") {
+      applyHubActiveRunUpdate(msg.hubActiveRun || null);
+      sendResponse({ ok: true });
+      return false;
+    }
+
     if (msg.type === "hub_connection_changed") {
+      if ("hubActiveRun" in msg) {
+        applyHubActiveRunUpdate(msg.hubActiveRun || null);
+      }
       updateFloatingBar();
       sendResponse({ ok: true });
       return false;
