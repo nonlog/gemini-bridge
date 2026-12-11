@@ -20,7 +20,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HUB_ROOT = path.resolve(__dirname, "..");
 const PUBLIC_DIR = path.join(HUB_ROOT, "public");
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(HUB_ROOT, "data"));
-export const HUB_VERSION = "3.12.10";
+export const HUB_VERSION = "3.12.11";
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -1085,6 +1085,22 @@ export async function createHubServer(options = {}) {
           const activeNow = orchestrator.getActiveRun();
           if (activeNow) {
             syncRunStateToExtension();
+            const convForUrl = msg.url ? db.findConversationByAiStudioUrl(msg.url) : null;
+            const targetConvId = convForUrl?.id || activeNow.conversationId;
+            if (targetConvId && !/^\/compact(?:\s|$)/i.test(text)) {
+              const enq = orchestrator.enqueueMidRunMessage(targetConvId, text, "steer");
+              if (reqId) {
+                conn.sendJson({
+                  type: "native_submit_ack",
+                  requestId: reqId,
+                  ok: true,
+                  conversationId: targetConvId,
+                  steered: enq.mode === "steer",
+                  queued: enq.mode === "queue",
+                });
+              }
+              return;
+            }
             if (reqId) {
               const busyMsg =
                 activeNow.phase === "tool"

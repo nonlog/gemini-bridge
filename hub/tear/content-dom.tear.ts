@@ -427,14 +427,16 @@ const contentHost = host<ContentHarness, Act, unknown, ContentSnap>({
       await h.advanceClock(300);
       const stageDuringTool = doc.getElementById("gb-bridge-chat-stage");
       const lastTurnDuringToolText = String(stageDuringTool?.lastElementChild?.textContent || "");
-      const falseWarningDuringTool = lastTurnDuringToolText.includes("本轮工具调用尚未执行完成");
+      const falseWarningDuringTool =
+        lastTurnDuringToolText.includes("本轮工具调用已中断") ||
+        lastTurnDuringToolText.includes("本轮工具调用尚未执行完成");
       const showsRunningTools = lastTurnDuringToolText.includes("Running tools");
 
       // Clear Hub active run and confirm the interrupted warning appears once Hub is truly idle
       await h.sendToContent({ type: "hub_run_state", wsConnected: true, hubActiveRun: null });
       await h.advanceClock(5000);
       const stageAfterIdle = doc.getElementById("gb-bridge-chat-stage");
-      const showsWarningAfterIdle = String(stageAfterIdle?.lastElementChild?.textContent || "").includes("本轮工具调用尚未执行完成");
+      const showsWarningAfterIdle = String(stageAfterIdle?.lastElementChild?.textContent || "").includes("Hub 当前空闲");
 
       return {
         completedPromptly: Boolean(done),

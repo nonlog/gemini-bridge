@@ -1801,6 +1801,8 @@ async function handleHubMessage(msg) {
         ok: Boolean(msg.ok),
         error: msg.error || "",
         conversationId: msg.conversationId || "",
+        steered: Boolean(msg.steered),
+        queued: Boolean(msg.queued),
       });
     }
     return;
@@ -2219,7 +2221,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return false;
     }
     // If this same tab previously had an active run before an F5 page reload, abort the stale run on Hub first
-    if (activeTurnRequestId && (tabId === activeTurnTabId || (activeTurnTabId && !tabStates.has(activeTurnTabId)))) {
+    // (Skip aborting when user is intentionally steering/queueing a mid-run message!)
+    if (!msg.midRunSteer && activeTurnRequestId && (tabId === activeTurnTabId || (activeTurnTabId && !tabStates.has(activeTurnTabId)))) {
       const staleReqId = activeTurnRequestId;
       const staleProv = activeTurnProvider || prov;
       stopActiveTurnTicker();

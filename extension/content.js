@@ -234,7 +234,9 @@
         document
           .querySelectorAll("[data-gb-stage-mounted]")
           .forEach((el) => el.removeAttribute("data-gb-stage-mounted"));
-        clearBridgeComposerAttrs();
+        if (!wideBuildChat) {
+          clearBridgeComposerAttrs();
+        }
         if (liveStageTickTimer) {
           clearInterval(liveStageTickTimer);
           liveStageTickTimer = null;
@@ -5020,14 +5022,14 @@
         }
 
         // If this is the trailing assistant message and its @@MCP-CALL@@ hasn't received @@MCP-RESULT@@:
-        // - While live (or briefly awaiting initial Hub run sync right after page load), show pending tool call(s) with a live spinner inside the step group.
-        // - If settled (e.g. an interrupted historical turn), show them as interrupted steps so they never vanish silently.
+        // - While live, or while Hub connection/status is still syncing, show pending tool call(s) with a live spinner so we never false-alarm.
+        // - Only when Hub is connected, synced, and confirmed idle, show them as interrupted steps.
         if (isTailItem) {
           const pCalls = Array.isArray(item.meta?.parsedCalls) ? item.meta.parsedCalls : [];
-          const awaitingInitialHubSync = Boolean(
-            !isLiveTurn && pageTokenInfo?.isLastTurn && wsConnected && !hubStatusSynced && Date.now() - contentBootedAt < 2500
+          const awaitingHubTruth = Boolean(
+            !isLiveTurn && pageTokenInfo?.isLastTurn && (!wsConnected || !hubStatusSynced)
           );
-          const treatCallsAsRunning = Boolean(isLiveTurn || awaitingInitialHubSync);
+          const treatCallsAsRunning = Boolean(isLiveTurn || awaitingHubTruth);
           if (pCalls.length > 0) {
             // Always flush any completed step group from the preceding round so trailing live/interrupted calls never merge into it!
             flushStepGroup();
@@ -5038,7 +5040,7 @@
                 server: pc.server || "mcp",
                 tool: pc.tool || "call",
                 arguments: pc.arguments || {},
-                output: treatCallsAsRunning ? "" : "Interrupted before MCP tool execution — send \"继续\" to resume.",
+                output: treatCallsAsRunning ? "" : "Hub is idle — interrupted before MCP tool execution. Send \"继续\" to resume.",
                 ok: treatCallsAsRunning,
                 durationMs: 0,
                 running: treatCallsAsRunning,
@@ -5075,16 +5077,17 @@
     const finalMdText = finalAssistantMsg
       ? stripStageMcpCallFences(finalAssistantMsg.content || finalAssistantMsg.meta?.cleanProse || "")
       : "";
-    const awaitingInitialHubSyncForTail = Boolean(
-      !isLiveTurn && pageTokenInfo?.isLastTurn && wsConnected && !hubStatusSynced && Date.now() - contentBootedAt < 2500
+    const awaitingHubTruthForTail = Boolean(
+      !isLiveTurn && pageTokenInfo?.isLastTurn && (!wsConnected || !hubStatusSynced)
     );
-    const hasTrailingUnexecutedCalls = Boolean(
+    const hasTrailingCalls = Boolean(
       !isLiveTurn &&
-        !awaitingInitialHubSyncForTail &&
         lastItem?.role === "assistant" &&
         Array.isArray(lastItem.meta?.parsedCalls) &&
         lastItem.meta.parsedCalls.length > 0
     );
+    const hasTrailingUnexecutedCalls = Boolean(hasTrailingCalls && !awaitingHubTruthForTail);
+    const hasTrailingAwaitingHubSync = Boolean(hasTrailingCalls && awaitingHubTruthForTail);
     const finalImages = Array.isArray(finalAssistantMsg?.meta?.images) ? finalAssistantMsg.meta.images : [];
 
     const modelNodes = [];
@@ -5177,9 +5180,13 @@
               .join("")}</div>`
           : "";
       modelNodes.push(`<div class="gb-turn-final-prose gb-prose">${renderStageMarkdown(finalMdText)}${imgHtml}</div>`);
+    } else if (hasTrailingAwaitingHubSync) {
+      modelNodes.push(
+        `<div class="gb-turn-final-prose gb-prose"><p>⏳ <strong>正在同步 Hub 执行状态…</strong>（若 Hub 仍在后台执行工具会自动继续，无需发送 <strong>继续</strong>）</p></div>`
+      );
     } else if (hasTrailingUnexecutedCalls) {
       modelNodes.push(
-        `<div class="gb-turn-final-prose gb-prose"><p>⚠️ <strong>本轮工具调用尚未执行完成</strong> — 直接发送 <strong>继续</strong> 即可接着执行上述工具。</p></div>`
+        `<div class="gb-turn-final-prose gb-prose"><p>⚠️ <strong>Hub 当前空闲（无进行中的工具执行）</strong> — 本轮工具调用已中断，发送 <strong>继续</strong> 可恢复执行。</p></div>`
       );
     }
 
@@ -5289,15 +5296,15 @@
         (it.meta?.images || []).length,
       ].join(":")
     );
-    const liveOrigin = activeRun?.startedAt || activeHubRun?.startedAt || liveTurnStartedAt || Date.now();
-    const liveBucket = isLiveTurn ? Math.floor((Date.now() - liveOrigin) / 500) : 0;
-    const hubRunSig = isLiveTurn ? serializeHubRunKey(activeHubRun) : hubStatusSynced ? "HS" : "HU";
+    const hubRunSig = isLiveTurn
+      ? serializeHubRunKey(activeHubRun)
+      : `${wsConnected ? "WC" : "WD"}:${hubStatusSynced ? "HS" : "HU"}`;
     const liveMetaSig = isLiveTurn
-      ? `${nativeLiveMeta?.runningText || ""}:${nativeLiveMeta?.statusVerb || ""}:${hubRunSig}`
+      ? `${nativeLiveMeta?.statusVerb || ""}:${hubRunSig}`
       : hubRunSig;
     return [
       turnIdx,
-      isLiveTurn ? `L${liveBucket}:${liveMetaSig}` : "S",
+      isLiveTurn ? `L:${liveMetaSig}` : "S",
       theme,
       defaultModel,
       turn.isCompactionTurn ? `C:${String(turn.compactMsg?.content || "").length}` : "",
@@ -5413,9 +5420,14 @@
   function syncBridgeChatStage() {
     try {
       applyBridgeUiModeDom();
-      if (!bridgeChatUi) return false;
-
       const mode = detectMode();
+      if (!bridgeChatUi) {
+        if (wideBuildChat && mode === "apps" && document.querySelector("ms-code-assistant-chat")) {
+          syncBridgeComposerLayout(mode, findStageHostContainer(mode), detectStageTheme());
+        }
+        return false;
+      }
+
       if (mode !== "apps" && mode !== "chat") return false;
       if (mode === "apps" && !APPS_CONCRETE_RE.test(location.pathname) && !document.querySelector("ms-code-assistant-chat")) {
         return false;
@@ -5540,6 +5552,19 @@
           setStageTrustedHtml(article, innerHtml);
           article.setAttribute("data-turn-sig", sig);
           if (isLiveTurn) didMutateLive = true;
+        } else if (isLiveTurn) {
+          // Update ONLY the elapsed timer text in-place so the SVG spinner animation never resets/stutters!
+          const timerEl = article.querySelector(".gb-tw-live-timer");
+          if (timerEl) {
+            const startedAt = activeRun?.startedAt || activeHubRun?.startedAt || liveTurnStartedAt || Date.now();
+            const elapsedStr =
+              nativeLiveMeta?.runningText ||
+              `Running for ${fmtStageWorkDuration(Math.max(1000, Date.now() - startedAt))}`;
+            const nextTimerText = `· ${elapsedStr}`;
+            if (timerEl.textContent !== nextTimerText) {
+              timerEl.textContent = nextTimerText;
+            }
+          }
         }
       }
 
@@ -5697,9 +5722,8 @@
       cleanupInstance();
       return { ok: false, error: "Extension reloaded — please retry." };
     }
-    if (nativeDispatchPending || activeRun || hasStopControl()) {
-      showBridgeToast("A generation is already running on this tab.", "warn");
-      return { ok: false, error: "A generation is already running on this tab." };
+    if (nativeDispatchPending) {
+      return { ok: false, error: "Dispatch already in progress." };
     }
     const mode = detectMode();
     const input = findComposerInput(mode);
@@ -5717,13 +5741,22 @@
     }
 
     const isCompactCmd = /^\/compact(?:\s|$)/i.test(draft);
+    const isMidRun = Boolean(activeRun || (wsConnected && hubActiveRun) || hasStopControl(mode));
+    if (isCompactCmd && isMidRun) {
+      showBridgeToast("当前任务执行中，请等本轮完成后再执行 /compact。", "warn");
+      return { ok: false, error: "Cannot compact while a run is active." };
+    }
     nativeDispatchPending = true;
-    lastNativeUserDraft = isCompactCmd ? "" : draft;
+    lastNativeUserDraft = isCompactCmd || isMidRun ? "" : draft;
     if (bridgeChatUi && lastNativeUserDraft) {
       syncBridgeChatStage();
     }
     showBridgeToast(
-      isCompactCmd ? "🗜️ Compacting session history into a fresh tab…" : "⚡ Connecting to MCP Bridge…",
+      isCompactCmd
+        ? "🗜️ Compacting session history into a fresh tab…"
+        : isMidRun
+          ? "⚡ 正在加入插话队列…"
+          : "⚡ Connecting to MCP Bridge…",
       "info"
     );
 
@@ -5738,10 +5771,13 @@
             title: cleanStudioDocumentTitle(),
             mode: mode === "chat" ? "chat" : "apps",
             model: detectCurrentModel(mode),
+            midRunSteer: isMidRun,
           },
           (ack) => {
             nativeDispatchPending = false;
             if (chrome.runtime.lastError || !ack || !ack.ok) {
+              lastNativeUserDraft = "";
+              if (bridgeChatUi) syncBridgeChatStage();
               const errMsg =
                 ack?.error ||
                 chrome.runtime.lastError?.message ||
@@ -5750,18 +5786,25 @@
               resolve({ ok: false, error: errMsg });
               return;
             }
-            if (isCompactCmd && input) {
+            if ((isCompactCmd || ack.steered || ack.queued) && input) {
               setComposerText(input, "");
             }
             showBridgeToast(
-              isCompactCmd ? "🗜️ Synthesizing compacted context summary…" : "⚡ Running with MCP Bridge",
+              isCompactCmd
+                ? "🗜️ Synthesizing compacted context summary…"
+                : ack.steered
+                  ? "✅ 已加入插话队列（本轮工具完成后自动发送）"
+                  : ack.queued
+                    ? "✅ 已加入排队（当前任务完成后自动发送）"
+                    : "⚡ Running with MCP Bridge",
               "info"
             );
-            resolve({ ok: true, conversationId: ack.conversationId });
+            resolve({ ok: true, conversationId: ack.conversationId, steered: Boolean(ack.steered), queued: Boolean(ack.queued) });
           }
         );
       } catch (err) {
         nativeDispatchPending = false;
+        lastNativeUserDraft = "";
         const errMsg = err instanceof Error ? err.message : String(err);
         showBridgeToast(errMsg, "err");
         resolve({ ok: false, error: errMsg });
@@ -6249,6 +6292,16 @@
       document.documentElement?.removeAttribute("data-bridge-rpc-error");
       latestRpcError = null;
 
+      const savedUserDraft = (() => {
+        try {
+          const cur = readInputDraft(input);
+          if (cur && cur.trim() && cur.trim() !== String(text || "").trim() && !/@@MCP-(?:CALL|RESULT)@@/i.test(cur)) {
+            return cur;
+          }
+        } catch (_) {}
+        return "";
+      })();
+
       isProgrammaticSubmit = true;
       let abortRpcErr = null;
       const startPathname = location.pathname;
@@ -6276,16 +6329,27 @@
 
         const attemptSubmitOnce = async (targetInput) => {
           const curMode = detectMode();
+          if (hasStopControl(curMode)) {
+            return false;
+          }
           if (curMode === "apps") {
             await dismissAppsPromoDialogIfAny();
           }
           setComposerText(targetInput, text);
           await sleep(180);
+          if (hasStopControl(curMode)) {
+            setComposerText(targetInput, savedUserDraft);
+            return false;
+          }
 
           let clicked = false;
           const maxSendWaitMs = Array.isArray(attachments) && attachments.length > 0 ? 15000 : 3200;
           const submitStart = Date.now();
           while (Date.now() - submitStart < maxSendWaitMs) {
+            if (hasStopControl(curMode)) {
+              setComposerText(targetInput, savedUserDraft);
+              return false;
+            }
             const btn = findSendButton(curMode);
             if (btn && isButtonEnabled(btn)) {
               btn.click();
@@ -6295,8 +6359,13 @@
             await sleep(140);
           }
           if (!clicked) {
+            if (hasStopControl(curMode)) {
+              setComposerText(targetInput, savedUserDraft);
+              return false;
+            }
             triggerKeyboardSubmit(targetInput, curMode);
           }
+          return true;
         };
 
         await attemptSubmitOnce(input);
@@ -6372,6 +6441,14 @@
           }
         }
       } finally {
+        if (savedUserDraft) {
+          try {
+            const liveInp = findComposerInput(detectMode()) || input;
+            if (liveInp && !readInputDraft(liveInp).trim()) {
+              setComposerText(liveInp, savedUserDraft);
+            }
+          } catch (_) {}
+        }
         setTimeout(() => {
           isProgrammaticSubmit = false;
           scheduleDomMasking();
