@@ -6,8 +6,50 @@
 //    when the AI Studio or Gemini Web tab is occluded or in the background.
 
 (() => {
-  if (window.__aistudioBridgeMainVersion === "3.5.1") return;
-  window.__aistudioBridgeMainVersion = "3.5.1";
+  if (window.__aistudioBridgeMainVersion === "3.12.0") return;
+  window.__aistudioBridgeMainVersion = "3.12.0";
+
+  if (!window.__bridgeRpcObserverHooked) {
+    window.__bridgeRpcObserverHooked = true;
+    const emitRpcError = (url, status) => {
+      const m = String(url || "").match(/MakerSuiteService\/([A-Za-z0-9_]+)/i);
+      if (!m || !(status >= 400)) return;
+      const payload = { ts: Date.now(), status: Number(status) || 0, rpc: m[1] };
+      try {
+        document.documentElement?.setAttribute("data-bridge-rpc-error", JSON.stringify(payload));
+        window.dispatchEvent(new CustomEvent("__bridge_rpc_error", { detail: payload }));
+      } catch (_) {}
+    };
+
+    if (typeof window.fetch === "function") {
+      const origFetch = window.fetch;
+      window.fetch = async function (...args) {
+        const reqUrl = typeof args[0] === "string" ? args[0] : args[0]?.url || "";
+        const res = await origFetch.apply(this, args);
+        if (res && res.status >= 400 && /MakerSuiteService\//i.test(reqUrl)) {
+          emitRpcError(reqUrl, res.status);
+        }
+        return res;
+      };
+    }
+
+    if (typeof window.XMLHttpRequest === "function") {
+      const origOpen = XMLHttpRequest.prototype.open;
+      const origSend = XMLHttpRequest.prototype.send;
+      XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+        this.__bridgeRpcUrl = typeof url === "string" ? url : String(url || "");
+        return origOpen.call(this, method, url, ...rest);
+      };
+      XMLHttpRequest.prototype.send = function (...args) {
+        if (this.__bridgeRpcUrl && /MakerSuiteService\//i.test(this.__bridgeRpcUrl)) {
+          this.addEventListener("loadend", () => {
+            if (this.status >= 400) emitRpcError(this.__bridgeRpcUrl, this.status);
+          });
+        }
+        return origSend.apply(this, args);
+      };
+    }
+  }
 
   const nativeRAF = (window.__bridgeNativeRAF || window.requestAnimationFrame).bind(window);
   const nativeCAF = (window.__bridgeNativeCAF || window.cancelAnimationFrame).bind(window);

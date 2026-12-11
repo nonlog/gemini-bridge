@@ -55,6 +55,9 @@ let reconnectTimer = null;
 let pingTimer = null;
 let activeTurnTickTimer = null;
 let activeTurnTabId = null;
+let activeTurnRequestId = null;
+let activeTurnProvider = "aistudio";
+let activeTurnPayload = null;
 let reconnectAttempt = 0;
 let wsConnected = false;
 let accountDiscoveryRunning = false;
@@ -91,12 +94,23 @@ let settings = {
   hubWsUrl: DEFAULT_WS_BASE,
   bridgeToken: DEFAULT_BRIDGE_TOKEN,
   enabled: true,
-  directIntercept: false,
+  directIntercept: true,
+  wideBuildChat: true,
+  bridgeChatUi: true,
   pinnedTabId: null,
   activeProvider: "aistudio",
   defaultAccountEmail: "",
   defaultAccountByProvider: {},
 };
+
+// Track user's most recently focused foreground AI Studio / Gemini tabs
+let lastActiveProviderTabId = null;
+const lastActiveTabByProvider = {
+  aistudio: null,
+  gemini: null,
+};
+// Track foreground tab initiating /compact or auto-compact so new_session navigates that tab in-place
+let pendingForegroundSessionTab = null;
 
 // Map<tabId, TabBridgeState>
 const tabStates = new Map();
@@ -205,6 +219,8 @@ async function loadSettings() {
     "bridgeToken",
     "enabled",
     "directIntercept",
+    "wideBuildChat",
+    "bridgeChatUi",
     "pinnedTabId",
     "activeProvider",
     "cachedAccountPrefix",
@@ -215,6 +231,7 @@ async function loadSettings() {
     "defaultAccountEmail",
     "defaultAccountByProvider",
     "dedicatedTabIds",
+    "migratedDirectInterceptV312",
   ]);
   if (stored.dedicatedTabIds && typeof stored.dedicatedTabIds === "object") {
     if (typeof stored.dedicatedTabIds.aistudio === "number") {
@@ -258,11 +275,21 @@ async function loadSettings() {
     await chrome.storage.local.set({ hubWsUrl: migratedWsUrl }).catch(() => {});
   }
 
+  let resolvedDirectIntercept = stored.directIntercept !== false;
+  if (!stored.migratedDirectInterceptV312) {
+    resolvedDirectIntercept = true;
+    await chrome.storage.local
+      .set({ directIntercept: true, migratedDirectInterceptV312: true })
+      .catch(() => {});
+  }
+
   settings = {
     hubWsUrl: migratedWsUrl,
     bridgeToken: typeof stored.bridgeToken === "string" && stored.bridgeToken ? stored.bridgeToken : DEFAULT_BRIDGE_TOKEN,
     enabled: stored.enabled !== false,
-    directIntercept: false,
+    directIntercept: resolvedDirectIntercept,
+    wideBuildChat: stored.wideBuildChat !== false,
+    bridgeChatUi: stored.bridgeChatUi !== false,
     pinnedTabId: typeof stored.pinnedTabId === "number" ? stored.pinnedTabId : null,
     activeProvider: stored.activeProvider === "gemini" ? "gemini" : "aistudio",
     defaultAccountEmail: typeof stored.defaultAccountEmail === "string" ? stored.defaultAccountEmail : "",
@@ -282,20 +309,39 @@ function pickBestTabForProvider(provider) {
   if (provider && dedicatedTabIds[provider] && tabStates.has(dedicatedTabIds[provider])) {
     return tabStates.get(dedicatedTabIds[provider]);
   }
-  // Never report manual user tabs (either AI Studio or Gemini Web) as the Bridge worker tab unless explicitly pinned;
-  // Bridge always manages its own isolated background worker tabs so manual tabs stay 100% untouched.
+  // Keep Bridge Web UI worker tab state strictly isolated from manual foreground tabs.
   return null;
+}
+
+function pickUiTargetTab(preferredProvider = null) {
+  if (settings.pinnedTabId && tabStates.has(settings.pinnedTabId)) {
+    const pinned = tabStates.get(settings.pinnedTabId);
+    if (!preferredProvider || pinned.provider === preferredProvider) return pinned;
+  }
+  if (!preferredProvider && lastActiveProviderTabId && tabStates.has(lastActiveProviderTabId)) {
+    const fg = tabStates.get(lastActiveProviderTabId);
+    if (fg) return fg;
+  }
   let best = null;
+  let bestScore = -1;
   for (const state of tabStates.values()) {
-    if (provider && state.provider !== provider) continue;
-    if (!best) {
+    if (preferredProvider && state.provider !== preferredProvider) continue;
+    const isDedicated = Boolean(state.provider && dedicatedTabIds[state.provider] === state.tabId);
+    const isLastActive = Boolean(
+      state.tabId === lastActiveProviderTabId ||
+        (state.provider && lastActiveTabByProvider[state.provider] === state.tabId)
+    );
+    const score =
+      (state.active ? 16 : 0) +
+      (isLastActive ? 8 : 0) +
+      (state.ready ? 6 : 0) +
+      (!isDedicated ? 2 : 0) +
+      (!state.busy || state.tabId === activeTurnTabId ? 1 : 0);
+    const stateTs = state.lastFocusedAt || state.updatedAt || 0;
+    const bestTs = best ? best.lastFocusedAt || best.updatedAt || 0 : 0;
+    if (!best || score > bestScore || (score === bestScore && stateTs > bestTs)) {
       best = state;
-      continue;
-    }
-    const stateScore = (state.ready ? 4 : 0) + (!state.busy || state.tabId === activeTurnTabId ? 2 : 0);
-    const bestScore = (best.ready ? 4 : 0) + (!best.busy || best.tabId === activeTurnTabId ? 2 : 0);
-    if (stateScore > bestScore || (stateScore === bestScore && state.updatedAt > best.updatedAt)) {
-      best = state;
+      bestScore = score;
     }
   }
   return best;
@@ -430,11 +476,13 @@ function updateBadge() {
   if (!settings.enabled) {
     chrome.action.setBadgeText({ text: "•" });
     chrome.action.setBadgeBackgroundColor({ color: "#5f6368" });
+    chrome.action.setTitle?.({ title: "Gemini & AI Studio Bridge — Paused" });
     return;
   }
   if (!wsConnected) {
     chrome.action.setBadgeText({ text: "●" });
     chrome.action.setBadgeBackgroundColor({ color: "#d93025" });
+    chrome.action.setTitle?.({ title: "Gemini & AI Studio Bridge — Disconnected" });
     return;
   }
 
@@ -445,21 +493,34 @@ function updateBadge() {
   if (busyCount > 0) {
     chrome.action.setBadgeText({ text: String(busyCount) });
     chrome.action.setBadgeBackgroundColor({ color: "#0b57d0" });
+    chrome.action.setTitle?.({ title: `Gemini & AI Studio Bridge — Running (${busyCount})` });
     return;
   }
 
-  const target = pickTargetTab();
+  const target = pickUiTargetTab();
   if (target && target.ready) {
     if (target.temporaryChat || target.legacyMcpDetected) {
       chrome.action.setBadgeText({ text: "●" });
       chrome.action.setBadgeBackgroundColor({ color: "#e37400" });
+      chrome.action.setTitle?.({ title: "Gemini & AI Studio Bridge — Ready (Warning: Temporary chat or legacy MCP)" });
+    } else if (target.provider === "aistudio" && !settings.directIntercept) {
+      chrome.action.setBadgeText({ text: "•" });
+      chrome.action.setBadgeBackgroundColor({ color: "#5f6368" });
+      chrome.action.setTitle?.({ title: "Gemini & AI Studio Bridge — AI Studio Native Mode (Alt+Enter for MCP)" });
     } else {
       chrome.action.setBadgeText({ text: "●" });
       chrome.action.setBadgeBackgroundColor({ color: "#188038" });
+      chrome.action.setTitle?.({
+        title:
+          target.provider === "aistudio"
+            ? "Gemini & AI Studio Bridge — Ready (AI Studio MCP: ON)"
+            : "Gemini & AI Studio Bridge — Ready (Gemini Web Native; Alt+Enter for Bridge MCP)",
+      });
     }
   } else {
     chrome.action.setBadgeText({ text: "●" });
     chrome.action.setBadgeBackgroundColor({ color: "#e37400" });
+    chrome.action.setTitle?.({ title: "Gemini & AI Studio Bridge — Standby" });
   }
 }
 
@@ -561,8 +622,23 @@ function storeTabStatus(tabId, status, tabMeta = {}) {
 
   const mappedAccount = email ? knownAccounts.get(email.toLowerCase()) : null;
 
+  const isActiveTab = tabMeta.active !== undefined ? Boolean(tabMeta.active) : Boolean(prev?.active);
+  const winId = typeof tabMeta.windowId === "number" ? tabMeta.windowId : prev?.windowId ?? null;
+  if (isActiveTab) {
+    for (const [otherId, otherSt] of tabStates.entries()) {
+      if (otherId !== tabId && (winId === null || otherSt.windowId === winId) && otherSt.active) {
+        otherSt.active = false;
+      }
+    }
+    lastActiveProviderTabId = tabId;
+    lastActiveTabByProvider[provider] = tabId;
+  }
+
   tabStates.set(tabId, {
     tabId,
+    windowId: winId,
+    active: isActiveTab,
+    lastFocusedAt: isActiveTab ? Date.now() : prev?.lastFocusedAt || 0,
     provider,
     url,
     title: tabMeta.title || status.title || prev?.title || (provider === "gemini" ? "Gemini" : "AI Studio"),
@@ -601,6 +677,8 @@ function storeTabStatus(tabId, status, tabMeta = {}) {
 
 async function discoverExistingTabs() {
   try {
+    const [focusedActive] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => []);
+    const focusedTabId = focusedActive?.id || null;
     const tabs = await chrome.tabs.query({ url: ALL_PROVIDER_MATCHES });
     const seenIds = new Set();
     for (const tab of tabs) {
@@ -608,6 +686,7 @@ async function discoverExistingTabs() {
       const prov = detectProviderFromUrl(tab.url);
       if (!prov) continue;
       seenIds.add(tab.id);
+      const isFocusedActive = Boolean(tab.active && (focusedTabId === null || tab.id === focusedTabId));
       const status = await sendToTabWithAutoInject(
         tab.id,
         {
@@ -618,11 +697,18 @@ async function discoverExistingTabs() {
         prov
       );
       if (status && status.ok) {
-        storeTabStatus(tab.id, status, tab);
+        storeTabStatus(tab.id, status, { ...tab, active: isFocusedActive });
       }
     }
     for (const id of Array.from(tabStates.keys())) {
       if (!seenIds.has(id)) tabStates.delete(id);
+    }
+    if (focusedTabId && tabStates.has(focusedTabId)) {
+      const fg = tabStates.get(focusedTabId);
+      fg.active = true;
+      fg.lastFocusedAt = Date.now();
+      lastActiveProviderTabId = focusedTabId;
+      lastActiveTabByProvider[fg.provider] = focusedTabId;
     }
     reportActiveBridgeStatus();
   } catch (_) {}
@@ -857,28 +943,83 @@ async function discoverOfficialSessionsAcrossProviders() {
   return { sessions, debug };
 }
 
-async function extractOfficialSessionHistory(targetUrl, explicitProvider = null) {
-  const targetKey = canonicalSessionKeyBg(targetUrl);
+async function extractOfficialSessionHistory(
+  targetUrl,
+  explicitProvider = null,
+  explicitTargetTabId = null,
+  allowScrollOverride = null
+) {
+  const prov =
+    explicitProvider || detectProviderFromUrl(targetUrl) || settings.activeProvider || "aistudio";
+  const targetKey = targetUrl ? canonicalSessionKeyBg(targetUrl) : "";
+
+  // 0. If an explicit targetTabId was provided (e.g. native foreground tab or known worker tab), extract directly from it
+  if (typeof explicitTargetTabId === "number") {
+    try {
+      const explicitTab = await chrome.tabs.get(explicitTargetTabId);
+      if (explicitTab && explicitTab.id) {
+        const allowScroll =
+          typeof allowScrollOverride === "boolean" ? allowScrollOverride : !explicitTab.active;
+        const res = await sendToTabWithAutoInject(
+          explicitTab.id,
+          { type: "extract_page_history", allowScroll },
+          detectProviderFromUrl(explicitTab.url) || prov
+        );
+        if (res && res.ok) return res;
+      }
+    } catch (_) {}
+  }
+
+  // 1. If no targetUrl was supplied (e.g. live truncation recovery), read directly from the active provider worker tab
   if (!targetKey) {
+    const workerState = pickBestTabForProvider(prov) || pickTargetTab(prov);
+    if (workerState && workerState.tabId) {
+      const allowScroll =
+        typeof allowScrollOverride === "boolean" ? allowScrollOverride : !workerState.active;
+      const res = await sendToTabWithAutoInject(
+        workerState.tabId,
+        { type: "extract_page_history", allowScroll },
+        prov
+      );
+      if (res && res.ok) return res;
+    }
     throw new Error("Invalid session URL for history extraction");
   }
-  const prov = explicitProvider || detectProviderFromUrl(targetUrl) || "aistudio";
 
-  // 1. Check if this exact conversation URL is already open in any Chrome tab (zero navigation needed!)
+  // 2. Check if this exact conversation URL is already open in Chrome tabs.
+  //    When multiple tabs share the same canonical URL (e.g. a stale manual tab + dedicated worker tab),
+  //    always prefer dedicatedTabIds[prov] -> activeTurnTabId -> highest turnCount!
   try {
     const openTabs = await chrome.tabs.query({ url: ALL_PROVIDER_MATCHES });
-    const matchTab = openTabs.find((t) => t.id && t.url && canonicalSessionKeyBg(t.url) === targetKey);
-    if (matchTab && matchTab.id) {
+    const matchingTabs = openTabs.filter(
+      (t) => t.id && t.url && canonicalSessionKeyBg(t.url) === targetKey
+    );
+    if (matchingTabs.length > 0) {
+      matchingTabs.sort((a, b) => {
+        const aDed = a.id === dedicatedTabIds[prov] ? 1 : 0;
+        const bDed = b.id === dedicatedTabIds[prov] ? 1 : 0;
+        if (aDed !== bDed) return bDed - aDed;
+        const aRun = a.id === activeTurnTabId ? 1 : 0;
+        const bRun = b.id === activeTurnTabId ? 1 : 0;
+        if (aRun !== bRun) return bRun - aRun;
+        const aTurns = tabStates.get(a.id)?.turnCount || 0;
+        const bTurns = tabStates.get(b.id)?.turnCount || 0;
+        if (aTurns !== bTurns) return bTurns - aTurns;
+        return (tabStates.get(b.id)?.updatedAt || 0) - (tabStates.get(a.id)?.updatedAt || 0);
+      });
+      const bestTab = matchingTabs[0];
+      const allowScroll =
+        typeof allowScrollOverride === "boolean" ? allowScrollOverride : !bestTab.active;
       const res = await sendToTabWithAutoInject(
-        matchTab.id,
-        { type: "extract_page_history", allowScroll: !matchTab.active },
+        bestTab.id,
+        { type: "extract_page_history", allowScroll },
         prov
       );
       if (res && res.ok) return res;
     }
   } catch (_) {}
 
-  // 2. Navigate the dedicated background worker tab to targetUrl and extract turns
+  // 3. Navigate the dedicated background worker tab to targetUrl and extract turns
   await setActiveProvider(prov);
   const st = await navigateTabAndWaitReady(targetUrl, prov, 22000);
   const tabId = st?.tabId || dedicatedTabIds[prov];
@@ -940,42 +1081,14 @@ function defaultHomeUrlForProvider(provider, mode = "chat", accountEmail = "", e
   return `${AISTUDIO_ORIGIN}${prefix}${route}`;
 }
 
-async function ensureBridgeTabGroup(tabId, defaultCollapsed = true) {
+async function ensureBridgeTabGroup(tabId) {
   if (!tabId) return;
   try {
-    // Disable Chrome memory-saver / freeze discarding on dedicated Bridge worker tabs
+    // Disable Chrome memory-saver / freeze discarding on Bridge worker tabs.
+    // Do NOT auto-create "Bridge" tab groups: Chrome auto-saves closed groups and MV3 cannot reopen them,
+    // which previously caused duplicate "Bridge" saved groups on every Chrome restart.
     if (typeof chrome.tabs.update === "function") {
       await chrome.tabs.update(tabId, { autoDiscardable: false }).catch(() => {});
-    }
-    if (!chrome.tabGroups || typeof chrome.tabs.group !== "function") return;
-    const tab = await chrome.tabs.get(tabId);
-    if (!tab || tab.pinned) return;
-
-    // Place Bridge group at the very top of unpinned tabs (right after pinned tabs, like OpenCode Browse)
-    const pinnedTabs = await chrome.tabs.query({ windowId: tab.windowId, pinned: true }).catch(() => []);
-    const topIndex = Array.isArray(pinnedTabs) ? pinnedTabs.length : 0;
-
-    const existingGroups = await chrome.tabGroups.query({ title: "Bridge", windowId: tab.windowId });
-    const targetGroup = existingGroups && existingGroups.length > 0 ? existingGroups[0] : null;
-    let groupId = targetGroup ? targetGroup.id : null;
-    if (targetGroup) {
-      if (tab.groupId !== targetGroup.id) {
-        await chrome.tabs.group({ groupId: targetGroup.id, tabIds: [tabId] });
-      }
-      if (defaultCollapsed && !tab.active && !targetGroup.collapsed) {
-        await chrome.tabGroups.update(targetGroup.id, { collapsed: true });
-      }
-    } else {
-      groupId = await chrome.tabs.group({ tabIds: [tabId] });
-      await chrome.tabGroups.update(groupId, {
-        title: "Bridge",
-        color: "blue",
-        collapsed: Boolean(defaultCollapsed && !tab.active),
-      });
-    }
-
-    if (groupId !== null && typeof chrome.tabGroups.move === "function") {
-      await chrome.tabGroups.move(groupId, { index: topIndex }).catch(() => {});
     }
   } catch (_) {}
 }
@@ -1020,9 +1133,18 @@ async function ensureTargetTabId(provider, initialUrlIfMissing = null) {
   return created.id || null;
 }
 
-async function navigateTabAndWaitReady(targetUrl, providerHint = null, maxWaitMs = 19000) {
+async function navigateTabAndWaitReady(targetUrl, providerHint = null, maxWaitMs = 19000, explicitTabId = null) {
   const prov = providerHint || detectProviderFromUrl(targetUrl) || settings.activeProvider || "aistudio";
-  const tabId = await ensureTargetTabId(prov, targetUrl);
+  let tabId = null;
+  if (typeof explicitTabId === "number") {
+    try {
+      const explicitTab = await chrome.tabs.get(explicitTabId);
+      if (explicitTab && explicitTab.id) tabId = explicitTab.id;
+    } catch (_) {}
+  }
+  if (!tabId) {
+    tabId = await ensureTargetTabId(prov, targetUrl);
+  }
   if (!tabId) throw new Error(`Could not find or open ${prov === "gemini" ? "Gemini Web" : "AI Studio"} tab`);
 
   const navNonce = `nav-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -1075,8 +1197,17 @@ async function setActiveProvider(nextProvider) {
   return prov;
 }
 
-async function handleReconcileRequest(requestId) {
+async function handleReconcileRequest(reqOrMsg) {
+  const reqObj =
+    reqOrMsg && typeof reqOrMsg === "object"
+      ? reqOrMsg
+      : { requestId: reqOrMsg };
+  const requestId = reqObj.requestId;
   if (!requestId) return;
+  const preferredProvider =
+    reqObj.provider === "gemini" || reqObj.provider === "aistudio" ? reqObj.provider : null;
+  const preferredTabId = typeof reqObj.targetTabId === "number" ? reqObj.targetTabId : null;
+
   const queuedIdx = pendingTurnOutbox.findIndex((x) => x.requestId === requestId);
   if (queuedIdx >= 0) {
     const [ev] = pendingTurnOutbox.splice(queuedIdx, 1);
@@ -1085,21 +1216,44 @@ async function handleReconcileRequest(requestId) {
   }
 
   const tabs = await chrome.tabs.query({ url: ALL_PROVIDER_MATCHES });
-  const target = pickTargetTab();
+  const tabById = new Map(tabs.filter((t) => t.id).map((t) => [t.id, t]));
+  const target = pickTargetTab(preferredProvider);
   const orderedIds = [];
-  if (target?.tabId) orderedIds.push(target.tabId);
+  if (preferredTabId && tabById.has(preferredTabId)) orderedIds.push(preferredTabId);
+  if (target?.tabId && !orderedIds.includes(target.tabId)) orderedIds.push(target.tabId);
   for (const t of tabs) {
     if (t.id && !orderedIds.includes(t.id)) orderedIds.push(t.id);
   }
 
   for (const tabId of orderedIds) {
-    const res = await sendToTabWithAutoInject(tabId, {
-      type: "reconcile_request",
-      requestId,
-    });
+    const tabMeta = tabById.get(tabId);
+    const resolvedProv =
+      detectProviderFromUrl(tabMeta?.url) ||
+      preferredProvider ||
+      activeTurnProvider ||
+      settings.activeProvider ||
+      "aistudio";
+    const res = await sendToTabWithAutoInject(
+      tabId,
+      {
+        type: "reconcile_request",
+        requestId,
+      },
+      resolvedProv
+    );
     if (res && res.ok && (res.status === "completed" || res.status === "running")) {
       if (res.status === "running") {
-        startActiveTurnTicker(tabId);
+        startActiveTurnTicker(tabId, requestId, resolvedProv);
+        if (!activeTurnPayload || activeTurnPayload.requestId !== requestId) {
+          activeTurnPayload = {
+            tabId,
+            requestId,
+            text: activeTurnPayload?.text || "",
+            attachments: Array.isArray(activeTurnPayload?.attachments) ? activeTurnPayload.attachments : [],
+            provider: resolvedProv,
+            fallbackUsed: Boolean(activeTurnPayload?.fallbackUsed),
+          };
+        }
       }
       return;
     }
@@ -1137,7 +1291,12 @@ async function handleControlCommand(msg) {
 
     if (action === "extract_session_history") {
       const targetUrl = String(msg.url || "");
-      const extracted = await extractOfficialSessionHistory(targetUrl, msg.provider || null);
+      const extracted = await extractOfficialSessionHistory(
+        targetUrl,
+        msg.provider || null,
+        typeof msg.targetTabId === "number" ? msg.targetTabId : null,
+        typeof msg.allowScroll === "boolean" ? msg.allowScroll : null
+      );
       sendToHub({
         type: "control_result",
         requestId,
@@ -1232,8 +1391,23 @@ async function handleControlCommand(msg) {
     if (action === "switch_workspace_mode" || action === "new_aistudio_session" || action === "new_session") {
       const prov = await setActiveProvider(msg.provider || settings.activeProvider || "aistudio");
       const targetMode = prov === "gemini" ? "chat" : msg.targetMode === "chat" ? "chat" : "apps";
-      const targetUrl = defaultHomeUrlForProvider(prov, targetMode, msg.accountEmail || "", msg.prefix || "");
-      await navigateTabAndWaitReady(targetUrl, prov, 19000);
+      let fgTabId = typeof msg.targetTabId === "number" ? msg.targetTabId : null;
+      let fgPrefix = msg.prefix || "";
+      if (
+        !fgTabId &&
+        action === "new_session" &&
+        pendingForegroundSessionTab &&
+        pendingForegroundSessionTab.provider === prov &&
+        Date.now() - pendingForegroundSessionTab.at < 45000
+      ) {
+        fgTabId = pendingForegroundSessionTab.tabId;
+        if (!fgPrefix && pendingForegroundSessionTab.accountPrefix) {
+          fgPrefix = pendingForegroundSessionTab.accountPrefix;
+        }
+        pendingForegroundSessionTab = null;
+      }
+      const targetUrl = defaultHomeUrlForProvider(prov, targetMode, msg.accountEmail || "", fgPrefix);
+      await navigateTabAndWaitReady(targetUrl, prov, 19000, fgTabId);
       sendToHub({
         type: "control_result",
         requestId,
@@ -1261,14 +1435,15 @@ async function handleControlCommand(msg) {
     }
 
     if (action === "set_direct_intercept") {
-      settings.directIntercept = false;
-      await chrome.storage.local.set({ directIntercept: false });
+      settings.directIntercept = Boolean(msg.enabled);
+      await chrome.storage.local.set({ directIntercept: settings.directIntercept });
       const tabs = await chrome.tabs.query({ url: ALL_PROVIDER_MATCHES });
       for (const t of tabs) {
         if (t.id) {
           await sendToTabWithAutoInject(t.id, {
             type: "set_direct_intercept",
             enabled: settings.directIntercept,
+            directIntercept: settings.directIntercept,
             wsConnected,
           });
         }
@@ -1429,7 +1604,7 @@ async function handleHubMessage(msg) {
   }
 
   if (msg.type === "reconcile_request") {
-    await handleReconcileRequest(msg.requestId);
+    await handleReconcileRequest(msg);
     return;
   }
 
@@ -1475,7 +1650,15 @@ async function handleHubMessage(msg) {
     }
     // Start IPC tick pulse BEFORE dispatching submit_prompt so background/collapsed tabs never freeze
     // on Chrome's 5-minute Intensive Wake Up Throttling during waitUntilIdleBeforeSend / attemptSubmitOnce!
-    startActiveTurnTicker(tabId);
+    startActiveTurnTicker(tabId, msg.requestId, prov);
+    activeTurnPayload = {
+      tabId,
+      requestId: msg.requestId,
+      text: msg.text,
+      attachments: Array.isArray(msg.attachments) ? msg.attachments : [],
+      provider: prov,
+      fallbackUsed: false,
+    };
     const ack = await sendToTabWithAutoInject(
       tabId,
       {
@@ -1518,9 +1701,11 @@ async function handleHubMessage(msg) {
   }
 }
 
-function startActiveTurnTicker(tabId) {
+function startActiveTurnTicker(tabId, requestId = null, provider = null) {
   stopActiveTurnTicker();
   activeTurnTabId = tabId;
+  if (requestId) activeTurnRequestId = requestId;
+  if (provider) activeTurnProvider = provider;
   let swKeepaliveSeq = 0;
   activeTurnTickTimer = setInterval(() => {
     if (!activeTurnTabId) {
@@ -1543,6 +1728,8 @@ function stopActiveTurnTicker() {
     activeTurnTickTimer = null;
   }
   activeTurnTabId = null;
+  activeTurnRequestId = null;
+  activeTurnPayload = null;
 }
 
 function clearTimers() {
@@ -1697,6 +1884,54 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if (msg.type === "content_toggle_wide_build") {
+    (async () => {
+      settings.wideBuildChat = Boolean(msg.enabled);
+      await chrome.storage.local.set({ wideBuildChat: settings.wideBuildChat });
+      const tabs = await chrome.tabs.query({ url: [STUDIO_MATCH] }).catch(() => []);
+      for (const t of tabs) {
+        if (t.id) {
+          chrome.tabs.sendMessage(t.id, { type: "set_wide_build", enabled: settings.wideBuildChat }).catch(() => {});
+        }
+      }
+      sendResponse({ ok: true, wideBuildChat: settings.wideBuildChat });
+    })();
+    return true;
+  }
+
+  if (msg.type === "content_toggle_bridge_ui") {
+    (async () => {
+      settings.bridgeChatUi = Boolean(msg.enabled);
+      await chrome.storage.local.set({ bridgeChatUi: settings.bridgeChatUi });
+      const tabs = await chrome.tabs.query({ url: [STUDIO_MATCH] }).catch(() => []);
+      for (const t of tabs) {
+        if (t.id) {
+          chrome.tabs.sendMessage(t.id, { type: "set_bridge_ui", enabled: settings.bridgeChatUi }).catch(() => {});
+        }
+      }
+      sendResponse({ ok: true, bridgeChatUi: settings.bridgeChatUi });
+    })();
+    return true;
+  }
+
+  if (msg.type === "popup_compact_active_tab") {
+    (async () => {
+      const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      const prov = activeTab ? detectProviderFromUrl(activeTab.url) : null;
+      if (!activeTab?.id || prov !== "aistudio") {
+        sendResponse({ ok: false, error: "Focus an active Google AI Studio conversation tab first." });
+        return;
+      }
+      const res = await sendToTabWithAutoInject(
+        activeTab.id,
+        { type: "trigger_compact_from_popup", focusHint: msg.focusHint || "" },
+        "aistudio"
+      );
+      sendResponse(res || { ok: false, error: "Could not reach AI Studio tab." });
+    })().catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+    return true;
+  }
+
   if (msg.type === "popup_run_active_tab_mcp") {
     (async () => {
       const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -1718,6 +1953,26 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       connectHub();
       sendResponse({ ok: false, error: "MCP Bridge Hub is disconnected — press Enter for native send." });
       return false;
+    }
+    // If this same tab previously had an active run before an F5 page reload, abort the stale run on Hub first
+    if (activeTurnRequestId && (tabId === activeTurnTabId || (activeTurnTabId && !tabStates.has(activeTurnTabId)))) {
+      const staleReqId = activeTurnRequestId;
+      const staleProv = activeTurnProvider || prov;
+      stopActiveTurnTicker();
+      sendToHub({
+        type: "turn_error",
+        provider: staleProv,
+        requestId: staleReqId,
+        error: "Previous turn on this tab was superseded by a page reload.",
+      });
+    }
+    if (tabId) {
+      pendingForegroundSessionTab = {
+        tabId,
+        provider: prov,
+        accountPrefix: extractPrefixFromUrl(msg.url || sender.tab?.url || "") || "",
+        at: Date.now(),
+      };
     }
     const requestId = "nsub-" + Date.now() + "-" + Math.random().toString(36).slice(2, 7);
     const timer = setTimeout(() => {
@@ -1782,6 +2037,73 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return false;
   }
 
+  if (msg.type === "fallback_apps_429_to_playground" && sender.tab?.id) {
+    const tabId = sender.tab.id;
+    const saved = activeTurnPayload;
+    if (!saved || saved.requestId !== msg.requestId || saved.fallbackUsed) {
+      sendResponse({ ok: false });
+      return false;
+    }
+    saved.fallbackUsed = true;
+    const prefix = msg.accountPrefix && /^\/u\/\d+$/.test(msg.accountPrefix)
+      ? msg.accountPrefix
+      : resolveAccountPrefix("aistudio");
+    const playgroundUrl = `${AISTUDIO_ORIGIN}${prefix}/prompts/new_chat`;
+    sendResponse({ ok: true });
+
+    (async () => {
+      try {
+        await chrome.tabs.update(tabId, { url: playgroundUrl });
+        await waitTabLoadComplete(tabId, 12000);
+        const waitStart = Date.now();
+        let ready = false;
+        while (Date.now() - waitStart < 10000) {
+          const st = await sendToTabWithAutoInject(
+            tabId,
+            { type: "probe_status", wsConnected, directIntercept: settings.directIntercept },
+            "aistudio"
+          );
+          if (st && st.ok && st.ready && st.mode === "chat") {
+            ready = true;
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 300));
+        }
+        if (!ready) {
+          throw new Error("Playground composer did not become ready in time after CreateApplet 429 fallback.");
+        }
+        const ack = await sendToTabWithAutoInject(
+          tabId,
+          {
+            type: "submit_prompt",
+            requestId: saved.requestId,
+            text: saved.text,
+            attachments: saved.attachments,
+          },
+          "aistudio"
+        );
+        if (!ack || !ack.ok) {
+          throw new Error((ack && ack.error) || "Failed to submit prompt in Playground fallback.");
+        }
+      } catch (err) {
+        stopActiveTurnTicker();
+        enqueueOrSendTurnEvent({
+          type: "turn_error",
+          provider: "aistudio",
+          requestId: saved.requestId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    })();
+    return false;
+  }
+
+  if (msg.type === "popup_reload_extension") {
+    sendResponse({ ok: true });
+    setTimeout(() => chrome.runtime.reload(), 100);
+    return false;
+  }
+
   if (msg.type === "popup_get_state") {
     (async () => {
       await loadSettings();
@@ -1791,7 +2113,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         wsConnected,
         settings,
         accounts: serializeKnownAccounts(),
-        targetTab: pickTargetTab(),
+        targetTab: pickUiTargetTab(),
         tabs: Array.from(tabStates.values()),
       });
     })();
@@ -1804,7 +2126,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         hubWsUrl: normalizeHubWsUrl(msg.hubWsUrl || DEFAULT_WS_BASE),
         bridgeToken: typeof msg.bridgeToken === "string" ? msg.bridgeToken.trim() : DEFAULT_BRIDGE_TOKEN,
         enabled: msg.enabled !== false,
-        directIntercept: false,
+        directIntercept: msg.directIntercept !== undefined ? Boolean(msg.directIntercept) : settings.directIntercept,
+        wideBuildChat: msg.wideBuildChat !== undefined ? Boolean(msg.wideBuildChat) : settings.wideBuildChat,
+        bridgeChatUi: msg.bridgeChatUi !== undefined ? Boolean(msg.bridgeChatUi) : settings.bridgeChatUi,
         pinnedTabId: typeof msg.pinnedTabId === "number" ? msg.pinnedTabId : null,
         activeProvider: msg.activeProvider === "gemini" ? "gemini" : settings.activeProvider || "aistudio",
         defaultAccountEmail:
@@ -1830,7 +2154,89 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   return false;
 });
 
+async function handleForegroundTabFocus(tabId) {
+  if (!tabId) return;
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    if (!tab || !tab.id) return;
+    const prov = detectProviderFromUrl(tab.url);
+    if (!prov) return;
+
+    for (const [otherId, otherSt] of tabStates.entries()) {
+      if (otherId !== tab.id && otherSt.windowId === tab.windowId && otherSt.active) {
+        otherSt.active = false;
+      }
+    }
+    lastActiveProviderTabId = tab.id;
+    lastActiveTabByProvider[prov] = tab.id;
+
+    const existing = tabStates.get(tab.id);
+    if (existing) {
+      existing.active = true;
+      existing.windowId = tab.windowId;
+      existing.lastFocusedAt = Date.now();
+      existing.url = tab.url || existing.url;
+      existing.title = tab.title || existing.title;
+      reportActiveBridgeStatus();
+    }
+
+    const status = await sendToTabWithAutoInject(
+      tab.id,
+      {
+        type: "probe_status",
+        wsConnected,
+        directIntercept: settings.directIntercept,
+      },
+      prov
+    );
+    if (status && status.ok) {
+      storeTabStatus(tab.id, status, { ...tab, active: true });
+      reportActiveBridgeStatus();
+    }
+  } catch (_) {}
+}
+
+chrome.tabs.onActivated.addListener((activeInfo) => {
+  if (activeInfo?.tabId) {
+    handleForegroundTabFocus(activeInfo.tabId);
+  }
+});
+
+chrome.windows?.onFocusChanged?.addListener((windowId) => {
+  if (!windowId || windowId === chrome.windows.WINDOW_ID_NONE) return;
+  chrome.tabs
+    .query({ active: true, windowId })
+    .then(([tab]) => {
+      if (tab?.id) handleForegroundTabFocus(tab.id);
+    })
+    .catch(() => {});
+});
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (!tabId || !tab) return;
+  if (changeInfo.status !== "complete" && !changeInfo.url) return;
+  const prov = detectProviderFromUrl(changeInfo.url || tab.url);
+  if (!prov) return;
+  if (tab.active) {
+    handleForegroundTabFocus(tabId);
+  }
+});
+
 chrome.tabs.onRemoved.addListener((tabId) => {
+  if (tabId === activeTurnTabId && activeTurnRequestId) {
+    const orphanReqId = activeTurnRequestId;
+    const orphanProv = activeTurnProvider || "aistudio";
+    stopActiveTurnTicker();
+    enqueueOrSendTurnEvent({
+      type: "turn_error",
+      provider: orphanProv,
+      requestId: orphanReqId,
+      error: "Target tab was closed before generation completed.",
+    });
+  }
+  if (lastActiveProviderTabId === tabId) lastActiveProviderTabId = null;
+  if (lastActiveTabByProvider.aistudio === tabId) lastActiveTabByProvider.aistudio = null;
+  if (lastActiveTabByProvider.gemini === tabId) lastActiveTabByProvider.gemini = null;
   let changedDedicated = false;
   if (dedicatedTabIds.aistudio === tabId) {
     dedicatedTabIds.aistudio = null;
@@ -1867,7 +2273,6 @@ chrome.runtime.onInstalled.addListener(() => {
       await chrome.storage.local
         .set({
           purgedDeadWorldsV33: true,
-          directIntercept: false,
           dedicatedTabIds: { aistudio: null, gemini: null },
         })
         .catch(() => {});

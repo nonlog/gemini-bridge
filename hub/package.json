@@ -1,6 +1,6 @@
 {
   "name": "gemini-bridge-hub",
-  "version": "3.11.1",
+  "version": "3.12.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -9,6 +9,11 @@
   "scripts": {
     "start": "node --no-warnings src/server.mjs",
     "import-auth": "node --no-warnings scripts/import-local-auth.mjs",
-    "test": "node --no-warnings scripts/self-test.mjs"
+    "test": "node --no-warnings scripts/self-test.mjs",
+    "test:tear": "tear test tear/*.tear.ts --runs 100"
+  },
+  "devDependencies": {
+    "@anomaly/tear": "^0.3.1",
+    "happy-dom": "^21.0.4"
   }
 }

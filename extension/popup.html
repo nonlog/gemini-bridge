@@ -140,8 +140,24 @@
     <input id="enabled" type="checkbox" checked />
   </div>
 
-  <div style="margin-top:11px">
-    <button id="runTabMcpBtn" class="primary" type="button" style="width:100%">⚡ Run Active Tab Draft with MCP (Alt+Enter)</button>
+  <div class="row">
+    <span>AI Studio: Enter / Send uses MCP</span>
+    <input id="directIntercept" type="checkbox" checked />
+  </div>
+
+  <div class="row">
+    <span>AI Studio: Bridge Chat UI (1:1 Web)</span>
+    <input id="bridgeChatUi" type="checkbox" checked />
+  </div>
+
+  <div class="row">
+    <span>AI Studio Build: Wide Chat (hide Preview)</span>
+    <input id="wideBuildChat" type="checkbox" checked />
+  </div>
+
+  <div class="btns" style="margin-top:11px">
+    <button id="runTabMcpBtn" class="primary" type="button">⚡ Run Draft (MCP)</button>
+    <button id="compactTabBtn" type="button" title="Compact current AI Studio conversation into a fresh window (/compact)">🗜️ Compact (/compact)</button>
   </div>
 
   <div class="btns" style="margin-top:8px">

@@ -516,17 +516,21 @@ export function parseMcpCallBlocks(text) {
     let body = String(match[1] || "").trim();
     if (!body) continue;
 
-    // Unwrap single or multiple nested markdown fences (```json ... ```) inside the call block
-    const fencedInner = [];
-    const fenceRe = /```[a-z0-9_+-]*\s*([\s\S]*?)```/gi;
-    let fm;
-    while ((fm = fenceRe.exec(body)) !== null) {
-      if (fm[1].trim()) fencedInner.push(fm[1].trim());
+    // Only unwrap an OUTER markdown fence when body itself starts with ``` (never strip ``` embedded inside JSON string args!)
+    let candidateText = body;
+    if (/^```/.test(body)) {
+      candidateText = body.replace(/^```[a-z0-9_+.-]*\s*/i, "").replace(/\s*```$/i, "").trim();
+    } else if (!/^[\[{]/.test(body) && body.includes("```")) {
+      const fencedInner = [];
+      const fenceRe = /```[a-z0-9_+.-]*\s*([\s\S]*?)```/gi;
+      let fm;
+      while ((fm = fenceRe.exec(body)) !== null) {
+        if (fm[1].trim()) fencedInner.push(fm[1].trim());
+      }
+      if (fencedInner.length > 0) {
+        candidateText = fencedInner.join("\n");
+      }
     }
-    const candidateText =
-      fencedInner.length > 0
-        ? fencedInner.join("\n")
-        : body.replace(/^```[a-z0-9_+-]*\s*/i, "").replace(/\s*```$/, "").trim();
 
     const cleaned = sanitizeRelaxedJson(candidateText);
 
@@ -890,6 +894,25 @@ export function normalizeExtractedDomTurns(rawTurns = []) {
         }
       }
 
+      if (hadResultBlock) {
+        const steerRe = /\[User Mid-Run Steer(?:\s*\/\s*Additional Context)?\]\s*([\s\S]*?)\s*\[\/User Mid-Run Steer\]/gi;
+        let sm;
+        while ((sm = steerRe.exec(rawText)) !== null) {
+          const steerClean = String(sm[1] || "")
+            .replace(/\[Active @ Mentions Selected by User\][\s\S]*?\[\/Active @ Mentions Selected by User\]/g, "")
+            .trim();
+          if (steerClean) {
+            messages.push({
+              role: "user",
+              content: steerClean,
+              meta: { source: "official-sync", steeredMidRun: true },
+            });
+          }
+        }
+        pendingCallArgsById = new Map();
+        continue;
+      }
+
       // If this user turn was a compaction summary or pure @@MCP-RESULT@@ payload, do not emit a fake user bubble
       if (/^#\s*Resuming from a compaction\b/i.test(rawText) && hadResultBlock) {
         pendingCallArgsById = new Map();
@@ -989,6 +1012,7 @@ export class BridgeOrchestrator {
     broadcastToClients,
     getExtensionState,
     reconnectGraceMs = DEFAULT_RECONNECT_GRACE_MS,
+    queueDrainDelayMs = 180,
   }) {
     this.db = db;
     this.mcpPool = mcpPool;
@@ -996,6 +1020,7 @@ export class BridgeOrchestrator {
     this.broadcastToClients = broadcastToClients;
     this.getExtensionState = getExtensionState;
     this.reconnectGraceMs = Math.max(500, Number(reconnectGraceMs) || DEFAULT_RECONNECT_GRACE_MS);
+    this.queueDrainDelayMs = Math.max(1, Number(queueDrainDelayMs) || 180);
     this.pendingRequests = new Map();
     this.pendingControls = new Map();
     this.activeRun = null;
@@ -1048,6 +1073,20 @@ export class BridgeOrchestrator {
     if (!this.activeRun) {
       if (this.pendingQueue.length === 0 && this.pendingSteers.length === 0) {
         this.db.setActiveRunCheckpoint(null);
+      } else {
+        this.db.setActiveRunCheckpoint({
+          conversationId: this.pendingQueue[0]?.conversationId || this.pendingSteers[0]?.conversationId || "",
+          provider: "aistudio",
+          targetTabId: null,
+          requestId: null,
+          round: 0,
+          maxToolRounds: DEFAULT_MAX_TOOL_ROUNDS,
+          phase: "idle",
+          startedAt: Date.now(),
+          updatedAt: Date.now(),
+          pendingSteers: this._stripLargeDataUrlsForCheckpoint(this.pendingSteers),
+          pendingQueue: this._stripLargeDataUrlsForCheckpoint(this.pendingQueue),
+        });
       }
       return;
     }
@@ -1100,16 +1139,21 @@ export class BridgeOrchestrator {
       attachmentMetas: Array.isArray(options.attachmentMetas) ? options.attachmentMetas : [],
       createdAt: Date.now(),
     };
-    if (cleanMode === "steer" && this.activeRun && this.activeRun.conversationId === conversationId) {
+    const placedMode =
+      cleanMode === "steer" && this.activeRun && this.activeRun.conversationId === conversationId ? "steer" : "queue";
+    if (placedMode === "steer") {
       this.pendingSteers.push(item);
     } else {
       this.pendingQueue.push(item);
     }
     this._saveRunCheckpoint();
     this.broadcastQueueUpdate();
+    if (!this.activeRun) {
+      this._drainNextQueuedRun();
+    }
     return {
       id: item.id,
-      mode: cleanMode === "steer" && this.activeRun?.conversationId === conversationId ? "steer" : "queue",
+      mode: placedMode,
       queue: this.getQueueSnapshot(),
     };
   }
@@ -1141,13 +1185,17 @@ export class BridgeOrchestrator {
 
   _drainNextQueuedRun() {
     if (this.activeRun || this.pendingQueue.length === 0) return;
+    const ext = this.getExtensionState?.();
+    if (!ext || !ext.connected) return;
     const next = this.pendingQueue.shift();
     this._saveRunCheckpoint();
     this.broadcastQueueUpdate();
     if (!next || !next.conversationId) return;
     setTimeout(() => {
-      if (this.activeRun) {
+      const extNow = this.getExtensionState?.();
+      if (this.activeRun || !extNow || !extNow.connected) {
         this.pendingQueue.unshift(next);
+        this._saveRunCheckpoint();
         this.broadcastQueueUpdate();
         return;
       }
@@ -1155,7 +1203,7 @@ export class BridgeOrchestrator {
         attachments: next.attachments,
         attachmentMetas: next.attachmentMetas,
       }).catch(() => {});
-    }, 180);
+    }, this.queueDrainDelayMs);
   }
 
   getActiveRun() {
@@ -1315,13 +1363,21 @@ export class BridgeOrchestrator {
       } else {
         this.sendToExtension({
           type: "reconcile_request",
+          provider: pending.provider || "aistudio",
+          ...(pending.targetTabId ? { targetTabId: pending.targetTabId } : {}),
           requestId,
         });
       }
     }
 
     for (const [requestId, ctl] of this.pendingControls.entries()) {
-      if (!ctl.dispatched) {
+      const act = String(ctl.payload?.action || "");
+      const isIdempotentRead =
+        act === "extract_session_history" ||
+        act === "probe" ||
+        act === "discover_accounts" ||
+        act === "discover_official_sessions";
+      if (!ctl.dispatched || isIdempotentRead) {
         const sent = this.sendToExtension({
           type: "control_command",
           requestId,
@@ -1341,6 +1397,11 @@ export class BridgeOrchestrator {
       this._resumeFromRestoredCheckpoint(cp).finally(() => {
         this.resumeInProgress = false;
       });
+      return;
+    }
+
+    if (!this.activeRun && this.pendingQueue.length > 0) {
+      this._drainNextQueuedRun();
     }
   }
 
@@ -1460,11 +1521,11 @@ export class BridgeOrchestrator {
 
   cancelActiveRun() {
     if (!this.activeRun) return false;
-    const { requestId, provider, targetTabId } = this.activeRun;
+    const { conversationId, requestId, provider, targetTabId } = this.activeRun;
     this.activeRun.cancelled = true;
     this.restoredCheckpoint = null;
-    this.pendingSteers = [];
-    this.db.setActiveRunCheckpoint?.(null);
+    this.pendingSteers = this.pendingSteers.filter((s) => s.conversationId !== conversationId);
+    this._saveRunCheckpoint();
     this.broadcastQueueUpdate();
     if (this.disconnectGraceTimer) {
       clearTimeout(this.disconnectGraceTimer);
@@ -1643,8 +1704,31 @@ export class BridgeOrchestrator {
     const conversationId = conv.id;
     const convProvider = conv.provider === "gemini" ? "gemini" : "aistudio";
     const hubSettings = this.db.getHubSettings();
-    const allMessages = this.db.getMessages(conversationId);
-    const beforeStats = estimateActiveContextTokens(allMessages);
+    let allMessages = this.db.getMessages(conversationId);
+    let beforeStats = estimateActiveContextTokens(allMessages);
+    if (beforeStats.messagesSinceCompact < 2 && conv.aistudio_url && isConcreteAiStudioSessionUrl(conv.aistudio_url)) {
+      try {
+        const extRes = await this.sendControlCommand(
+          {
+            action: "extract_session_history",
+            provider: convProvider,
+            url: conv.aistudio_url,
+          },
+          30000
+        );
+        const normalized = normalizeExtractedDomTurns(extRes?.turns || []);
+        if (normalized.messages.length >= 2) {
+          this.db.hydrateConversationMessages(conversationId, normalized.messages, {
+            title: extRes?.title || "",
+            model: extRes?.model || "",
+            mode: extRes?.mode || "",
+            tools_injected: normalized.toolsInjectedDetected,
+          });
+          allMessages = this.db.getMessages(conversationId);
+          beforeStats = estimateActiveContextTokens(allMessages);
+        }
+      } catch (_) {}
+    }
     if (beforeStats.messagesSinceCompact < 2) {
       throw new Error("Not enough messages since last compaction to compact.");
     }
@@ -1682,6 +1766,7 @@ export class BridgeOrchestrator {
         provider: convProvider,
         targetMode: desiredMode,
         accountEmail: preferredEmail || undefined,
+        ...(typeof options.targetTabId === "number" ? { targetTabId: options.targetTabId } : {}),
       },
       24000
     );
@@ -2073,6 +2158,96 @@ export class BridgeOrchestrator {
         }
       }
 
+      // Smart Resume on "继续" / "continue":
+      // Inspect live browser DOM first to distinguish where the previous multi-round loop stopped:
+      // Case A: Browser DOM's latest turn is an assistant @@MCP-CALL@@ NOT yet recorded in SQLite -> adopt & execute those calls immediately!
+      // Case B: SQLite has trailing executed role="tool" messages whose @@MCP-RESULT@@ never reached the browser DOM -> re-send @@MCP-RESULT@@!
+      // Case C: Browser already received @@MCP-RESULT@@ (or plain prompt) and produced an empty/aborted reply -> send "继续".
+      if (!adoptedCheckpoint && !adoptedTurnResult && /^(?:继续|continue|resume)$/i.test(String(userText || "").trim())) {
+        const nonErrHistory = preRunMessages.filter((m) => !(m.role === "assistant" && m.meta?.isError));
+        const lastDbAssistant = [...nonErrHistory].reverse().find((m) => m.role === "assistant");
+        const tailTools = [];
+        for (let i = nonErrHistory.length - 1; i >= 0; i--) {
+          if (nonErrHistory[i].role === "tool") {
+            tailTools.unshift(nonErrHistory[i]);
+          } else {
+            break;
+          }
+        }
+
+        let lastDomTurn = null;
+        let histMeta = null;
+        try {
+          histMeta = await this.sendControlCommand(
+            {
+              action: "extract_session_history",
+              provider: convProvider,
+              ...(conv.aistudio_url ? { url: conv.aistudio_url } : {}),
+              allowScroll: false,
+              ...(explicitTargetTabId ? { targetTabId: explicitTargetTabId } : {}),
+            },
+            12000
+          );
+          const domTurns = Array.isArray(histMeta?.history?.turns)
+            ? histMeta.history.turns
+            : Array.isArray(histMeta?.turns)
+            ? histMeta.turns
+            : [];
+          if (domTurns.length > 0) {
+            lastDomTurn = domTurns[domTurns.length - 1];
+          }
+        } catch (_) {}
+
+        const domText = lastDomTurn ? String(lastDomTurn.text || "").trim() : "";
+        const lastDbAssistantText = lastDbAssistant ? String(lastDbAssistant.content || "").trim() : "";
+
+        if (lastDomTurn && lastDomTurn.role === "assistant" && domText.includes("@@MCP-CALL@@")) {
+          const domCalls = parseMcpCallBlocks(domText).filter((c) => c.ok);
+          if (domCalls.length > 0 && domText !== lastDbAssistantText) {
+            adoptedTurnResult = {
+              fullText: domText,
+              thoughtText: String(lastDomTurn.thought || ""),
+              durationMs: 0,
+              model: histMeta?.model || conv.model || "",
+              url: histMeta?.url || conv.aistudio_url || "",
+            };
+          } else if (tailTools.length > 0 && domText === lastDbAssistantText) {
+            outboundPrompt = tailTools
+              .map((tm) =>
+                formatMcpResultPayload(
+                  {
+                    id: tm.meta?.id || "c1",
+                    server: tm.meta?.server || "mcp",
+                    tool: tm.meta?.tool || "call",
+                  },
+                  tm.meta?.ok !== false,
+                  String(tm.content || ""),
+                  tm.meta?.durationMs
+                )
+              )
+              .join("\n\n");
+          }
+        } else if (
+          tailTools.length > 0 &&
+          !(lastDomTurn && lastDomTurn.role === "user" && domText.includes("@@MCP-RESULT@@"))
+        ) {
+          outboundPrompt = tailTools
+            .map((tm) =>
+              formatMcpResultPayload(
+                {
+                  id: tm.meta?.id || "c1",
+                  server: tm.meta?.server || "mcp",
+                  tool: tm.meta?.tool || "call",
+                },
+                tm.meta?.ok !== false,
+                String(tm.content || ""),
+                tm.meta?.durationMs
+              )
+            )
+            .join("\n\n");
+        }
+      }
+
       let maxToolRounds = resolveEffectiveMaxRounds(hubSettings);
       let reachedRoundLimitWithTools = false;
 
@@ -2191,6 +2366,7 @@ export class BridgeOrchestrator {
                 {
                   action: "extract_session_history",
                   provider: convProvider,
+                  ...(conv.aistudio_url ? { url: conv.aistudio_url } : {}),
                   allowScroll: false,
                   ...(explicitTargetTabId ? { targetTabId: explicitTargetTabId } : {}),
                 },
@@ -2492,9 +2668,7 @@ export class BridgeOrchestrator {
       }
 
       this.broadcastToClients({ type: "run_finished", conversationId, error: errMsg });
-      if (!wasCancelled) {
-        this._drainNextQueuedRun();
-      }
+      this._drainNextQueuedRun();
       throw err;
     }
   }

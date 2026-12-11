@@ -1,0 +1,531 @@
+import { assert, choice, expect, host, test, type Choice } from "@anomaly/tear/mbt";
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+import { Window } from "happy-dom";
+
+const CONTENT_JS_PATH = path.resolve(import.meta.dir, "../../extension/content.js");
+const CONTENT_JS_SRC = fs.readFileSync(CONTENT_JS_PATH, "utf8");
+const CONTENT_SCRIPT = new vm.Script(CONTENT_JS_SRC, { filename: "extension/content.js" });
+
+const BRIDGE_HDR_OPEN = "[MCP Bridge " + "Instructions]";
+const BRIDGE_HDR_CLOSE = "[/MCP Bridge " + "Instructions]";
+const CALL_OPEN = "@@MCP-" + "CALL@@";
+const CALL_CLOSE = "@@END-MCP-" + "CALL@@";
+
+type Act =
+  | { op: "submitPrompt"; withBootstrap: boolean }
+  | { op: "thinkLongInMaxMode" }
+  | { op: "finishTurnHiddenTabFrozenLoader" }
+  | { op: "probeWithFrozenMatSelectOverlay" }
+  | { op: "toggleBridgeUi"; enabled: boolean };
+
+interface TimerRec {
+  id: number;
+  fn: () => void;
+  dueAt: number;
+  intervalMs: number | null;
+}
+
+interface ContentHarness {
+  bug: string | null;
+  win: Window;
+  nowMs: number;
+  nextTimerId: number;
+  timers: Map<number, TimerRec>;
+  listeners: ((msg: any, sender: any, sendResponse: (r: any) => void) => any)[];
+  emitted: any[];
+  inFlightReqId: string | null;
+  currentModelTurn: any;
+  advanceClock: (deltaMs: number) => Promise<void>;
+  sendToContent: (msg: any) => Promise<any>;
+  setStopButtonActive: (active: boolean) => void;
+}
+
+interface ContentSnap {
+  inFlight: boolean;
+  lastError: string;
+  completedCount: number;
+  probedModel: string;
+  probedBusyWhenIdle: boolean;
+  stageHasLeakedMarkers: boolean;
+  stageCountedAsRawModelTurn: boolean;
+}
+
+function createContentHarness(bug: string | null): ContentHarness {
+  const win = new Window({
+    url: "https://aistudio.google.com/u/1/apps/d2a65b3b-3934-4912-847c-4b9b78cf5b5b?showPreview=true&showAssistant=true",
+    width: 1280,
+    height: 800,
+  });
+  const doc = win.document;
+
+  // Build real Google AI Studio Build (/apps/<id>) DOM:
+  // Note how <textarea> lives inside .input-wrapper (0 buttons!), while buttons live in sibling .actions-bar!
+  doc.body.innerHTML = `
+    <div class="page-header">
+      <div class="title">Untitled</div>
+      <button aria-label="Share">Share</button>
+      <button aria-label="Publish">Publish</button>
+    </div>
+    <ms-code-assistant-chat>
+      <div class="turn-container">
+        <div class="turn input"><div class="bubble user">Initial setup</div></div>
+        <div class="turn">
+          <div class="turn-header"><span class="model-name">Gemini 4 Neon</span><span>Ran for <span class="duration">3s</span></span></div>
+          <div class="bubble"><div class="v4-prose-markdown"><p>Ready.</p></div></div>
+        </div>
+      </div>
+      <ms-applet-generator-form>
+        <div class="prompt-box">
+          <div class="input-wrapper">
+            <textarea placeholder="Make changes, add new features, ask for anything"></textarea>
+          </div>
+          <div class="actions-bar">
+            <button class="add-media-menu-button" aria-label="Insert files">+</button>
+            <mat-select aria-label="Model" aria-expanded="false">
+              <div class="mat-mdc-select-value-text"><span class="model-name-text">Gemini 4 Carbon</span></div>
+            </mat-select>
+            <button class="mode-selector-button" aria-label="Select mode">Max</button>
+            <button class="composer-mic-button" aria-label="Voice input">
+              <span class="mic-swap-layer" style="opacity: 0">
+                <svg><rect width="10" height="10"></rect></svg>
+              </span>
+            </button>
+            <button class="send-button" aria-disabled="true">
+              <svg><path d="M12 4l-8 8h16z"></path></svg>
+            </button>
+          </div>
+        </div>
+      </ms-applet-generator-form>
+    </ms-code-assistant-chat>
+  `;
+
+  const timers = new Map<number, TimerRec>();
+  const listeners: ((msg: any, sender: any, sendResponse: (r: any) => void) => any)[] = [];
+  const emitted: any[] = [];
+
+  const harness: ContentHarness = {
+    bug,
+    win,
+    nowMs: 1_800_000_000_000,
+    nextTimerId: 1,
+    timers,
+    listeners,
+    emitted,
+    inFlightReqId: null,
+    currentModelTurn: null,
+    setStopButtonActive: (active: boolean) => {
+      const sendBtn = doc.querySelector("button.send-button") as any;
+      if (!sendBtn) return;
+      if (active) {
+        sendBtn.removeAttribute("disabled");
+        sendBtn.setAttribute("aria-disabled", "false");
+        sendBtn.innerHTML = `<span class="running-spinner"></span><div class="stop-square" style="width:10px;height:10px;opacity:1"></div>`;
+      } else {
+        const ta = doc.querySelector("textarea") as any;
+        const hasDraft = Boolean((ta?.value || "").trim());
+        sendBtn.setAttribute("aria-disabled", hasDraft ? "false" : "true");
+        sendBtn.innerHTML = `<svg><path d="M12 4l-8 8h16z"></path></svg>`;
+      }
+    },
+    advanceClock: async (deltaMs: number) => {
+      const target = harness.nowMs + deltaMs;
+      while (harness.nowMs < target) {
+        let earliest: TimerRec | null = null;
+        for (const t of timers.values()) {
+          if (t.dueAt <= target && (!earliest || t.dueAt < earliest.dueAt || (t.dueAt === earliest.dueAt && t.id < earliest.id))) {
+            earliest = t;
+          }
+        }
+        if (!earliest) {
+          harness.nowMs = target;
+          break;
+        }
+        harness.nowMs = earliest.dueAt;
+        if (earliest.intervalMs !== null) {
+          earliest.dueAt = harness.nowMs + earliest.intervalMs;
+        } else {
+          timers.delete(earliest.id);
+        }
+        try {
+          earliest.fn();
+        } catch (_) {}
+        await Promise.resolve();
+        await Promise.resolve();
+      }
+    },
+    sendToContent: async (msg: any) => {
+      let responseVal: any = undefined;
+      let responded = false;
+      for (const fn of listeners) {
+        fn(msg, {}, (res: any) => {
+          responseVal = res;
+          responded = true;
+        });
+      }
+      for (let i = 0; i < 12 && !responded; i++) {
+        await harness.advanceClock(100);
+      }
+      return responseVal;
+    },
+  };
+
+  // Wire realistic AI Studio Build textarea + Send button behavior
+  const textarea = doc.querySelector("textarea") as any;
+  const sendBtn = doc.querySelector("button.send-button") as any;
+  const acceptSubmission = () => {
+    const val = String(textarea.value || "").trim();
+    if (!val) return;
+    textarea.value = "";
+    const tc = doc.querySelector(".turn-container") as any;
+    const stage = doc.getElementById("gb-bridge-chat-stage");
+
+    const userDiv = doc.createElement("div");
+    userDiv.className = "turn input";
+    const ub = doc.createElement("div");
+    ub.className = "bubble user";
+    ub.textContent = val;
+    userDiv.appendChild(ub);
+
+    const modelDiv = doc.createElement("div");
+    modelDiv.className = "turn";
+    // During initial Gemini 4 Carbon Max thinking, AI Studio mounts loading trace before .turn-header!
+    modelDiv.innerHTML = `<div class="loading-line-container"><span class="loading-text">Noodling</span></div>`;
+
+    if (stage && stage.parentElement === tc) {
+      tc.insertBefore(userDiv, stage);
+      tc.insertBefore(modelDiv, stage);
+    } else {
+      tc.appendChild(userDiv);
+      tc.appendChild(modelDiv);
+    }
+    harness.currentModelTurn = modelDiv;
+    harness.setStopButtonActive(true);
+  };
+
+  textarea.addEventListener("input", () => {
+    if (!harness.inFlightReqId || !sendBtn.querySelector(".stop-square")) {
+      sendBtn.setAttribute("aria-disabled", String(textarea.value || "").trim() ? "false" : "true");
+    }
+  });
+  sendBtn.addEventListener("click", () => {
+    if (sendBtn.querySelector(".stop-square")) {
+      harness.setStopButtonActive(false);
+      return;
+    }
+    acceptSubmission();
+  });
+  textarea.addEventListener("keydown", (ev: any) => {
+    if (ev.key === "Enter" && !ev.shiftKey) {
+      acceptSubmission();
+    }
+  });
+
+  const fakeDate = Object.assign(
+    function (...args: any[]) {
+      return args.length === 0 ? new Date(harness.nowMs) : new (Date as any)(...args);
+    },
+    {
+      now: () => harness.nowMs,
+      parse: Date.parse,
+      UTC: Date.UTC,
+    }
+  );
+  fakeDate.prototype = Date.prototype;
+
+  const setTimer = (fn: any, ms = 0, interval = false) => {
+    const id = harness.nextTimerId++;
+    const delay = Math.max(1, Number(ms) || 1);
+    timers.set(id, {
+      id,
+      fn: typeof fn === "function" ? fn : () => {},
+      dueAt: harness.nowMs + delay,
+      intervalMs: interval ? delay : null,
+    });
+    return id;
+  };
+  const clearTimer = (id: any) => {
+    timers.delete(Number(id));
+  };
+
+  const storageData: Record<string, any> = {
+    cachedAppsModel: "Gemini 4 Carbon",
+    wideBuildChat: true,
+    bridgeChatUi: true,
+  };
+
+  const chromeMock = {
+    runtime: {
+      id: "test-extension-id",
+      lastError: null,
+      onMessage: {
+        addListener: (fn: any) => listeners.push(fn),
+        removeListener: (fn: any) => {
+          const idx = listeners.indexOf(fn);
+          if (idx >= 0) listeners.splice(idx, 1);
+        },
+      },
+      sendMessage: (payload: any, cb?: (r: any) => void) => {
+        if (payload?.type === "turn_complete" || payload?.type === "turn_error") {
+          if (harness.inFlightReqId === payload.requestId) {
+            harness.inFlightReqId = null;
+          }
+        }
+        emitted.push(payload);
+        if (typeof cb === "function") cb({ ok: true });
+      },
+    },
+    storage: {
+      local: {
+        get: (keys: string[], cb: (r: any) => void) => {
+          const out: Record<string, any> = {};
+          for (const k of keys) if (k in storageData) out[k] = storageData[k];
+          cb(out);
+        },
+        set: (patch: Record<string, any>) => {
+          Object.assign(storageData, patch);
+          return Promise.resolve();
+        },
+      },
+    },
+  };
+
+  const sandbox: Record<string, any> = {
+    window: win,
+    document: doc,
+    location: win.location,
+    navigator: win.navigator,
+    Node: win.Node,
+    Element: win.Element,
+    HTMLElement: win.HTMLElement,
+    HTMLInputElement: win.HTMLInputElement,
+    HTMLTextAreaElement: win.HTMLTextAreaElement,
+    MutationObserver: win.MutationObserver,
+    Event: win.Event,
+    CustomEvent: win.CustomEvent,
+    InputEvent: win.InputEvent,
+    KeyboardEvent: win.KeyboardEvent,
+    MouseEvent: win.MouseEvent,
+    PointerEvent: (win as any).PointerEvent || win.MouseEvent,
+    CSS: (win as any).CSS || { escape: (s: string) => s },
+    Date: fakeDate,
+    setTimeout: (fn: any, ms?: number) => setTimer(fn, ms, false),
+    clearTimeout: clearTimer,
+    setInterval: (fn: any, ms?: number) => setTimer(fn, ms, true),
+    clearInterval: clearTimer,
+    requestAnimationFrame: (fn: any) => setTimer(fn, 16, false),
+    cancelAnimationFrame: clearTimer,
+    chrome: chromeMock,
+    console,
+  };
+  Object.assign(win as any, {
+    Date: fakeDate,
+    setTimeout: sandbox.setTimeout,
+    clearTimeout: sandbox.clearTimeout,
+    setInterval: sandbox.setInterval,
+    clearInterval: sandbox.clearInterval,
+    chrome: chromeMock,
+  });
+
+  CONTENT_SCRIPT.runInNewContext(sandbox);
+  return harness;
+}
+
+const contentHost = host<ContentHarness, Act, unknown, ContentSnap>({
+  open: async (ctx) => {
+    const h = createContentHarness(ctx?.bug ?? null);
+    await h.advanceClock(350);
+    return h;
+  },
+  act: async (h, a) => {
+    const doc = h.win.document;
+
+    if (a.op === "submitPrompt") {
+      if (h.inFlightReqId) return { skippedBusy: true };
+      const reqId = `req_${h.emitted.length + 1}`;
+      h.inFlightReqId = reqId;
+      const text = a.withBootstrap
+        ? `${BRIDGE_HDR_OPEN}\nTools\n${BRIDGE_HDR_CLOSE}\n\nUser request:\nRun Tear audit`
+        : "继续";
+      const ack = await h.sendToContent({
+        type: "submit_prompt",
+        requestId: reqId,
+        text,
+        attachments: [],
+      });
+      await h.advanceClock(400);
+      return { reqId, ackOk: Boolean(ack?.ok) };
+    }
+
+    if (a.op === "thinkLongInMaxMode") {
+      if (!h.inFlightReqId) return { noop: true };
+      if (h.bug === "buttonless-composer-scope") {
+        // Simulate old findTightAppsComposerBox(.input-wrapper) bug missing Stop button in .actions-bar
+        h.setStopButtonActive(false);
+        if (h.currentModelTurn) h.currentModelTurn.innerHTML = "";
+      }
+      // Model thinks for 12.5 seconds (> 7.0s empty-response cutoff!) with active Stop button in .actions-bar (0 prose yet!)
+      await h.advanceClock(12500);
+      const prematureErr = h.emitted.find(
+        (e) => e.type === "turn_error" && String(e.error || "").includes("empty response")
+      );
+      return { stillRunning: Boolean(h.inFlightReqId), prematureError: prematureErr?.error || "" };
+    }
+
+    if (a.op === "finishTurnHiddenTabFrozenLoader") {
+      if (!h.inFlightReqId || !h.currentModelTurn) return { noop: true };
+      const reqId = h.inFlightReqId;
+      Object.defineProperty(doc, "hidden", { value: true, configurable: true });
+      // Model finishes in 6s with 0 thoughts, 1 closed @@MCP-CALL@@, and .turn-header .duration = "6s",
+      // while Chromium hidden-tab keeps .loading-line-container frozen in DOM!
+      const headerDiv = doc.createElement("div");
+      headerDiv.className = "turn-header";
+      headerDiv.innerHTML = `<span class="model-name">Gemini 4 Carbon</span><span>Ran for <span class="duration">6s</span></span>`;
+      const bubbleDiv = doc.createElement("div");
+      bubbleDiv.className = "bubble";
+      bubbleDiv.innerHTML = `<div class="v4-prose-markdown"><pre><code>${CALL_OPEN}\n{"id":"c1","server":"executor","tool":"ping","arguments":{}}\n${CALL_CLOSE}</code></pre></div>`;
+      h.currentModelTurn.insertBefore(headerDiv, h.currentModelTurn.firstChild);
+      h.currentModelTurn.appendChild(bubbleDiv);
+      h.setStopButtonActive(false);
+
+      await h.advanceClock(2600);
+      const done = h.emitted.find((e) => e.type === "turn_complete" && e.requestId === reqId);
+      return { completedPromptly: Boolean(done), fullText: done?.fullText || "" };
+    }
+
+    if (a.op === "probeWithFrozenMatSelectOverlay") {
+      // Simulate hidden-tab frozen .cdk-overlay-pane while mat-select aria-expanded remains "true"
+      const sel = doc.querySelector("mat-select") as any;
+      if (sel) sel.setAttribute("aria-expanded", "true");
+      let ov = doc.querySelector(".cdk-overlay-container") as any;
+      if (!ov) {
+        ov = doc.createElement("div");
+        ov.className = "cdk-overlay-container";
+        ov.innerHTML = `<div class="cdk-overlay-pane">
+          <mat-option><span class="model-name-text">Gemini 4 Carbon</span></mat-option>
+          <mat-option><span class="model-name-text">Gemini 4 Neon</span></mat-option>
+          <mat-option><span class="model-name-text">Gemini 4 Hydrogen</span></mat-option>
+        </div>`;
+        doc.body.appendChild(ov);
+      }
+      const st = await h.sendToContent({ type: "probe_status", wsConnected: true, directIntercept: true });
+      return { model: st?.model || "", busy: Boolean(st?.busy) };
+    }
+
+    if (a.op === "toggleBridgeUi") {
+      await h.sendToContent({ type: "set_bridge_ui", enabled: a.enabled });
+      await h.advanceClock(350);
+      return { enabled: a.enabled };
+    }
+
+    return {};
+  },
+  observe: async (h) => {
+    const doc = h.win.document;
+    const st = await h.sendToContent({ type: "probe_status", wsConnected: true, directIntercept: true });
+    const hist = await h.sendToContent({ type: "extract_page_history", allowScroll: false });
+    const lastErrEvt = [...h.emitted].reverse().find((e) => e.type === "turn_error");
+    const completedCount = h.emitted.filter((e) => e.type === "turn_complete").length;
+
+    const stage = doc.getElementById("gb-bridge-chat-stage");
+    let stageHasLeakedMarkers = false;
+    if (stage && !stage.hidden) {
+      const userBubbles = Array.from(stage.querySelectorAll(".gb-turn-user-bubble")) as any[];
+      const proseBlocks = Array.from(stage.querySelectorAll(".gb-prose")) as any[];
+      for (const n of [...userBubbles, ...proseBlocks]) {
+        const t = String(n.textContent || "");
+        if (t.includes(BRIDGE_HDR_OPEN) || t.includes(CALL_OPEN)) {
+          stageHasLeakedMarkers = true;
+        }
+      }
+    }
+
+    const extractedTurns = Array.isArray(hist?.turns) ? hist.turns : [];
+    const stageCountedAsRawModelTurn = extractedTurns.some((t: any) =>
+      String(t?.text || "").includes("worked for")
+    );
+
+    return {
+      inFlight: Boolean(h.inFlightReqId),
+      lastError: String(lastErrEvt?.error || ""),
+      completedCount,
+      probedModel: String(st?.model || ""),
+      probedBusyWhenIdle: !h.inFlightReqId && Boolean(st?.busy),
+      stageHasLeakedMarkers,
+      stageCountedAsRawModelTurn,
+    };
+  },
+  close: async (h) => {
+    h.timers.clear();
+    await h.win.happyDOM.close();
+  },
+});
+
+export default test<Act, Record<string, never>, { dom: typeof contentHost }>({
+  id: "bridge-content-dom",
+  bug: "buttonless-composer-scope",
+  maxSteps: 10,
+  hosts: { dom: contentHost },
+  state: () => ({}),
+  choices(w): Choice<Act>[] {
+    const s = w.snapshots.dom;
+    const out: Choice<Act>[] = [
+      choice<Act>({ op: "probeWithFrozenMatSelectOverlay" }),
+      choice<Act>({ op: "toggleBridgeUi", enabled: true }),
+      choice<Act>({ op: "toggleBridgeUi", enabled: false }),
+    ];
+    if (!s.inFlight) {
+      out.push(
+        choice<Act>({ op: "submitPrompt", withBootstrap: true }, 3),
+        choice<Act>({ op: "submitPrompt", withBootstrap: false }, 3)
+      );
+    } else {
+      out.push(
+        choice<Act>({ op: "thinkLongInMaxMode" }, 3),
+        choice<Act>({ op: "finishTurnHiddenTabFrozenLoader" }, 3)
+      );
+    }
+    return out;
+  },
+  act(w, a) {
+    w.hosts.dom.send(a);
+  },
+  reply(_w, sent, rawReply) {
+    if (sent.action.op === "thinkLongInMaxMode") {
+      const r = rawReply as { noop?: boolean; stillRunning?: boolean; prematureError?: string };
+      if (!r.noop) {
+        assert(
+          Boolean(r.stillRunning) && !r.prematureError,
+          "no-false-empty-response-during-max-thinking",
+          `Prematurely aborted active Max thinking turn: ${r.prematureError}`
+        );
+      }
+    }
+    if (sent.action.op === "finishTurnHiddenTabFrozenLoader") {
+      const r = rawReply as { noop?: boolean; completedPromptly?: boolean; fullText?: string };
+      if (!r.noop) {
+        assert(
+          Boolean(r.completedPromptly),
+          "hidden-tab-frozen-loader-completes-on-duration",
+          "Turn stayed stuck on frozen hidden-tab loading trace despite completed .turn-header .duration"
+        );
+        assert(
+          String(r.fullText || "").includes(CALL_OPEN),
+          "completed-turn-preserves-mcp-call"
+        );
+      }
+    }
+  },
+  check(w) {
+    const s = w.snapshots.dom;
+    assert(!s.probedBusyWhenIdle, "voice-mic-swap-layer-never-triggers-false-busy");
+    assert(
+      !/Gemini\s+4.*Gemini\s+4/i.test(s.probedModel),
+      "model-label-never-concatenates-overlay-options",
+      `Concatenated model label: ${s.probedModel}`
+    );
+    assert(!s.stageHasLeakedMarkers, "bridge-stage-hides-raw-protocol-markers");
+    assert(!s.stageCountedAsRawModelTurn, "bridge-stage-excluded-from-raw-turn-scrape");
+  },
+});

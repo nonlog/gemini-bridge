@@ -4,9 +4,13 @@ const hubWsUrlInput = document.getElementById("hubWsUrl");
 const bridgeTokenInput = document.getElementById("bridgeToken");
 const pinnedTabSelect = document.getElementById("pinnedTab");
 const enabledCheckbox = document.getElementById("enabled");
+const directInterceptCheckbox = document.getElementById("directIntercept");
+const bridgeChatUiCheckbox = document.getElementById("bridgeChatUi");
+const wideBuildChatCheckbox = document.getElementById("wideBuildChat");
 const saveBtn = document.getElementById("saveBtn");
 const openWebBtn = document.getElementById("openWebBtn");
 const runTabMcpBtn = document.getElementById("runTabMcpBtn");
+const compactTabBtn = document.getElementById("compactTabBtn");
 
 runTabMcpBtn?.addEventListener("click", () => {
   runTabMcpBtn.disabled = true;
@@ -20,6 +24,22 @@ runTabMcpBtn?.addEventListener("click", () => {
       runTabMcpBtn.disabled = false;
       runTabMcpBtn.textContent = prev;
       tabInfo.textContent = "⚠️ " + (res?.error || "Open a Gemini or AI Studio tab and type a prompt first.");
+    }
+  });
+});
+
+compactTabBtn?.addEventListener("click", () => {
+  compactTabBtn.disabled = true;
+  const prev = compactTabBtn.textContent;
+  compactTabBtn.textContent = "Compacting…";
+  chrome.runtime.sendMessage({ type: "popup_compact_active_tab" }, (res) => {
+    if (res && res.ok) {
+      compactTabBtn.textContent = "✓ Compacting!";
+      setTimeout(() => window.close(), 650);
+    } else {
+      compactTabBtn.disabled = false;
+      compactTabBtn.textContent = prev;
+      tabInfo.textContent = "⚠️ " + (res?.error || "Open an active AI Studio conversation tab first.");
     }
   });
 });
@@ -48,6 +68,15 @@ function renderState(res) {
   hubWsUrlInput.value = settings.hubWsUrl || "";
   bridgeTokenInput.value = settings.bridgeToken || "";
   enabledCheckbox.checked = settings.enabled !== false;
+  if (directInterceptCheckbox) {
+    directInterceptCheckbox.checked = settings.directIntercept !== false;
+  }
+  if (bridgeChatUiCheckbox) {
+    bridgeChatUiCheckbox.checked = settings.bridgeChatUi !== false;
+  }
+  if (wideBuildChatCheckbox) {
+    wideBuildChatCheckbox.checked = settings.wideBuildChat !== false;
+  }
 
   pinnedTabSelect.innerHTML = '<option value="">Auto-select active provider tab</option>';
   for (const t of tabs || []) {
@@ -88,6 +117,32 @@ function renderState(res) {
 
 chrome.runtime.sendMessage({ type: "popup_get_state" }, renderState);
 
+directInterceptCheckbox?.addEventListener("change", () => {
+  chrome.runtime.sendMessage(
+    {
+      type: "content_toggle_intercept",
+      enabled: directInterceptCheckbox.checked,
+    },
+    () => {
+      chrome.runtime.sendMessage({ type: "popup_get_state" }, renderState);
+    }
+  );
+});
+
+bridgeChatUiCheckbox?.addEventListener("change", () => {
+  chrome.runtime.sendMessage({
+    type: "content_toggle_bridge_ui",
+    enabled: bridgeChatUiCheckbox.checked,
+  });
+});
+
+wideBuildChatCheckbox?.addEventListener("change", () => {
+  chrome.runtime.sendMessage({
+    type: "content_toggle_wide_build",
+    enabled: wideBuildChatCheckbox.checked,
+  });
+});
+
 saveBtn.addEventListener("click", () => {
   const pinnedVal = pinnedTabSelect.value ? Number(pinnedTabSelect.value) : null;
   saveBtn.textContent = "Reconnecting…";
@@ -97,7 +152,9 @@ saveBtn.addEventListener("click", () => {
       hubWsUrl: hubWsUrlInput.value,
       bridgeToken: bridgeTokenInput.value,
       enabled: enabledCheckbox.checked,
-      directIntercept: false,
+      directIntercept: directInterceptCheckbox ? directInterceptCheckbox.checked : true,
+      bridgeChatUi: bridgeChatUiCheckbox ? bridgeChatUiCheckbox.checked : true,
+      wideBuildChat: wideBuildChatCheckbox ? wideBuildChatCheckbox.checked : true,
       pinnedTabId: pinnedVal,
     },
     () => {

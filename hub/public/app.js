@@ -2652,7 +2652,14 @@
 
       if (m.role === "user") {
         // Recover raw or DOM-truncated @@MCP-RESULT@@ / JSON-escaped line-dump user bubbles from historical syncs
-        const hasResultMarker = text.includes("@@MCP-RESULT@@") || text.includes("@@END-MCP-RESULT@@");
+        // (Exclude [MCP Bridge Instructions] bootstrap prompts, which mention "@@MCP-RESULT@@" in their prose instructions!)
+        const trimmedUser = text.trim();
+        const isBootstrapUser =
+          trimmedUser.startsWith("[MCP Bridge Instructions]") ||
+          trimmedUser.startsWith("[MCP Bridge Toolset Updated]") ||
+          trimmedUser.startsWith("[System Instructions]");
+        const hasResultMarker =
+          !isBootstrapUser && (text.includes("@@MCP-RESULT@@") || text.includes("@@END-MCP-RESULT@@"));
         const looksLikeEscapedToolDump =
           (prevWasToolCallAssistant || text.includes("...[Bridge truncated")) &&
           (/\\n\d{2,5}:\s/.test(text) || /^[\s\S]{0,120}"server"\s*:\s*"/.test(text));

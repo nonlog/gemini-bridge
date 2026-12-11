@@ -30,11 +30,12 @@
   }
 
   const STOP_WORD_RE = /(?:^|\s)(stop|cancel|停止|中止)(?=\s|$|ctrl|cmd|⌘|⌃)/i;
-  const THOUGHT_HEADER_RE = /^(?:auto_awesome\s*|spark\s*)?(thought|thinking|思考)/i;
+  const THOUGHT_HEADER_RE =
+    /^(?:(?:auto_awesome|spark|lightbulb|lightbulb_outline|psychology|tips_and_updates|bolt)\s+)*(thought|thinking|思考)/i;
   const APPS_ROUTE_RE = /^\/(?:u\/\d+\/)?(?:app\/)?apps(?:\/|$)/i;
   const APPS_CONCRETE_RE = /^\/(?:u\/\d+\/)?(?:app\/)?apps\/[^/]+/i;
   const BRIDGE_MARKER_RE =
-    /\[System Instructions\]|\[MCP Bridge Instructions\]|\[MCP Bridge Toolset Updated\]|\[MCP Bridge Update:|\[MCP Bridge Notice:|@@MCP-CALL@@|@@MCP-RESULT@@/;
+    /\[System Instructions\]|\[MCP Bridge Instructions\]|\[MCP Bridge Toolset Updated\]|\[Context Compaction & Session Handoff\]|\[MCP Bridge Update:|\[MCP Bridge Notice:|@@MCP-CALL@@|@@MCP-RESULT@@/;
 
   const DEFAULT_APPS_MODELS = [
     "Gemini 4 Neon",
@@ -68,16 +69,212 @@
 
   let isProgrammaticSubmit = false;
   let wsConnected = true;
-  let directIntercept = false;
+  let directIntercept = true;
+  let wideBuildChat = true;
+  let bridgeChatUi = true;
+  const turnMetricsMap = new WeakMap();
+  const stageExpandState = new Map();
   let cachedAppsModel = "Gemini 4 Neon";
+  let explicitAppsModelOverride = "";
+  let explicitAppsModelTurnBaseline = -1;
   let cachedAppsModels = [...DEFAULT_APPS_MODELS];
   let cachedChatModels = [...DEFAULT_CHAT_MODELS];
   let cachedChatSubModes = [...CANONICAL_CHAT_SUBMODES];
   let cachedAppsSubModes = null;
+  let domMaskTimer = null;
+  let foldObserver = null;
+  let lastNativeUserDraft = "";
+  let nativeDispatchPending = false;
 
-  chrome.storage?.local?.get(["cachedAppsModel"], (res) => {
-    if (res?.cachedAppsModel) cachedAppsModel = res.cachedAppsModel;
+  chrome.storage?.local?.get(["cachedAppsModel", "wideBuildChat", "bridgeChatUi"], (res) => {
+    if (res?.cachedAppsModel) {
+      const sanitized = cleanModelLabel(res.cachedAppsModel);
+      if (sanitized) {
+        cachedAppsModel = sanitized;
+        if (sanitized !== res.cachedAppsModel) {
+          chrome.storage?.local?.set({ cachedAppsModel: sanitized });
+        }
+      }
+    }
+    if (typeof res?.wideBuildChat === "boolean") {
+      wideBuildChat = res.wideBuildChat;
+    }
+    if (typeof res?.bridgeChatUi === "boolean") {
+      bridgeChatUi = res.bridgeChatUi;
+    }
+    applyWideBuildModeDom();
+    applyBridgeUiModeDom();
+    scheduleDomMasking();
   });
+
+  function makeHeaderSvgIcon(kind) {
+    const NS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(NS, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    svg.classList.add("gb-hdr-btn-svg");
+    const path = document.createElementNS(NS, "path");
+    if (kind === "sparkle") {
+      path.setAttribute(
+        "d",
+        "M12 2.5c.42 5.1 4.4 9.08 9.5 9.5-5.1.42-9.08 4.4-9.5 9.5-.42-5.1-4.4-9.08-9.5-9.5 5.1-.42 9.08-4.4 9.5-9.5z"
+      );
+    } else {
+      path.setAttribute(
+        "d",
+        "M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zm0 2v10h9V7H4zm11 0v10h5V7h-5z"
+      );
+    }
+    svg.appendChild(path);
+    return svg;
+  }
+
+  function setHeaderBtnLabel(btn, iconKind, text) {
+    if (!btn) return;
+    let labelSpan = btn.querySelector(".gb-hdr-btn-label");
+    if (!labelSpan) {
+      while (btn.firstChild) btn.removeChild(btn.firstChild);
+      btn.appendChild(makeHeaderSvgIcon(iconKind));
+      labelSpan = document.createElement("span");
+      labelSpan.className = "gb-hdr-btn-label";
+      btn.appendChild(labelSpan);
+    }
+    if (labelSpan.textContent !== text) {
+      labelSpan.textContent = text;
+    }
+  }
+
+  function applyWideBuildModeDom() {
+    try {
+      const root = document.documentElement;
+      if (root) {
+        const cur = root.getAttribute("data-gb-wide-build");
+        if (wideBuildChat && cur !== "1") {
+          root.setAttribute("data-gb-wide-build", "1");
+        } else if (!wideBuildChat && cur !== null) {
+          root.removeAttribute("data-gb-wide-build");
+        }
+      }
+      const btn = document.getElementById("gb-toggle-build-preview-btn");
+      if (btn) {
+        const nextLabel = wideBuildChat ? "Preview" : "Wide Chat";
+        setHeaderBtnLabel(btn, "pane", nextLabel);
+        btn.classList.toggle("active", !wideBuildChat);
+        const nextTitle = wideBuildChat
+          ? "Currently in Wide Chat mode (right Preview hidden). Click to show Preview & Code."
+          : "Click to hide right Preview pane and expand Build chat like Playground.";
+        if (btn.title !== nextTitle) btn.title = nextTitle;
+      }
+    } catch (_) {}
+  }
+
+  function applyBridgeUiModeDom() {
+    try {
+      const root = document.documentElement;
+      if (root) {
+        const cur = root.getAttribute("data-gb-bridge-ui");
+        if (bridgeChatUi && cur !== "1") {
+          root.setAttribute("data-gb-bridge-ui", "1");
+        } else if (!bridgeChatUi && cur !== null) {
+          root.removeAttribute("data-gb-bridge-ui");
+        }
+      }
+      const btn = document.getElementById("gb-toggle-bridge-ui-btn");
+      if (btn) {
+        const nextLabel = bridgeChatUi ? "Bridge UI" : "Raw UI";
+        setHeaderBtnLabel(btn, "sparkle", nextLabel);
+        btn.classList.toggle("active", bridgeChatUi);
+        const nextTitle = bridgeChatUi
+          ? "Rendering chat in gemini.414222.xyz 3-layer worklog & prose format. Click to view raw AI Studio DOM."
+          : "Viewing raw AI Studio DOM. Click to switch to gemini.414222.xyz Bridge UI format.";
+        if (btn.title !== nextTitle) btn.title = nextTitle;
+      }
+      if (!bridgeChatUi) {
+        const stage = document.getElementById("gb-bridge-chat-stage");
+        if (stage) stage.hidden = true;
+        document
+          .querySelectorAll("[data-gb-stage-mounted]")
+          .forEach((el) => el.removeAttribute("data-gb-stage-mounted"));
+      }
+    } catch (_) {}
+  }
+
+  function createBridgeUiToggleBtn() {
+    const btn = document.createElement("button");
+    btn.id = "gb-toggle-bridge-ui-btn";
+    btn.type = "button";
+    btn.className = "gb-header-preview-toggle" + (bridgeChatUi ? " active" : "");
+    setHeaderBtnLabel(btn, "sparkle", bridgeChatUi ? "Bridge UI" : "Raw UI");
+    btn.title = bridgeChatUi
+      ? "Rendering chat in gemini.414222.xyz 3-layer worklog & prose format. Click to view raw AI Studio DOM."
+      : "Viewing raw AI Studio DOM. Click to switch to gemini.414222.xyz Bridge UI format.";
+    btn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      bridgeChatUi = !bridgeChatUi;
+      applyBridgeUiModeDom();
+      scheduleDomMasking();
+      try {
+        chrome.storage?.local?.set({ bridgeChatUi });
+        chrome.runtime?.sendMessage({ type: "content_toggle_bridge_ui", enabled: bridgeChatUi });
+      } catch (_) {}
+    });
+    return btn;
+  }
+
+  function ensureBuildHeaderToggleButton() {
+    try {
+      applyWideBuildModeDom();
+      applyBridgeUiModeDom();
+      const buildHeader = document.querySelector("ms-console-embed .page-header, .page-header");
+      if (buildHeader) {
+        const anchorBtn =
+          buildHeader.querySelector(
+            'button[aria-label="Copy app" i], button[aria-label*="sharing" i], button[aria-label*="publish" i], button[aria-label="Settings" i]'
+          ) || null;
+        if (anchorBtn && anchorBtn.parentElement) {
+          if (!document.getElementById("gb-toggle-bridge-ui-btn")) {
+            anchorBtn.parentElement.insertBefore(createBridgeUiToggleBtn(), anchorBtn);
+          }
+          if (!document.getElementById("gb-toggle-build-preview-btn")) {
+            const btn = document.createElement("button");
+            btn.id = "gb-toggle-build-preview-btn";
+            btn.type = "button";
+            btn.className = "gb-header-preview-toggle" + (!wideBuildChat ? " active" : "");
+            setHeaderBtnLabel(btn, "pane", wideBuildChat ? "Preview" : "Wide Chat");
+            btn.title = wideBuildChat
+              ? "Currently in Wide Chat mode (right Preview hidden). Click to show Preview & Code."
+              : "Click to hide right Preview pane and expand Build chat like Playground.";
+            btn.addEventListener("click", (ev) => {
+              ev.preventDefault();
+              ev.stopPropagation();
+              wideBuildChat = !wideBuildChat;
+              applyWideBuildModeDom();
+              try {
+                chrome.storage?.local?.set({ wideBuildChat });
+                chrome.runtime?.sendMessage({ type: "content_toggle_wide_build", enabled: wideBuildChat });
+              } catch (_) {}
+            });
+            anchorBtn.parentElement.insertBefore(btn, anchorBtn);
+          }
+        }
+        return;
+      }
+
+      const pgToolbar = document.querySelector("ms-playground-toolbar");
+      if (pgToolbar && !document.getElementById("gb-toggle-bridge-ui-btn")) {
+        const rightBox = pgToolbar.querySelector(".toolbar-right");
+        const firstBtn =
+          rightBox?.querySelector("button") ||
+          pgToolbar.querySelector(
+            'button[aria-label*="Make this an app" i], button[aria-label*="Share" i], button[aria-label*="New chat" i], button[aria-label*="View more" i]'
+          );
+        if (firstBtn && firstBtn.parentElement) {
+          firstBtn.parentElement.insertBefore(createBridgeUiToggleBtn(), firstBtn);
+        }
+      }
+    } catch (_) {}
+  }
 
   // Isolated-world sleep registry flushed by MV3 Service Worker `bridge_tick` pulses (every 75ms)
   // so Chrome's 5-minute Intensive Background Timer Throttling never freezes prompt submission!
@@ -197,6 +394,11 @@
     if (!raw) return "";
     let s = String(raw).replace(/\s+/g, " ").trim();
     s = s.replace(/^(?:spark|auto_awesome)\s+/i, "");
+    // Guard against mat-select concatenating trigger value + hidden mat-option labels (e.g. "Gemini 4 CarbonGemini 4 Neon...")
+    const secondGeminiIdx = s.slice(6).search(/Gemini\s+(?:\d|Flash|Pro|Ultra|Nano|Decision)/i);
+    if (secondGeminiIdx >= 0) {
+      s = s.slice(0, 6 + secondGeminiIdx).trim();
+    }
     s = s.replace(/\s*\(default\)/gi, "");
     s = s.replace(/\s+New(\b|\s.*$)/i, "");
     s = s.replace(/\s+gemini-[a-z0-9.-]+.*$/i, "");
@@ -299,16 +501,31 @@
     if (mode === "apps") {
       const openSelect = document.querySelector("mat-select[aria-label='Select the model for chat' i]");
       if (openSelect) {
-        const cleaned = cleanModelLabel(openSelect.textContent || "");
+        const valNode = openSelect.querySelector(
+          ".mat-mdc-select-value-text .model-name-text, .mat-mdc-select-value-text, .mat-select-value-text, .mat-mdc-select-min-line"
+        );
+        const cleaned = cleanModelLabel(valNode ? valNode.textContent || "" : openSelect.textContent || "");
         if (cleaned) {
           cachedAppsModel = cleaned;
           return cleaned;
         }
       }
+      const curModelTurns = getModelTurnElements("apps");
+      if (explicitAppsModelOverride && curModelTurns.length <= explicitAppsModelTurnBaseline) {
+        return explicitAppsModelOverride;
+      }
+      if (curModelTurns.length > 0) {
+        const lastHdrModel = curModelTurns[curModelTurns.length - 1].querySelector?.(".turn-header .model-name");
+        const hdrCleaned = cleanModelLabel(lastHdrModel ? lastHdrModel.textContent || "" : "");
+        if (hdrCleaned) {
+          cachedAppsModel = hdrCleaned;
+          return hdrCleaned;
+        }
+      }
       const chat = document.querySelector("ms-code-assistant-chat");
       if (chat) {
         const txt = chat.innerText || "";
-        const matches = Array.from(txt.matchAll(/(Gemini\s+[\w.\s-]+?)\s*•\s*Ran for\b/gi));
+        const matches = Array.from(txt.matchAll(/(Gemini\s+[\w.\s-]+?)\s*(?:•\s*)?Ran for\b/gi));
         if (matches.length > 0) {
           const last = cleanModelLabel(matches[matches.length - 1][1]);
           if (last) {
@@ -440,22 +657,55 @@
     return input.innerText || input.textContent || "";
   }
 
+  function isEffectivelyVisible(el) {
+    if (!isVisible(el)) return false;
+    const st = window.getComputedStyle(el);
+    return parseFloat(st.opacity || "1") > 0.05;
+  }
+
   function hasVisibleSpinner(el) {
     if (!el) return false;
-    return Array.from(el.querySelectorAll(".spin, mat-progress-spinner, [role='progressbar']")).some((s) => isVisible(s));
+    return Array.from(
+      el.querySelectorAll(
+        ".spin, .spinner, .running-spinner, .stop-square, mat-progress-spinner, mat-spinner, [role='progressbar']"
+      )
+    ).some((s) => isEffectivelyVisible(s));
   }
 
   function isButtonShowingStop(btn) {
-    if (!btn || !isVisible(btn)) return false;
-    if (hasVisibleSpinner(btn) || btn.classList.contains("stop-button") || btn.classList.contains("stop-generating")) {
+    // An active Stop control must be visible AND enabled (idle empty-composer .send-button is aria-disabled="true")
+    if (!btn || !isButtonEnabled(btn)) return false;
+    const aria = (
+      (btn.getAttribute("aria-label") || "") +
+      " " +
+      (btn.getAttribute("title") || "") +
+      " " +
+      (btn.getAttribute("mattooltip") || "")
+    ).trim();
+    // Never mistake Voice input / Microphone (which embeds a hidden recording-stop swap layer!), Attach, or Mode buttons for generation Stop!
+    if (
+      btn.classList.contains("composer-mic-button") ||
+      btn.classList.contains("add-media-menu-button") ||
+      btn.classList.contains("mode-selector-button") ||
+      /\b(voice|mic|microphone|speech|dictat|audio|insert\s+files|attach|upload|select\s+mode|settings|share|copy|remix|publish)\b/i.test(
+        aria
+      )
+    ) {
+      return false;
+    }
+    if (
+      hasVisibleSpinner(btn) ||
+      btn.classList.contains("stop-button") ||
+      btn.classList.contains("stop-generating")
+    ) {
       return true;
     }
-    const aria = ((btn.getAttribute("aria-label") || "") + " " + (btn.getAttribute("title") || "")).trim();
     if (/stop|cancel|abort|停止|中止|取消/i.test(aria)) return true;
 
     // Detect SVG square stop icon (<rect>) inside circular send/stop button (new AI Studio Build UI)
     const rects = btn.querySelectorAll("svg rect");
     for (const r of rects) {
+      if (!isEffectivelyVisible(r)) continue;
       const w = parseFloat(r.getAttribute("width") || "0");
       const h = parseFloat(r.getAttribute("height") || "0");
       if (w >= 6 && w <= 18 && Math.abs(w - h) <= 2) {
@@ -463,6 +713,7 @@
       }
     }
     for (const p of btn.querySelectorAll("svg path")) {
+      if (!isEffectivelyVisible(p)) continue;
       const d = (p.getAttribute("d") || "").trim();
       // Material square stop icon path: M6 6h12v12H6z or M8 8h8v8H8z
       if (/^M[678]\s+[678]h(?:8|10|12)v(?:8|10|12)H[678]/i.test(d)) {
@@ -471,10 +722,10 @@
     }
 
     for (const child of btn.querySelectorAll("span, mat-icon, div")) {
-      if (!isVisible(child)) continue;
+      if (!isEffectivelyVisible(child)) continue;
       if (child.children.length > 0) continue;
       const t = (child.textContent || "").trim();
-      if (/^(stop|stop_circle|progress_activity|cancel|停止|中止)$/i.test(t)) {
+      if (/^(stop|stop_circle|square|progress_activity|cancel|停止|中止)$/i.test(t)) {
         return true;
       }
     }
@@ -494,11 +745,15 @@
       }
     }
 
+    const input = mode === "apps" ? findComposerInput("apps") : null;
     const scope =
       mode === "apps"
-        ? document.querySelector("ms-code-assistant-chat, ms-applet-generator-form") || document
+        ? findTightAppsComposerBox(input) ||
+          document.querySelector("ms-code-assistant-chat .input-container, ms-applet-generator-form") ||
+          null
         : document.querySelector(".prompt-box-container, ms-prompt-box") || document;
 
+    if (!scope) return null;
     for (const btn of scope.querySelectorAll("button")) {
       if (isButtonShowingStop(btn)) {
         return btn;
@@ -516,10 +771,49 @@
     return /^Run(?:\s|Ctrl|Cmd|⌘|⌃|$)/i.test(inner);
   }
 
+  function getButtonLabelWithoutIcons(btn) {
+    if (!btn) return "";
+    try {
+      const clone = btn.cloneNode(true);
+      clone.querySelectorAll("svg, mat-icon, .material-icons, .material-symbols-outlined, .material-symbols-rounded").forEach((n) => n.remove());
+      return (clone.textContent || "").replace(/\s+/g, " ").trim();
+    } catch (_) {
+      return (btn.innerText || btn.textContent || "").replace(/\s+/g, " ").trim();
+    }
+  }
+
+  function findTightAppsComposerBox(input) {
+    if (!input) return null;
+    // Note: AI Studio Build wraps <textarea> in a buttonless .input-wrapper while buttons live in sibling .actions-bar!
+    // Always require the chosen composer container to actually contain at least one <button>.
+    const direct = input.closest(
+      ".prompt-box, .prompt-box-container, .input-container, .prompt-input-container, .chat-input-container, .composer-container, form"
+    );
+    if (direct && !direct.matches("ms-code-assistant-chat") && direct.querySelector("button")) {
+      return direct;
+    }
+    let cur = input.parentElement;
+    let best = null;
+    for (let depth = 0; depth < 6 && cur && cur !== document.body; depth++) {
+      if (cur.matches("ms-code-assistant-chat, main, section")) break;
+      const rect = cur.getBoundingClientRect?.();
+      if (rect && rect.height > 320) break;
+      if (cur.querySelector("button")) {
+        best = cur;
+        break;
+      }
+      cur = cur.parentElement;
+    }
+    return best;
+  }
+
   function findSendButton(mode = detectMode()) {
+    const input = findComposerInput(mode);
     const scope =
       mode === "apps"
-        ? document.querySelector("ms-code-assistant-chat, ms-applet-generator-form") || document
+        ? findTightAppsComposerBox(input) ||
+          document.querySelector("ms-code-assistant-chat .input-container, ms-applet-generator-form") ||
+          null
         : document.querySelector(".prompt-box-container, ms-prompt-box") || document;
 
     const selectors =
@@ -547,31 +841,67 @@
             'button[type="submit"]',
           ];
 
+    const primaryScope =
+      scope ||
+      (mode === "apps"
+        ? document.querySelector("ms-code-assistant-chat, ms-applet-generator-form") || document
+        : document);
+
     for (const sel of selectors) {
-      for (const btn of scope.querySelectorAll(sel)) {
+      for (const btn of primaryScope.querySelectorAll(sel)) {
         if (!isVisible(btn)) continue;
         if (isButtonShowingStop(btn)) continue;
+        if (
+          btn.closest(
+            ".suggestions, .starter-prompts, .templates, .chips, mat-chip-set, mat-chip-listbox, .example-prompts, .prompt-suggestions"
+          )
+        ) {
+          continue;
+        }
         const label = ((btn.getAttribute("aria-label") || "") + " " + (btn.getAttribute("title") || "")).trim();
         if (/feedback|thumb|share|copy|voice|mic|attach|upload|add\s+file|mode/i.test(label)) continue;
+        if (mode === "apps") {
+          const nonIconText = getButtonLabelWithoutIcons(btn);
+          if (nonIconText && !/^(?:send|build|run|submit|发送|提交|↑)$/i.test(nonIconText)) continue;
+        }
         return btn;
       }
     }
 
-    // Structural fallback for AI Studio Build's icon-only circular/rounded upward-arrow submit button
+    // Structural fallback for AI Studio Build's icon-only circular/rounded upward-arrow submit button.
+    // Strictly scoped to the immediate composer box around the input — NEVER scans ms-applet-generator-form
+    // or page-level starter template chips (e.g. "Build an Android app").
     if (mode === "apps") {
-      const input = findComposerInput("apps");
-      const composerBox =
-        (input &&
-          input.closest(
-            ".input-container, .prompt-input-container, .chat-input-container, .composer-container, form, ms-applet-generator-form, ms-code-assistant-chat"
-          )) ||
-        scope;
+      const composerBox = findTightAppsComposerBox(input);
+      if (!composerBox) return null;
+      const inputRect = input?.getBoundingClientRect?.() || null;
       const candidates = [];
       for (const btn of composerBox.querySelectorAll("button")) {
         if (!isVisible(btn) || isButtonShowingStop(btn)) continue;
-        if (btn.classList.contains("mode-selector-button") || btn.closest("ms-mode-selector, mat-select")) continue;
-        // Must not be inside an earlier chat message turn bubble
+        if (
+          btn.classList.contains("mode-selector-button") ||
+          btn.classList.contains("ifl-button") ||
+          btn.classList.contains("chevron-btn") ||
+          btn.classList.contains("remove-file-button") ||
+          btn.closest("ms-mode-selector, mat-select")
+        ) {
+          continue;
+        }
         if (btn.closest(".bubble, [data-turn-role]")) continue;
+        if (
+          btn.closest(
+            ".suggestions, .starter-prompts, .templates, .chips, mat-chip-set, mat-chip-listbox, .example-prompts, .prompt-suggestions, [role='listbox']"
+          )
+        ) {
+          continue;
+        }
+        const rect = btn.getBoundingClientRect?.() || { left: 0, top: 0, width: 0, height: 0 };
+        if (rect.width > 120 || rect.height > 72) continue;
+        if (inputRect && rect.top > inputRect.bottom + 90) continue;
+
+        const nonIconText = getButtonLabelWithoutIcons(btn);
+        if (nonIconText && !/^(?:send|build|run|submit|发送|提交|↑)$/i.test(nonIconText)) continue;
+
         const ariaAndTitle = (
           (btn.getAttribute("aria-label") || "") +
           " " +
@@ -588,7 +918,7 @@
           continue;
         }
         if (
-          /\b(?:add|attach|upload|insert|file|image|media|mic|microphone|voice|dictat|speech|audio|mode|model|setting|close|clear|back|feedback|thumb|copy|share|menu)\b/i.test(
+          /\b(?:add|attach|upload|insert|file|image|media|mic|microphone|voice|dictat|speech|audio|mode|model|setting|close|clear|back|feedback|thumb|copy|share|menu|template|example|suggestion)\b/i.test(
             ariaAndTitle
           )
         ) {
@@ -599,7 +929,6 @@
             rawTxt
           ) || Boolean(btn.querySelector("svg, mat-icon"));
         if (!hasSendIcon) continue;
-        const rect = btn.getBoundingClientRect?.() || { left: 0, top: 0 };
         candidates.push({ btn, left: rect.left || 0, top: rect.top || 0 });
       }
       if (candidates.length > 0) {
@@ -646,15 +975,21 @@
       ok = false;
     }
 
-    if (!ok || (normalized && !(input.innerText || input.textContent || "").trim())) {
+    const afterExecText = (input.innerText || input.textContent || "").trim();
+    if (!ok || (normalized ? !afterExecText : afterExecText.length > 0)) {
       input.textContent = normalized;
-      input.dispatchEvent(
-        typeof InputEvent !== "undefined"
-          ? new InputEvent("input", { bubbles: true, inputType: "insertText", data: normalized })
-          : new Event("input", { bubbles: true })
-      );
     }
-    input.dispatchEvent(new Event("change", { bubbles: true }));
+    input.dispatchEvent(
+      typeof InputEvent !== "undefined"
+        ? new InputEvent("input", {
+            bubbles: true,
+            composed: true,
+            inputType: normalized ? "insertText" : "deleteContentBackward",
+            data: normalized || null,
+          })
+        : new Event("input", { bubbles: true, composed: true })
+    );
+    input.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
     return true;
   }
 
@@ -685,6 +1020,7 @@
           })
         );
       }
+      return;
     }
     for (const type of ["keydown", "keypress", "keyup"]) {
       input.dispatchEvent(
@@ -735,13 +1071,127 @@
     return "";
   }
 
+  function isAppsComposerSubtree(el) {
+    if (!el || el.nodeType !== 1) return true;
+    if (
+      el.matches?.(
+        ".input-container, .prompt-input-container, .chat-input-container, .composer-container, form, ms-applet-generator-form, header, nav, .chat-header, .toolbar"
+      )
+    ) {
+      return true;
+    }
+    return Boolean(el.querySelector?.("textarea, [contenteditable='true'], ms-applet-generator-form"));
+  }
+
+  function hasAppsModelSignals(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.id === "gb-bridge-chat-stage" || el.closest?.("#gb-bridge-chat-stage")) return false;
+    return Boolean(
+      el.querySelector?.(
+        "ms-cmark-node, ms-thought-chunk, ms-expandable-turn, mat-expansion-panel, ms-code-block, .v4-prose-markdown, .compact-markdown, .initial-working-trace, ms-thinking-mark, .markdown, .model-response"
+      ) ||
+        el.matches?.(
+          "ms-cmark-node, ms-thought-chunk, ms-expandable-turn, .v4-prose-markdown, .compact-markdown, .markdown, .model-response"
+        )
+    );
+  }
+
+  function findTrailingUnbubbledModelTurn(chat, afterUserEl, beforeUserEl = null) {
+    if (!chat || !afterUserEl) return null;
+    // Walk up through ms-console-turn -> .turn.input -> .turn-group -> .turn-container (up to 6 levels)
+    let anchor = afterUserEl;
+    for (let depth = 0; depth < 6 && anchor && anchor !== chat; depth++) {
+      let sib = anchor.nextElementSibling;
+      while (sib) {
+        if (beforeUserEl && (sib === beforeUserEl || sib.contains(beforeUserEl))) return null;
+        if (
+          beforeUserEl &&
+          !(sib.compareDocumentPosition(beforeUserEl) & Node.DOCUMENT_POSITION_FOLLOWING)
+        ) {
+          return null;
+        }
+        if (
+          sib.id !== "gb-bridge-chat-stage" &&
+          !isAppsComposerSubtree(sib) &&
+          !sib.classList?.contains("input") &&
+          !sib.matches?.(".bubble.user") &&
+          !sib.querySelector?.(".bubble.user")
+        ) {
+          if (sib.classList?.contains("turn") || hasAppsModelSignals(sib)) return sib;
+        }
+        sib = sib.nextElementSibling;
+      }
+      anchor = anchor.parentElement;
+    }
+    return null;
+  }
+
+  function collectAppsTurnNodes(chat) {
+    if (!chat) return [];
+
+    // 1) Explicit data-turn-role elements inside Build chat
+    const roleTurns = Array.from(chat.querySelectorAll("[data-turn-role]"));
+    if (roleTurns.length > 0) {
+      return roleTurns
+        .map((el) => {
+          const r = (el.getAttribute("data-turn-role") || "").toLowerCase();
+          return {
+            role: r === "user" ? "user" : "assistant",
+            el,
+          };
+        })
+        .filter((item) => item.el && !isAppsComposerSubtree(item.el));
+    }
+
+    // 2) Collect all .bubble elements in exact DOM order, AND check between consecutive .bubble.user
+    //    anchors (and after the last .bubble.user) for any model response rendered without a .bubble class.
+    const allBubbles = Array.from(chat.querySelectorAll(".bubble")).filter((b) => !isAppsComposerSubtree(b));
+    if (allBubbles.length > 0) {
+      const items = [];
+      const seenModelEls = new Set();
+      for (let i = 0; i < allBubbles.length; i++) {
+        const b = allBubbles[i];
+        const isUser = b.classList.contains("user");
+        if (isUser) {
+          items.push({ role: "user", el: b });
+        } else {
+          // Promote inner assistant .bubble to enclosing div.turn so sibling .turn-header ("Ran for Xs")
+          // and <ms-expandable-turn> ("Thought for Xs") inside the same turn are included!
+          const hostTurn = b.closest(".turn:not(.input)");
+          const modelEl = hostTurn && !hostTurn.querySelector(".bubble.user") ? hostTurn : b;
+          if (!seenModelEls.has(modelEl)) {
+            seenModelEls.add(modelEl);
+            items.push({ role: "assistant", el: modelEl });
+          }
+        }
+
+        if (isUser) {
+          const nextBubble = allBubbles[i + 1] || null;
+          const nextIsModelBubble = nextBubble && !nextBubble.classList.contains("user");
+          if (!nextIsModelBubble) {
+            const unbubbled = findTrailingUnbubbledModelTurn(chat, b, nextBubble);
+            if (unbubbled && !seenModelEls.has(unbubbled)) {
+              seenModelEls.add(unbubbled);
+              items.push({ role: "assistant", el: unbubbled });
+            }
+          }
+        }
+      }
+      return items;
+    }
+
+    return [];
+  }
+
   function getModelTurnElements(mode = detectMode()) {
     if (mode === "apps") {
       const chat = document.querySelector("ms-code-assistant-chat");
       if (!chat) return [];
-      const bubbles = Array.from(chat.querySelectorAll(".bubble")).filter((b) => !b.classList.contains("user"));
-      if (bubbles.length > 0) return bubbles;
-      return Array.from(chat.querySelectorAll('[data-turn-role="Model" i], [data-turn-role="model" i]'));
+      const nodes = collectAppsTurnNodes(chat)
+        .filter((item) => item.role === "assistant")
+        .map((item) => item.el);
+      // Deduplicate nested elements
+      return nodes.filter((el, idx) => !nodes.some((other, j) => j !== idx && other.contains(el)));
     }
 
     return Array.from(document.querySelectorAll("[data-turn-role]")).filter((el) => {
@@ -878,12 +1328,19 @@
       let matchedEl = null;
 
       for (const opt of options) {
-        const clean = cleanModelLabel(opt.textContent || "");
+        const optNameEl = opt.querySelector(".model-name-text, .mdc-list-item__primary-text");
+        const clean = cleanModelLabel(optNameEl ? optNameEl.textContent || "" : opt.textContent || "");
         if (clean) discovered.push(clean);
         if (clean.toLowerCase() === targetLower) matchedEl = opt;
       }
       if (!matchedEl) {
-        matchedEl = options.find((opt) => cleanModelLabel(opt.textContent || "").toLowerCase().includes(targetLower)) || null;
+        matchedEl =
+          options.find((opt) => {
+            const optNameEl = opt.querySelector(".model-name-text, .mdc-list-item__primary-text");
+            return cleanModelLabel(optNameEl ? optNameEl.textContent || "" : opt.textContent || "")
+              .toLowerCase()
+              .includes(targetLower);
+          }) || null;
       }
       if (discovered.length > 0) cachedAppsModels = Array.from(new Set(discovered));
 
@@ -894,18 +1351,32 @@
         throw new Error(`Model not found: ${targetModelName}`);
       }
 
-      const chosenClean = cleanModelLabel(matchedEl.textContent || "") || targetModelName;
+      const matchedNameEl = matchedEl.querySelector(".model-name-text, .mdc-list-item__primary-text");
+      const chosenClean =
+        cleanModelLabel(matchedNameEl ? matchedNameEl.textContent || "" : matchedEl.textContent || "") ||
+        cleanModelLabel(targetModelName);
       matchedEl.click();
       await sleep(220);
+
+      if (modelSelect.getAttribute("aria-expanded") === "true" || document.querySelector(".cdk-overlay-backdrop")) {
+        dismissAnyOverlay();
+        await sleep(140);
+      }
 
       if (openedSidebar) {
         const closeBtn = document.querySelector("button[aria-label='Close panel']");
         if (closeBtn && isVisible(closeBtn)) closeBtn.click();
+        await sleep(140);
       }
 
       cachedAppsModel = chosenClean;
+      explicitAppsModelOverride = chosenClean;
+      explicitAppsModelTurnBaseline = getModelTurnElements("apps").length;
       chrome.storage?.local?.set({ cachedAppsModel: chosenClean });
-      return getStatusPayload();
+      return {
+        ...getStatusPayload(),
+        model: chosenClean,
+      };
     }
 
     if (mode === "chat") {
@@ -1202,6 +1673,7 @@
   function shouldSkipSubtree(el) {
     if (
       el.hasAttribute("data-mcp-bridge-mask") ||
+      el.id === "gb-bridge-chat-stage" ||
       el.id === "aistudio-remote-bridge-bar" ||
       el.id === "aistudio-remote-bridge-chip" ||
       el.id === "mcp-button-wrapper" ||
@@ -1229,16 +1701,16 @@
 
     const cls = typeof el.className === "string" ? el.className : "";
     if (
-      /\b(material-symbols-outlined|author-label|turn-label|turn-information|initial-working-trace|agent-activity-steps-container|thought-container|thinking-process|thought-panel|function-block|function-result-container|turn-footer|actions-container|bubble-actions|feedback-buttons)\b/i.test(
+      /\b(material-symbols-outlined|turn-header|turn-action-strip|turn-action-strip-meta|timestamp|turn-timestamp|author-label|turn-label|turn-information|initial-working-trace|thinking|loading-line-container|loading-text|line-content|chat-composer-loader|arena-panel-loading|agent-activity-steps-container|thought-container|thinking-process|thought-panel|function-block|function-result-container|turn-footer|actions-container|bubble-actions|feedback-buttons)\b/i.test(
         cls
       )
     ) {
       return true;
     }
 
-    if (tag === "MAT-EXPANSION-PANEL" || tag === "DETAILS") {
+    if (tag === "MAT-EXPANSION-PANEL" || tag === "DETAILS" || tag === "MS-EXPANDABLE-TURN") {
       if (el.closest("ms-code-block")) return false;
-      const header = el.querySelector("mat-expansion-panel-header, summary");
+      const header = el.querySelector("mat-expansion-panel-header, summary, .header, button.header-trigger");
       const headerTxt = (header ? header.textContent : "")?.replace(/\s+/g, " ").trim() || "";
       if (THOUGHT_HEADER_RE.test(headerTxt)) return true;
     }
@@ -1376,12 +1848,21 @@
     return inner;
   }
 
-  // Auto-expands collapsed Gemini 4 <ms-agent-activity-steps> & <ms-thought-chunk> once so Angular mounts thought body
+  // Auto-expands collapsed Gemini 4 <ms-agent-activity-steps>, <ms-thought-chunk>, and Build <ms-expandable-turn> panels once so Angular mounts thought body
   function ensureThoughtPanelsExpanded(turnEl) {
     if (!turnEl) return;
-    const targets = turnEl.querySelectorAll(
-      'ms-agent-activity-steps button.steps-header[aria-expanded="false"], ms-agent-activity-steps button.tool-summary-row[aria-expanded="false"], ms-thought-chunk mat-expansion-panel-header[aria-expanded="false"]'
+    const targets = Array.from(
+      turnEl.querySelectorAll(
+        'ms-agent-activity-steps button.steps-header[aria-expanded="false"], ms-agent-activity-steps button.tool-summary-row[aria-expanded="false"], ms-thought-chunk mat-expansion-panel-header[aria-expanded="false"]'
+      )
     );
+    for (const hdr of turnEl.querySelectorAll(
+      'ms-expandable-turn button.header-trigger[aria-expanded="false"], mat-expansion-panel-header[aria-expanded="false"], details:not([open]) > summary'
+    )) {
+      if (hdr.closest("ms-code-block")) continue;
+      const txt = (hdr.textContent || "").replace(/\s+/g, " ").trim();
+      if (THOUGHT_HEADER_RE.test(txt)) targets.push(hdr);
+    }
     for (const btn of targets) {
       if (btn.__bridgeAutoExpanded) continue;
       btn.__bridgeAutoExpanded = true;
@@ -1389,6 +1870,55 @@
         btn.click();
       } catch (_) {}
     }
+  }
+
+  function parseDurationPhraseMs(minStr, secStr) {
+    const mins = minStr ? Number(minStr) || 0 : 0;
+    const secs = secStr ? Number(secStr) || 0 : 0;
+    const ms = Math.round((mins * 60 + secs) * 1000);
+    return Number.isFinite(ms) && ms > 0 ? ms : 0;
+  }
+
+  function parseTurnDomMeta(turnEl) {
+    const cached = turnEl ? turnMetricsMap.get(turnEl) : null;
+    let modelName = cached?.model || "";
+    let ranDurationMs = cached?.durationMs || 0;
+    let thoughtDurationMs = cached?.thoughtDurationMs || 0;
+    const tokenCount = cached?.tokenCount || 0;
+    const tokenText = cached?.tokenText || "";
+
+    if (turnEl) {
+      if (!modelName) {
+        const mnEl = turnEl.querySelector(".turn-header .model-name");
+        if (mnEl) modelName = cleanModelLabel(mnEl.textContent || "");
+      }
+      if (!ranDurationMs) {
+        const durEl = turnEl.querySelector(".turn-header .duration");
+        if (durEl) {
+          const dm = (durEl.textContent || "")
+            .trim()
+            .match(/^(?:(\d+)\s*m(?:in(?:ute)?s?)?\s*)?(\d+(?:\.\d+)?)\s*(?:s|sec|seconds?)?$/i);
+          if (dm) ranDurationMs = parseDurationPhraseMs(dm[1], dm[2]);
+        }
+      }
+      const rawTxt = (turnEl.textContent || "").replace(/\s+/g, " ").trim().slice(0, 800);
+      if (!modelName || !ranDurationMs) {
+        const ranM = rawTxt.match(
+          /(?:(Gemini\s+[\w.\s-]+?)\s*(?:•\s*)?)?Ran for\s+(?:(\d+)\s*m(?:in(?:ute)?s?)?\s*)?(\d+(?:\.\d+)?)\s*(?:s|sec|seconds?)\b/i
+        );
+        if (ranM) {
+          if (!modelName && ranM[1]) modelName = cleanModelLabel(ranM[1]);
+          if (!ranDurationMs) ranDurationMs = parseDurationPhraseMs(ranM[2], ranM[3]);
+        }
+      }
+      const thM = rawTxt.match(
+        /Thought for\s+(?:(\d+)\s*m(?:in(?:ute)?s?)?\s*)?(\d+(?:\.\d+)?)\s*(?:s|sec|seconds?)\b/i
+      );
+      if (thM && !thoughtDurationMs) {
+        thoughtDurationMs = parseDurationPhraseMs(thM[1], thM[2]);
+      }
+    }
+    return { modelName, ranDurationMs, thoughtDurationMs, tokenCount, tokenText };
   }
 
   function extractThoughtText(turnEl) {
@@ -1443,20 +1973,30 @@
       }
     }
 
-    // 3. Build mode thought expansion panels
+    // 3. Build mode <ms-expandable-turn> & expansion panels
     if (parts.length === 0) {
-      for (const panel of turnEl.querySelectorAll("mat-expansion-panel, details")) {
+      for (const panel of turnEl.querySelectorAll("ms-expandable-turn, mat-expansion-panel, details")) {
         if (panel.closest("ms-code-block") || panel.closest("[data-mcp-bridge-mask]")) continue;
-        const header = panel.querySelector("mat-expansion-panel-header, summary");
+        const header = panel.querySelector(".header, button.header-trigger, mat-expansion-panel-header, summary");
         const headerTxt = (header ? header.textContent : "")?.replace(/\s+/g, " ").trim() || "";
         if (THOUGHT_HEADER_RE.test(headerTxt)) {
           const body = panel.querySelector(".mat-expansion-panel-body") || panel;
           const clone = body.cloneNode(true);
           clone
-            .querySelectorAll("mat-expansion-panel-header, summary, button, .material-symbols-outlined")
+            .querySelectorAll(
+              ".header, button.header-trigger, mat-expansion-panel-header, summary, button, .material-symbols-outlined, svg, [data-mcp-bridge-mask]"
+            )
             .forEach((n) => n.remove());
           const txt = serializeDomToMarkdown(clone).replace(/\n{3,}/g, "\n\n").trim();
           if (txt) parts.push(txt);
+          else if (headerTxt) {
+            // Even if Build hasn't mounted expanded body yet on tick 0, emit a placeholder header so Thought node renders immediately
+            const cleanHdr = headerTxt
+              .replace(/^(?:auto_awesome|spark|lightbulb|lightbulb_outline|psychology|tips_and_updates|bolt)\s+/i, "")
+              .replace(/\s+(?:chevron_\w+|expand_\w+|keyboard_arrow_\w+)$/i, "")
+              .trim();
+            if (cleanHdr) parts.push(cleanHdr);
+          }
         }
       }
     }
@@ -1475,14 +2015,26 @@
       } catch (_) {}
     }
 
-    if (autoExpandThought) {
+    if (autoExpandThought || bridgeChatUi) {
       ensureThoughtPanelsExpanded(turnEl);
     }
 
-    const workingTrace = turnEl.querySelector(
-      ".initial-working-trace, [role='status'].initial-working-trace, ms-thinking-mark.status-running"
+    const hasCompletedAppsDuration = Boolean(
+      (turnEl.querySelector(".turn-header .duration")?.textContent || "").trim()
     );
-    const stillThinking = Boolean(workingTrace && isVisible(workingTrace));
+    const workingTrace = turnEl.querySelector(
+      ".initial-working-trace:not(.animate-exit), [role='status'].initial-working-trace:not(.animate-exit), ms-thinking-mark.status-running, .loading-line-container:not(.animate-exit), .loading-text:not(.animate-exit), .thinking:not(.animate-exit), .running-spinner:not(.animate-exit)"
+    );
+    let hasUnfinishedAppsHeader = false;
+    if (
+      !hasCompletedAppsDuration &&
+      turnEl.classList?.contains("turn") &&
+      Boolean(turnEl.querySelector(".turn-header"))
+    ) {
+      if (!turnEl.__gbUnfinishedSince) turnEl.__gbUnfinishedSince = Date.now();
+      hasUnfinishedAppsHeader =
+        Boolean(hasStopControl("apps")) || Date.now() - turnEl.__gbUnfinishedSince < 45000;
+    }
     const thought = extractThoughtText(turnEl);
 
     const raw = serializeDomToMarkdown(turnEl)
@@ -1490,20 +2042,57 @@
       .replace(/\n{3,}/g, "\n\n")
       .trim();
 
+    const META_HEADER_LINE_RE =
+      /^(?:Model\s*•?\s*\d{1,2}:\d{2}\s*(?:AM|PM)?|(?:Gemini\s+[\w.\s-]+?\s*(?:•\s*)?)?Ran for\s+(?:\d+\s*m(?:in(?:ute)?s?)?\s*)?\d+(?:\.\d+)?\s*(?:s|sec|seconds?)|(?:(?:auto_awesome|spark|lightbulb|lightbulb_outline|psychology|tips_and_updates|bolt)\s+)*Thought(?:\s+for\s+(?:\d+\s*m(?:in(?:ute)?s?)?\s*)?\d+(?:\.\d+)?\s*(?:s|sec|seconds?))?(?:\s+(?:chevron_\w+|expand_\w+|keyboard_arrow_\w+))?|Thinking\.{0,3}|Thinking…)$/i;
+
     const lines = raw.split("\n");
-    while (
-      lines.length > 0 &&
-      (/^(Model\s*•?\s*\d{1,2}:\d{2}\s*(?:AM|PM)?|Gemini\s+[\w.-]+\s*•\s*Ran for\b|Thought for\s+\d+|Thinking\.{0,3}|Thinking…)$/i.test(
-        lines[0].replace(/\s+/g, " ").trim()
-      ))
-    ) {
-      lines.shift();
+    while (lines.length > 0) {
+      const firstTrim = lines[0].replace(/\s+/g, " ").trim();
+      if (!firstTrim || META_HEADER_LINE_RE.test(firstTrim)) {
+        lines.shift();
+        continue;
+      }
+      // Also strip combined single-line Build header e.g. "Gemini 4 Neon Ran for 4s lightbulb Thought for 4 seconds chevron_right"
+      const strippedInline = firstTrim
+        .replace(
+          /^(?:Gemini\s+[\w.\s-]+?\s*(?:•\s*)?)?Ran for\s+(?:\d+\s*m(?:in(?:ute)?s?)?\s*)?\d+(?:\.\d+)?\s*(?:s|sec|seconds?)\s*/i,
+          ""
+        )
+        .replace(
+          /^(?:(?:auto_awesome|spark|lightbulb|lightbulb_outline|psychology|tips_and_updates|bolt)\s+)*Thought(?:\s+for\s+(?:\d+\s*m(?:in(?:ute)?s?)?\s*)?\d+(?:\.\d+)?\s*(?:s|sec|seconds?))?(?:\s+(?:chevron_\w+|expand_\w+|keyboard_arrow_\w+))?\s*/i,
+          ""
+        )
+        .trim();
+      if (strippedInline !== firstTrim) {
+        if (!strippedInline) {
+          lines.shift();
+          continue;
+        }
+        lines[0] = strippedInline;
+      }
+      break;
     }
 
+    while (
+      lines.length > 0 &&
+      /^(?:\d{1,2}:\d{2}(?::\d{2})?\s*(?:AM|PM))$/i.test(lines[lines.length - 1].replace(/\s+/g, " ").trim())
+    ) {
+      lines.pop();
+    }
+
+    const prose = lines.join("\n").trim();
+    // In hidden background tabs, Chromium pauses CSS :leave animations (.animate-exit), leaving stale loading traces in DOM.
+    // Once Build's ".turn-header .duration" ("Ran for Xs") mounts OR real prose/@@MCP-CALL@@ has started streaming, thinking is over!
+    const stillThinking =
+      !hasCompletedAppsDuration &&
+      prose.length === 0 &&
+      Boolean((workingTrace && isEffectivelyVisible(workingTrace)) || hasUnfinishedAppsHeader);
+
     return {
-      prose: lines.join("\n").trim(),
+      prose,
       thought,
       stillThinking,
+      hasCompletedAppsDuration,
     };
   }
 
@@ -1662,11 +2251,123 @@
         opacity: 0.9;
       }
       .gb-mcp-user-preview[data-mcp-bridge-mask="1"] {
-        margin-top: 2px;
+        align-self: flex-end;
+        margin-top: 6px;
+        padding: 10px 14px;
+        border-radius: 16px;
+        background: rgba(138, 180, 248, 0.14);
+        border: 1px solid rgba(138, 180, 248, 0.24);
+        color: inherit;
         white-space: pre-wrap;
         word-break: break-word;
-        font-size: 13.5px;
-        line-height: 1.5;
+        font-size: 14px;
+        line-height: 1.55;
+        max-width: 100%;
+        box-sizing: border-box;
+      }
+      @media (prefers-color-scheme: light) {
+        .gb-mcp-user-preview[data-mcp-bridge-mask="1"] {
+          background: rgba(11, 87, 208, 0.08);
+          border-color: rgba(11, 87, 208, 0.2);
+        }
+      }
+      .gb-header-preview-toggle {
+        display: inline-flex !important;
+        flex-direction: row !important;
+        align-items: center !important;
+        justify-content: center !important;
+        gap: 6px !important;
+        height: 32px !important;
+        width: auto !important;
+        min-width: max-content !important;
+        flex: 0 0 auto !important;
+        flex-shrink: 0 !important;
+        white-space: nowrap !important;
+        padding: 0 12px !important;
+        margin: 0 !important;
+        border-radius: 12px !important;
+        border: 1px solid rgba(255, 255, 255, 0.16) !important;
+        background: transparent !important;
+        color: inherit !important;
+        font-family: Inter, 'Google Sans Text', Roboto, system-ui, sans-serif !important;
+        font-size: 13px !important;
+        font-weight: 500 !important;
+        line-height: 1 !important;
+        cursor: pointer !important;
+        user-select: none !important;
+        box-sizing: border-box !important;
+        transition: background 0.14s ease, border-color 0.14s ease !important;
+      }
+      ms-playground-toolbar .gb-header-preview-toggle {
+        margin-right: 6px !important;
+      }
+      .gb-header-preview-toggle .gb-hdr-btn-svg {
+        width: 14px !important;
+        height: 14px !important;
+        fill: currentColor !important;
+        flex-shrink: 0 !important;
+        display: block !important;
+      }
+      .gb-header-preview-toggle .gb-hdr-btn-label {
+        white-space: nowrap !important;
+        line-height: 1 !important;
+      }
+      @media (prefers-color-scheme: light) {
+        .gb-header-preview-toggle {
+          border-color: rgba(15, 23, 42, 0.16) !important;
+        }
+      }
+      .gb-header-preview-toggle:hover {
+        background: rgba(255, 255, 255, 0.08) !important;
+        border-color: rgba(255, 255, 255, 0.28) !important;
+      }
+      .gb-header-preview-toggle.active {
+        background: rgba(138, 180, 248, 0.14) !important;
+        border-color: rgba(138, 180, 248, 0.38) !important;
+      }
+      @media (prefers-color-scheme: light) {
+        .gb-header-preview-toggle:hover {
+          background: rgba(15, 23, 42, 0.06) !important;
+          border-color: rgba(15, 23, 42, 0.24) !important;
+        }
+        .gb-header-preview-toggle.active {
+          background: rgba(11, 87, 208, 0.1) !important;
+          border-color: rgba(11, 87, 208, 0.32) !important;
+        }
+      }
+      /* Playground-style Wide Chat Mode for AI Studio Build (hides right Preview & Code pane) */
+      html[data-gb-wide-build="1"] ms-console-embed .console-right-panel,
+      html[data-gb-wide-build="1"] ms-console-embed ms-console-splitter {
+        display: none !important;
+      }
+      html[data-gb-wide-build="1"] ms-console-embed .console-left-panel {
+        flex: 1 1 100% !important;
+        max-width: 100% !important;
+        width: 100% !important;
+        border-right: none !important;
+      }
+      html[data-gb-wide-build="1"] ms-code-assistant-chat {
+        width: 100% !important;
+        max-width: 100% !important;
+      }
+      html[data-gb-wide-build="1"] ms-code-assistant-chat .turn-container {
+        max-width: 920px !important;
+        width: 100% !important;
+        margin-left: auto !important;
+        margin-right: auto !important;
+        padding-left: 24px !important;
+        padding-right: 24px !important;
+        box-sizing: border-box !important;
+      }
+      html[data-gb-wide-build="1"] ms-code-assistant-chat .input-container {
+        max-width: 920px !important;
+        width: 100% !important;
+        margin-left: auto !important;
+        margin-right: auto !important;
+        box-sizing: border-box !important;
+      }
+      html[data-gb-wide-build="1"] ms-code-assistant-chat .bubble {
+        max-width: 92% !important;
       }
     `;
     if (st.textContent !== cssText) st.textContent = cssText;
@@ -1712,7 +2413,11 @@
     const blockRe = /@@MCP-RESULT@@\s*([\s\S]*?)(?:@@END-MCP-RESULT@@|(?=@@MCP-RESULT@@)|$)/g;
     let m;
     while ((m = blockRe.exec(rawText)) !== null) {
-      const chunk = m[1].trim();
+      const chunk = m[1]
+        .trim()
+        .replace(/^```[a-z0-9_+.-]*\s*/i, "")
+        .replace(/\s*```$/i, "")
+        .trim();
       if (!chunk) continue;
       let parsed = null;
       try {
@@ -1765,7 +2470,11 @@
     const blockRe = /@@MCP-CALL@@\s*([\s\S]*?)(?:@@END-MCP-CALL@@|@@END_MCP_CALL@@|@@\/MCP-CALL@@|$)/g;
     let m;
     while ((m = blockRe.exec(rawText)) !== null) {
-      const chunk = m[1].trim();
+      const chunk = m[1]
+        .trim()
+        .replace(/^```[a-z0-9_+.-]*\s*/i, "")
+        .replace(/\s*```$/i, "")
+        .trim();
       if (!chunk) continue;
       try {
         const obj = JSON.parse(chunk);
@@ -1808,14 +2517,33 @@
     row.type = "button";
     row.setAttribute("data-mcp-bridge-mask", "1");
     row.className = "gb-tagents-row";
-    row.innerHTML =
-      `<span class="gb-tagents-status ${statusCls}">${statusGlyph}</span>` +
-      `<span class="gb-tagents-term">&gt;_</span>` +
-      `<span class="gb-tagents-summary"></span>` +
-      (durText ? `<span class="gb-tagents-dur"></span>` : "") +
-      `<span class="gb-tagents-chev">›</span>`;
-    row.querySelector(".gb-tagents-summary").textContent = summaryText;
-    if (durText) row.querySelector(".gb-tagents-dur").textContent = durText;
+
+    const stSpan = document.createElement("span");
+    stSpan.className = `gb-tagents-status ${statusCls}`;
+    stSpan.textContent = statusGlyph;
+    row.appendChild(stSpan);
+
+    const termSpan = document.createElement("span");
+    termSpan.className = "gb-tagents-term";
+    termSpan.textContent = ">_";
+    row.appendChild(termSpan);
+
+    const sumSpan = document.createElement("span");
+    sumSpan.className = "gb-tagents-summary";
+    sumSpan.textContent = summaryText;
+    row.appendChild(sumSpan);
+
+    if (durText) {
+      const durSpan = document.createElement("span");
+      durSpan.className = "gb-tagents-dur";
+      durSpan.textContent = durText;
+      row.appendChild(durSpan);
+    }
+
+    const chevSpan = document.createElement("span");
+    chevSpan.className = "gb-tagents-chev";
+    chevSpan.textContent = "›";
+    row.appendChild(chevSpan);
 
     const body = document.createElement("div");
     body.setAttribute("data-mcp-bridge-mask", "1");
@@ -1869,7 +2597,6 @@
     targetEl.parentNode?.insertBefore(wrap, targetEl);
   }
 
-  let domMaskTimer = null;
   function applyVisualMcpFolding() {
     try {
       ensureBridgeMaskStyles();
@@ -1908,44 +2635,2500 @@
         if (node.querySelector("ms-code-block, [data-mcp-bridge-mask='1'], [data-gb-fold-bound='1']")) return;
         const txt = (node.textContent || "").trim();
         if (!txt || txt.length < 24) return;
-        if (txt.includes("@@MCP-RESULT@@") || txt.includes("@@END-MCP-RESULT@@")) {
-          const entries = parseMcpResultEntries(txt);
-          const totalMs = entries.reduce((sum, e) => sum + (Number(e.durationMs) || 0), 0);
-          const summary = summarizeToolActions(entries, "past");
-          attachTagentsCard(node, "result", summary, formatDurationShort(totalMs), entries);
-          return;
-        }
+        // IMPORTANT: Check [MCP Bridge Instructions] and [Context Compaction] FIRST!
+        // [MCP Bridge Instructions] mentions "@@MCP-RESULT@@" in its prose instructions, which previously caused
+        // line-by-line result folding to misclassify Turn-1 user prompts as tool results and hide the user's first prompt!
         if (
           txt.startsWith("[MCP Bridge Instructions]") ||
           txt.startsWith("[MCP Bridge Toolset Updated]") ||
           txt.startsWith("[System Instructions]")
         ) {
           const reqIdx = txt.lastIndexOf("User request:");
-          const userPreview = reqIdx >= 0 ? txt.slice(reqIdx + "User request:".length).trim() : "";
+          let userPreview = reqIdx >= 0 ? txt.slice(reqIdx + "User request:".length).trim() : "";
+          userPreview = userPreview.replace(/\n*\[MCP Bridge (?:Notice|Update):[\s\S]*$/i, "").trim();
           const toolCount = (txt.match(/^\s*-\s+[a-zA-Z0-9_.-]+\(/gm) || []).length;
-          const summary = toolCount > 0 ? `MCP Bridge Instructions · ${toolCount} tools` : "MCP Bridge Instructions";
+          const summary = toolCount > 0 ? `MCP Bridge ready · ${toolCount} tools` : "MCP Bridge ready";
           attachTagentsCard(node, "boot", summary, "", [], userPreview);
+          return;
+        }
+        if (txt.startsWith("[Context Compaction & Session Handoff]")) {
+          attachTagentsCard(node, "boot", "⚡ Context compacted & session handoff", "", [], "");
+          return;
+        }
+        if (
+          txt.startsWith("@@MCP-RESULT@@") ||
+          /\n@@MCP-RESULT@@\s*\{/.test(txt) ||
+          txt.includes("@@END-MCP-RESULT@@")
+        ) {
+          const entries = parseMcpResultEntries(txt);
+          const totalMs = entries.reduce((sum, e) => sum + (Number(e.durationMs) || 0), 0);
+          const summary = summarizeToolActions(entries, "past");
+          attachTagentsCard(node, "result", summary, formatDurationShort(totalMs), entries);
+          return;
         }
       });
     } catch (_) {}
+  }
+
+  // =========================================================================
+  // 1:1 gemini.414222.xyz (Material 3 + Tagents 3-Layer Worklog) Chat Stage
+  // Renders inside AI Studio Build (.turn-container) & Playground (.chat-session-content)
+  // while keeping raw Angular DOM 100% intact and unmutated underneath.
+  // =========================================================================
+  const GB_CHEVRON_SVG = `<span class="gb-tw-chevron"><svg viewBox="0 0 24 24"><path d="M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"/></svg></span>`;
+  const GB_STEP_CAT_SVGS = {
+    bash: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 14H4V8h16v10zm-13-1.41L8.41 18l4.59-4.59L8.41 8.83 7 10.24l3.17 3.17L7 16.59zM13 15h5v2h-5v-2z"/></svg>`,
+    search: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>`,
+    read: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6c-1.1 0-1.99.9-1.99 2L4 20c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8l-6-6zm2 16H8v-2h8v2zm0-4H8v-2h8v2zm-3-5V3.5L18.5 9H13z"/></svg>`,
+    edit: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a.996.996 0 0 0 0-1.41l-2.34-2.34a.996.996 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>`,
+    plug: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 7V3h-2v4h-4V3H8v4h-.01C7 6.99 6 7.99 6 8.99v5.49L9.5 18v3h5v-3l3.5-3.51v-5.5c0-1-1-2-1.99-1.99H16z"/></svg>`,
+  };
+
+  let gbTrustedPolicy = null;
+  function setStageTrustedHtml(el, htmlStr) {
+    if (!el) return;
+    const raw = String(htmlStr ?? "");
+    if (typeof window.trustedTypes !== "undefined" && window.trustedTypes?.createPolicy) {
+      if (!gbTrustedPolicy) {
+        for (const name of ["gemini-bridge-stage", "default"]) {
+          try {
+            gbTrustedPolicy = window.trustedTypes.createPolicy(name, {
+              createHTML: (s) => s,
+            });
+            break;
+          } catch (_) {}
+        }
+      }
+      if (gbTrustedPolicy) {
+        el.innerHTML = gbTrustedPolicy.createHTML(raw);
+        return;
+      }
+    }
+    el.innerHTML = raw;
+  }
+
+  function ensureBridgeStageStyles() {
+    let st = document.getElementById("gb-bridge-stage-styles");
+    if (!st) {
+      st = document.createElement("style");
+      st.id = "gb-bridge-stage-styles";
+      (document.head || document.documentElement)?.appendChild(st);
+    }
+    const cssText = `
+      html[data-gb-bridge-ui="1"] ms-code-assistant-chat .turn-container[data-gb-stage-mounted="1"] > :not(#gb-bridge-chat-stage),
+      html[data-gb-bridge-ui="1"] .chat-session-content[data-gb-stage-mounted="1"] > :not(#gb-bridge-chat-stage),
+      html[data-gb-bridge-ui="1"] [data-gb-stage-host="1"][data-gb-stage-mounted="1"] > :not(#gb-bridge-chat-stage) {
+        display: none !important;
+      }
+
+      #gb-bridge-chat-stage {
+        --gb-font-sans: "Google Sans Text", "Google Sans", Roboto, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+        --gb-font-mono: "JetBrains Mono", "Roboto Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        --gb-surface-canvas: #131314;
+        --gb-surface-card: #1e1f20;
+        --gb-surface-tonal: #282a2c;
+        --gb-surface-tonal-hover: #333537;
+        --gb-text-bright: #e3e3e3;
+        --gb-text-primary: #e3e3e3;
+        --gb-text-secondary: #c4c7c5;
+        --gb-text-muted: #8e918f;
+        --gb-text-dim: #747775;
+        --gb-border-subtle: #282a2c;
+        --gb-border-card: #3c4043;
+        --gb-border-strong: #5f6368;
+        --gb-tree-line: #333537;
+        --gb-user-bubble-bg: #282a2c;
+        --gb-code-bg: #1a1b1e;
+        --gb-code-header: #222427;
+        --gb-inline-code-bg: #282a2c;
+        --gb-link-color: #a8c7fa;
+        --gb-accent: #8ab4f8;
+        --gb-ok: #34a853;
+        --gb-err: #f28b82;
+        --gb-err-soft: rgba(242, 139, 130, 0.12);
+        --gb-shimmer-hi: #e3e3e3;
+
+        width: 100%;
+        max-width: 820px;
+        margin: 0 auto;
+        padding: 18px 14px 36px;
+        box-sizing: border-box;
+        display: flex;
+        flex-direction: column;
+        gap: 26px;
+        font-family: var(--gb-font-sans);
+        color: var(--gb-text-primary);
+        -webkit-font-smoothing: antialiased;
+      }
+
+      #gb-bridge-chat-stage[hidden] {
+        display: none !important;
+      }
+
+      #gb-bridge-chat-stage[data-gb-theme="light"] {
+        --gb-surface-canvas: #ffffff;
+        --gb-surface-card: #ffffff;
+        --gb-surface-tonal: #f1f3f4;
+        --gb-surface-tonal-hover: #e8eaed;
+        --gb-text-bright: #1f1f1f;
+        --gb-text-primary: #1f1f1f;
+        --gb-text-secondary: #444746;
+        --gb-text-muted: #5f6368;
+        --gb-text-dim: #747775;
+        --gb-border-subtle: #e8eaed;
+        --gb-border-card: #dadce0;
+        --gb-border-strong: #bdc1c6;
+        --gb-tree-line: #e0e2e0;
+        --gb-user-bubble-bg: #f0f4f9;
+        --gb-code-bg: #f8f9fa;
+        --gb-code-header: #f1f3f4;
+        --gb-inline-code-bg: #f1f3f4;
+        --gb-link-color: #0b57d0;
+        --gb-accent: #0b57d0;
+        --gb-ok: #146c2e;
+        --gb-err: #c5221f;
+        --gb-err-soft: rgba(197, 34, 31, 0.08);
+        --gb-shimmer-hi: #0b57d0;
+      }
+
+      #gb-bridge-chat-stage .gb-turn-block {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        scroll-margin-top: 16px;
+        border-radius: 12px;
+        min-width: 0;
+      }
+
+      /* Compaction Divider & Collapsible Summary Card */
+      #gb-bridge-chat-stage .gb-compaction-turn-wrap {
+        margin: 8px 0;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      #gb-bridge-chat-stage .gb-compaction-divider-row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      #gb-bridge-chat-stage .gb-compaction-divider-line {
+        flex: 1;
+        height: 1px;
+        background: var(--gb-border-subtle);
+      }
+      #gb-bridge-chat-stage .gb-compaction-pill-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        padding: 5px 12px;
+        border-radius: 999px;
+        border: 1px solid rgba(138, 180, 248, 0.28);
+        background: rgba(138, 180, 248, 0.08);
+        color: var(--gb-accent);
+        font-family: inherit;
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+        user-select: none;
+        max-width: 100%;
+        transition: background 0.14s ease, border-color 0.14s ease;
+      }
+      #gb-bridge-chat-stage .gb-compaction-pill-btn:hover {
+        background: rgba(138, 180, 248, 0.15);
+        border-color: rgba(138, 180, 248, 0.45);
+      }
+      #gb-bridge-chat-stage .gb-compaction-pill-label {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      #gb-bridge-chat-stage .gb-compaction-turn-wrap:not(.collapsed) .gb-compaction-pill-btn .gb-tw-chevron {
+        transform: rotate(90deg);
+      }
+      #gb-bridge-chat-stage .gb-compaction-summary-body {
+        padding: 12px 15px;
+        border-radius: 12px;
+        border: 1px solid var(--gb-border-card);
+        background: var(--gb-surface-tonal);
+        font-size: 13px;
+      }
+      #gb-bridge-chat-stage .gb-compaction-turn-wrap.collapsed .gb-compaction-summary-body {
+        display: none !important;
+      }
+
+      /* Layer 0: User Turn */
+      #gb-bridge-chat-stage .gb-turn-user {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-end;
+        gap: 3px;
+      }
+      #gb-bridge-chat-stage .gb-turn-user-tools {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 11px;
+        color: var(--gb-text-dim);
+        opacity: 0;
+        transition: opacity 0.14s ease;
+        padding-right: 4px;
+      }
+      #gb-bridge-chat-stage .gb-turn-user:hover .gb-turn-user-tools {
+        opacity: 1;
+      }
+      #gb-bridge-chat-stage .gb-turn-user-bubble {
+        max-width: min(84%, 640px);
+        padding: 11px 16px;
+        border-radius: 20px 20px 4px 20px;
+        background: var(--gb-user-bubble-bg);
+        color: var(--gb-text-primary);
+        font-size: 14.5px;
+        line-height: 22px;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+      #gb-bridge-chat-stage .gb-user-mention-pill {
+        display: inline-block;
+        padding: 0 6px;
+        margin: 0 1px;
+        border-radius: 6px;
+        font-family: var(--gb-font-mono);
+        font-size: 0.92em;
+        font-weight: 500;
+        background: rgba(66, 133, 244, 0.16);
+        color: var(--gb-link-color);
+      }
+      #gb-bridge-chat-stage .gb-turn-user-attachments {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+        gap: 8px;
+        max-width: min(88%, 640px);
+        margin-bottom: 4px;
+      }
+      #gb-bridge-chat-stage .gb-user-att-img-link {
+        display: block;
+        border-radius: 16px;
+        overflow: hidden;
+        border: 1px solid var(--gb-border-subtle);
+        background: var(--gb-surface-tonal);
+        line-height: 0;
+      }
+      #gb-bridge-chat-stage .gb-user-att-img {
+        display: block;
+        max-width: 210px;
+        max-height: 170px;
+        width: auto;
+        height: auto;
+        object-fit: cover;
+      }
+
+      /* Assistant Turn (1:1 Tagents 3-Layer Layout: turn-work -> final prose -> usageFooter) */
+      #gb-bridge-chat-stage .gb-turn-model {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        min-width: 0;
+      }
+
+      @keyframes gbTextShimmer {
+        0% { background-position: 200% 0; }
+        100% { background-position: -200% 0; }
+      }
+      #gb-bridge-chat-stage .gb-tw-shimmer {
+        background: linear-gradient(
+          90deg,
+          var(--gb-text-muted) 0%,
+          var(--gb-text-muted) 36%,
+          var(--gb-shimmer-hi) 50%,
+          var(--gb-text-muted) 64%,
+          var(--gb-text-muted) 100%
+        );
+        background-size: 200% 100%;
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+        animation: gbTextShimmer 2.1s linear infinite;
+        font-weight: 500;
+      }
+
+      /* Layer 1: agent.turn-work */
+      #gb-bridge-chat-stage .gb-turn-work {
+        margin: 0;
+        min-width: 0;
+      }
+      #gb-bridge-chat-stage .gb-tw-head {
+        width: 100%;
+        max-width: 100%;
+        min-height: 26px;
+        padding: 3px 9px 3px 5px;
+        margin-left: -5px;
+        border-radius: 7px;
+        border: none;
+        background: transparent;
+        color: var(--gb-text-muted);
+        font-family: inherit;
+        font-size: 13px;
+        line-height: 1.35;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        cursor: pointer;
+        text-align: left;
+        user-select: none;
+        overflow: hidden;
+        white-space: nowrap;
+        transition: background 0.12s ease, color 0.12s ease;
+      }
+      #gb-bridge-chat-stage .gb-tw-head > .gb-tw-shimmer {
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
+      #gb-bridge-chat-stage .gb-tw-head > .gb-tw-summary-text {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        min-width: 0;
+      }
+      #gb-bridge-chat-stage .gb-tw-head:hover {
+        background: var(--gb-surface-tonal);
+        color: var(--gb-text-primary);
+      }
+      #gb-bridge-chat-stage .gb-tw-chevron {
+        width: 15px;
+        height: 15px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        color: var(--gb-text-dim);
+        flex-shrink: 0;
+        transition: transform 0.14s ease;
+      }
+      #gb-bridge-chat-stage .gb-tw-chevron svg {
+        width: 14px;
+        height: 14px;
+        fill: currentColor;
+      }
+      #gb-bridge-chat-stage .gb-turn-work:not(.collapsed) > .gb-tw-head .gb-tw-chevron,
+      #gb-bridge-chat-stage .gb-tw-thought:not(.collapsed) > .gb-tw-thought-head .gb-tw-chevron,
+      #gb-bridge-chat-stage .gb-tw-step-group:not(.collapsed) > .gb-tw-step-group-head .gb-tw-chevron,
+      #gb-bridge-chat-stage .gb-tw-step-item:not(.collapsed) > .gb-tw-step-row .gb-tw-chevron {
+        transform: rotate(90deg);
+      }
+      #gb-bridge-chat-stage .gb-tw-live-timer {
+        font-family: var(--gb-font-mono);
+        font-variant-numeric: tabular-nums;
+        font-size: 12px;
+        color: var(--gb-text-dim);
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
+      #gb-bridge-chat-stage .gb-tw-live-phase {
+        color: var(--gb-text-dim);
+        font-size: 12px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        min-width: 0;
+        flex: 1;
+      }
+      #gb-bridge-chat-stage .gb-turn-work > .gb-tw-body {
+        margin-left: 7px;
+        padding: 4px 0 4px 14px;
+        border-left: 1px solid var(--gb-tree-line);
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+        min-width: 0;
+      }
+      #gb-bridge-chat-stage .gb-turn-work.collapsed > .gb-tw-body {
+        display: none !important;
+      }
+
+      /* 1a. Thought Node */
+      #gb-bridge-chat-stage .gb-tw-thought {
+        min-width: 0;
+      }
+      #gb-bridge-chat-stage .gb-tw-thought-head {
+        width: 100%;
+        max-width: 100%;
+        height: 25px;
+        padding: 0 8px 0 5px;
+        margin-left: -5px;
+        border-radius: 6px;
+        border: none;
+        background: transparent;
+        color: var(--gb-text-muted);
+        font-family: inherit;
+        font-size: 12.5px;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        cursor: pointer;
+        text-align: left;
+        overflow: hidden;
+        white-space: nowrap;
+      }
+      #gb-bridge-chat-stage .gb-tw-thought-head:hover {
+        background: var(--gb-surface-tonal);
+        color: var(--gb-text-primary);
+      }
+      #gb-bridge-chat-stage .gb-tw-thought-label {
+        font-weight: 500;
+        flex-shrink: 0;
+      }
+      #gb-bridge-chat-stage .gb-tw-thought-preview {
+        color: var(--gb-text-dim);
+        font-weight: 400;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        min-width: 0;
+        flex: 1;
+      }
+      #gb-bridge-chat-stage .gb-tw-thought:not(.collapsed) .gb-tw-thought-preview {
+        display: none;
+      }
+      #gb-bridge-chat-stage .gb-tw-thought-body {
+        margin: 3px 0 4px 7px;
+        padding: 2px 0 2px 12px;
+        border-left: 1px solid var(--gb-tree-line);
+        color: var(--gb-text-muted);
+        font-size: 13px;
+        line-height: 1.6;
+      }
+      #gb-bridge-chat-stage .gb-tw-thought.collapsed > .gb-tw-thought-body {
+        display: none !important;
+      }
+
+      /* 1b. Intermediate Commentary */
+      #gb-bridge-chat-stage .gb-tw-commentary {
+        font-size: 13.5px;
+        line-height: 1.56;
+        color: var(--gb-text-secondary);
+        padding: 1px 0;
+      }
+      #gb-bridge-chat-stage .gb-tw-commentary p { margin: 0 0 6px; }
+      #gb-bridge-chat-stage .gb-tw-commentary p:last-child { margin-bottom: 0; }
+
+      /* 1c. Collapsible Tool Step Group */
+      #gb-bridge-chat-stage .gb-tw-step-group {
+        min-width: 0;
+      }
+      #gb-bridge-chat-stage .gb-tw-step-group-head {
+        width: 100%;
+        min-height: 26px;
+        padding: 2px 8px 2px 5px;
+        margin-left: -5px;
+        border-radius: 6px;
+        border: none;
+        background: transparent;
+        font-family: inherit;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        cursor: pointer;
+        text-align: left;
+        font-size: 12.5px;
+        color: var(--gb-text-secondary);
+        user-select: none;
+        transition: background 0.12s ease, color 0.12s ease;
+      }
+      #gb-bridge-chat-stage .gb-tw-step-group-head:hover {
+        background: var(--gb-surface-tonal);
+        color: var(--gb-text-primary);
+      }
+      #gb-bridge-chat-stage .gb-tw-step-group-cat {
+        width: 13px;
+        height: 13px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        color: var(--gb-text-muted);
+        flex-shrink: 0;
+      }
+      #gb-bridge-chat-stage .gb-tw-step-group-cat svg {
+        width: 13px;
+        height: 13px;
+        fill: currentColor;
+      }
+      #gb-bridge-chat-stage .gb-tw-step-group-title {
+        font-weight: 500;
+        color: var(--gb-text-primary);
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
+      #gb-bridge-chat-stage .gb-tw-step-group-target {
+        color: var(--gb-text-dim);
+        font-size: 12px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        min-width: 0;
+      }
+      #gb-bridge-chat-stage .gb-tw-step-group:not(.collapsed) .gb-tw-step-group-target {
+        display: none;
+      }
+      #gb-bridge-chat-stage .gb-tw-step-group > .gb-tw-step-group-body {
+        padding: 4px 0 4px 14px;
+        margin-left: 6px;
+        border-left: 1px solid var(--gb-tree-line);
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        min-width: 0;
+      }
+      #gb-bridge-chat-stage .gb-tw-step-group.collapsed > .gb-tw-step-group-body {
+        display: none !important;
+      }
+      #gb-bridge-chat-stage .gb-tw-step-item {
+        min-width: 0;
+      }
+      #gb-bridge-chat-stage .gb-tw-step-row {
+        width: 100%;
+        min-height: 26px;
+        padding: 2px 8px 2px 5px;
+        margin-left: -5px;
+        border-radius: 6px;
+        border: none;
+        background: transparent;
+        font-family: inherit;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        cursor: pointer;
+        text-align: left;
+        font-size: 12.5px;
+        color: var(--gb-text-secondary);
+        transition: background 0.12s ease;
+      }
+      #gb-bridge-chat-stage .gb-tw-step-row:hover {
+        background: var(--gb-surface-tonal);
+        color: var(--gb-text-primary);
+      }
+      #gb-bridge-chat-stage .gb-tw-step-left {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        min-width: 0;
+        flex: 1;
+      }
+      #gb-bridge-chat-stage .gb-tw-step-status {
+        width: 14px;
+        height: 14px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 12px;
+        font-weight: 700;
+        flex-shrink: 0;
+      }
+      #gb-bridge-chat-stage .gb-tw-step-status.ok { color: var(--gb-ok); }
+      #gb-bridge-chat-stage .gb-tw-step-status.err { color: var(--gb-err); }
+      #gb-bridge-chat-stage .gb-tw-step-fn {
+        font-family: var(--gb-font-mono);
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--gb-text-primary);
+        flex-shrink: 0;
+      }
+      #gb-bridge-chat-stage .gb-tw-step-arg {
+        color: var(--gb-text-dim);
+        font-family: var(--gb-font-mono);
+        font-size: 11.5px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        min-width: 0;
+      }
+      #gb-bridge-chat-stage .gb-tw-step-right {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        flex-shrink: 0;
+        font-family: var(--gb-font-mono);
+        font-variant-numeric: tabular-nums;
+        font-size: 11.5px;
+        color: var(--gb-text-dim);
+      }
+      #gb-bridge-chat-stage .gb-tw-step-detail {
+        margin: 3px 0 6px 7px;
+        padding: 5px 0 4px 12px;
+        border-left: 1px solid var(--gb-tree-line);
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      #gb-bridge-chat-stage .gb-tw-step-item.collapsed > .gb-tw-step-detail {
+        display: none !important;
+      }
+      #gb-bridge-chat-stage .gb-tool-inspector-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 3px;
+      }
+      #gb-bridge-chat-stage .gb-tool-inspector-label {
+        font-size: 10.5px;
+        font-weight: 600;
+        color: var(--gb-text-dim);
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+      }
+      #gb-bridge-chat-stage .gb-tw-step-detail pre {
+        margin: 0;
+        padding: 8px 11px;
+        border-radius: 8px;
+        background: var(--gb-code-bg);
+        border: 1px solid var(--gb-border-subtle);
+        color: var(--gb-text-primary);
+        font-family: var(--gb-font-mono);
+        font-size: 11.5px;
+        line-height: 1.48;
+        max-height: 240px;
+        overflow: auto;
+        white-space: pre-wrap;
+        word-break: break-all;
+      }
+
+      /* Layer 2: Clean Borderless Final Markdown Prose */
+      #gb-bridge-chat-stage .gb-prose {
+        font-size: 14.5px;
+        line-height: 1.68;
+        color: var(--gb-text-primary);
+        word-break: break-word;
+      }
+      #gb-bridge-chat-stage .gb-tw-thought-body.gb-prose {
+        font-size: 13px;
+        line-height: 1.6;
+        color: var(--gb-text-muted);
+      }
+      #gb-bridge-chat-stage .gb-tw-commentary.gb-prose {
+        font-size: 13.5px;
+        line-height: 1.56;
+        color: var(--gb-text-secondary);
+      }
+      #gb-bridge-chat-stage .gb-prose > *:first-child { margin-top: 0; }
+      #gb-bridge-chat-stage .gb-prose > *:last-child { margin-bottom: 0; }
+      #gb-bridge-chat-stage .gb-prose p { margin: 0 0 12px; }
+      #gb-bridge-chat-stage .gb-prose h1,
+      #gb-bridge-chat-stage .gb-prose h2,
+      #gb-bridge-chat-stage .gb-prose h3,
+      #gb-bridge-chat-stage .gb-prose h4 {
+        color: var(--gb-text-bright);
+        font-weight: 600;
+        letter-spacing: -0.015em;
+        margin: 18px 0 8px;
+        line-height: 1.35;
+      }
+      #gb-bridge-chat-stage .gb-prose h1 { font-size: 19px; }
+      #gb-bridge-chat-stage .gb-prose h2 { font-size: 16.5px; }
+      #gb-bridge-chat-stage .gb-prose h3 { font-size: 15px; }
+      #gb-bridge-chat-stage .gb-prose h4 { font-size: 14px; }
+      #gb-bridge-chat-stage .gb-prose ul,
+      #gb-bridge-chat-stage .gb-prose ol { margin: 6px 0 12px; padding-left: 22px; }
+      #gb-bridge-chat-stage .gb-prose li { margin-bottom: 5px; }
+      #gb-bridge-chat-stage .gb-prose hr { border: none; border-top: 1px solid var(--gb-border-subtle); margin: 16px 0; }
+      #gb-bridge-chat-stage .gb-prose blockquote {
+        margin: 10px 0 12px;
+        padding: 6px 14px;
+        border-left: 2px solid var(--gb-border-strong);
+        color: var(--gb-text-muted);
+      }
+      #gb-bridge-chat-stage .gb-prose code.gb-inline-code {
+        display: inline !important;
+        font-family: var(--gb-font-mono);
+        font-size: 12.5px;
+        padding: 2px 6px;
+        border-radius: 6px;
+        background: var(--gb-inline-code-bg);
+        color: var(--gb-text-primary);
+      }
+      #gb-bridge-chat-stage .gb-prose a {
+        color: var(--gb-link-color);
+        text-decoration: none;
+      }
+      #gb-bridge-chat-stage .gb-prose a:hover { text-decoration: underline; }
+
+      #gb-bridge-chat-stage .gb-code-card {
+        margin: 12px 0;
+        border-radius: 10px;
+        border: 1px solid var(--gb-border-card);
+        background: var(--gb-code-bg);
+        overflow: hidden;
+      }
+      #gb-bridge-chat-stage .gb-code-head {
+        height: 32px;
+        padding: 0 12px;
+        background: var(--gb-code-header);
+        border-bottom: 1px solid var(--gb-border-subtle);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 11.5px;
+        font-weight: 500;
+        color: var(--gb-text-muted);
+      }
+      #gb-bridge-chat-stage .gb-copy-chip-btn {
+        border: none;
+        background: transparent;
+        color: var(--gb-text-muted);
+        font-family: inherit;
+        font-size: 11.5px;
+        font-weight: 500;
+        padding: 2px 7px;
+        border-radius: 5px;
+        cursor: pointer;
+      }
+      #gb-bridge-chat-stage .gb-copy-chip-btn:hover {
+        background: var(--gb-surface-tonal-hover);
+        color: var(--gb-text-bright);
+      }
+      #gb-bridge-chat-stage .gb-code-card pre {
+        margin: 0;
+        padding: 12px 14px;
+        overflow-x: auto;
+        font-family: var(--gb-font-mono);
+        font-size: 12.5px;
+        line-height: 1.55;
+        color: var(--gb-text-primary);
+      }
+      #gb-bridge-chat-stage .gb-code-card pre code {
+        font-family: inherit;
+        background: transparent;
+        padding: 0;
+      }
+
+      #gb-bridge-chat-stage .gb-table-scroll {
+        overflow-x: auto;
+        margin: 12px 0;
+        border: 1px solid var(--gb-border-card);
+        border-radius: 10px;
+      }
+      #gb-bridge-chat-stage .gb-studio-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 13.5px;
+      }
+      #gb-bridge-chat-stage .gb-studio-table th,
+      #gb-bridge-chat-stage .gb-studio-table td {
+        padding: 8px 12px;
+        border-bottom: 1px solid var(--gb-border-subtle);
+        text-align: left;
+      }
+      #gb-bridge-chat-stage .gb-studio-table th {
+        background: var(--gb-surface-tonal);
+        font-weight: 500;
+        color: var(--gb-text-bright);
+      }
+      #gb-bridge-chat-stage .gb-studio-table tr:last-child td { border-bottom: none; }
+
+      #gb-bridge-chat-stage .gb-model-images {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        margin-top: 8px;
+      }
+      #gb-bridge-chat-stage .gb-model-img {
+        max-width: min(100%, 540px);
+        border-radius: 12px;
+        border: 1px solid var(--gb-border-card);
+      }
+
+      /* Layer 3: Quiet usageFooter */
+      #gb-bridge-chat-stage .gb-turn-usage-footer {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-top: 2px;
+        font-size: 12px;
+        color: var(--gb-text-dim);
+      }
+      #gb-bridge-chat-stage .gb-turn-usage-stats {
+        font-variant-numeric: tabular-nums;
+      }
+
+      #gb-bridge-chat-stage .gb-spin-ring {
+        width: 14px;
+        height: 14px;
+        border: 1.8px solid var(--gb-border-strong);
+        border-top-color: var(--gb-text-bright);
+        border-radius: 50%;
+        animation: gbSpin 0.75s linear infinite;
+        display: inline-block;
+        flex-shrink: 0;
+      }
+      #gb-bridge-chat-stage .gb-spin-ring.xs {
+        width: 12px;
+        height: 12px;
+        border-width: 1.6px;
+      }
+      @keyframes gbSpin {
+        to { transform: rotate(360deg); }
+      }
+    `;
+    if (st.textContent !== cssText) st.textContent = cssText;
+  }
+
+  function escapeStageHtml(str) {
+    return String(str ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function pluralStage(n, word) {
+    return `${n} ${n === 1 ? word : word + "s"}`;
+  }
+
+  function compactStageTokens(n) {
+    const num = Number(n) || 0;
+    if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(2).replace(/\.?0+$/, "")}M`;
+    if (num >= 1000) return `${(num / 1000).toFixed(1).replace(/\.0$/, "")}K`;
+    return String(num);
+  }
+
+  function fmtStageWorkDuration(ms) {
+    const n = Number(ms);
+    if (!Number.isFinite(n) || n <= 0) return "";
+    if (n < 1000) return `${Math.max(0.1, n / 1000).toFixed(1)}s`;
+    if (n < 60000) {
+      const s = n / 1000;
+      return s >= 10 ? `${Math.round(s)}s` : `${s.toFixed(1).replace(/\.0$/, "")}s`;
+    }
+    const m = Math.floor(n / 60000);
+    const s = Math.round((n % 60000) / 1000);
+    return s > 0 ? `${m}m ${s}s` : `${m}m`;
+  }
+
+  function fmtStageExactDuration(ms) {
+    const n = Number(ms);
+    if (!Number.isFinite(n) || n <= 0) return "";
+    if (n < 1000) return `${Math.round(n)}ms`;
+    if (n < 60000) return `${(n / 1000).toFixed(1).replace(/\.0$/, "")}s`;
+    const m = Math.floor(n / 60000);
+    const s = Math.round((n % 60000) / 1000);
+    return `${m}m ${s}s`;
+  }
+
+  function stageThoughtPreview(text, maxChars = 84) {
+    const lines = String(text || "").split("\n");
+    for (const raw of lines) {
+      let s = raw.trim();
+      s = s.replace(/^[#>*`\s-]+/, "");
+      s = s.replace(/\*\*/g, "");
+      s = s.replace(/\s+/g, " ").trim();
+      if (!s) continue;
+      if (s.length > maxChars) return s.slice(0, maxChars) + "…";
+      return s;
+    }
+    return "";
+  }
+
+  function buildStageWorkSummaryText(modelName, durationMs, nSteps, nThoughts) {
+    const label = (modelName || "").trim();
+    const parts = [];
+    if (label && durationMs > 0) {
+      parts.push(`${label} worked for ${fmtStageWorkDuration(durationMs)}`);
+    } else if (label) {
+      parts.push(`${label} worked`);
+    } else if (durationMs > 0) {
+      parts.push(`Worked for ${fmtStageWorkDuration(durationMs)}`);
+    } else {
+      parts.push("Worked");
+    }
+    if (nSteps > 0) parts.push(pluralStage(nSteps, "step"));
+    if (nThoughts > 0) parts.push(pluralStage(nThoughts, "thought"));
+    return parts.join(" · ");
+  }
+
+  function stripStageMcpCallFences(raw) {
+    const src = String(raw || "");
+    const hadCall = /@@MCP-CALL@@|@@MCP-[A-Z_-]*$/.test(src);
+    let out = src
+      .replace(/```[a-zA-Z0-9_+.-]*\s*@@MCP-CALL@@[\s\S]*?(?:@@END-MCP-CALL@@|@@END_MCP_CALL@@|@@\/MCP-CALL@@)\s*```/g, "")
+      .replace(/```[a-zA-Z0-9_+.-]*\s*@@MCP-CALL@@[\s\S]*$/g, "")
+      .replace(/```[a-zA-Z0-9_+.-]*\s*@@MCP-[A-Z_-]*$/g, "")
+      .replace(/@@MCP-CALL@@[\s\S]*?(?:@@END-MCP-CALL@@|@@END_MCP_CALL@@|@@\/MCP-CALL@@)/g, "")
+      .replace(/@@MCP-CALL@@[\s\S]*$/g, "")
+      .replace(/@@MCP-[A-Z_-]*$/g, "")
+      .replace(/```(?:json|jsonl)?\s*```/gi, "")
+      .trim();
+    if (hadCall && out.length > 0 && out.replace(/[\s`*_~.|,;，。！？、:：\-]/g, "").length <= 2) {
+      out = "";
+    }
+    return out;
+  }
+
+  function extractStageKeyArgSummary(server, tool, args) {
+    if (!args || typeof args !== "object") return "";
+    if (server === "executor" && tool === "call" && args.calls) {
+      const list = Array.isArray(args.calls) ? args.calls : [args.calls];
+      const names = list
+        .map((c) =>
+          String(c?.path || "")
+            .replace(/^tools\[["']?/, "")
+            .replace(/["']?\]\./, ".")
+            .replace(/^tools\./, "")
+        )
+        .filter(Boolean);
+      const firstIn = list[0]?.input?.input || list[0]?.input || {};
+      let sub = "";
+      for (const k of ["query", "target", "name", "path", "action"]) {
+        if (firstIn && typeof firstIn[k] === "string" && firstIn[k]) {
+          sub = ` · ${firstIn[k].slice(0, 34)}`;
+          break;
+        }
+      }
+      if (Array.isArray(firstIn?.ids)) {
+        sub = ` · ids=[${firstIn.ids.join(",")}]`;
+      }
+      return names.join(", ") + sub;
+    }
+
+    if (Array.isArray(args.paths) && args.paths.length > 0) {
+      return args.paths.join(", ").slice(0, 68);
+    }
+
+    const priorityKeys = [
+      "toolSummary",
+      "Path",
+      "path",
+      "cwd",
+      "query",
+      "pattern",
+      "url",
+      "action",
+      "CommandLine",
+      "command",
+      "code",
+    ];
+    for (const k of priorityKeys) {
+      if (args[k] !== undefined && args[k] !== null && args[k] !== "") {
+        let val = typeof args[k] === "string" ? args[k].replace(/\s+/g, " ").trim() : JSON.stringify(args[k]);
+        if (val.length > 64) val = val.slice(0, 64) + "…";
+        return k === "toolSummary" || k === "Path" || k === "path" || k === "cwd" ? val : `${k}: ${val}`;
+      }
+    }
+
+    const entries = Object.entries(args);
+    if (entries.length === 0) return "";
+    const [k, v] = entries[0];
+    let valStr = typeof v === "string" ? v.replace(/\s+/g, " ").trim() : JSON.stringify(v);
+    if (valStr && valStr.length > 56) valStr = valStr.slice(0, 56) + "…";
+    return `${k}: ${valStr}`;
+  }
+
+  function unwrapStageToolOutput(content) {
+    const str = String(content || "").trim();
+    if (!str.startsWith("@@MCP-RESULT@@")) return str;
+    const inner = str
+      .replace(/^@@MCP-RESULT@@\s*/, "")
+      .replace(/\s*@@END-MCP-RESULT@@$/, "");
+    try {
+      const parsed = JSON.parse(inner);
+      return typeof parsed.result === "string"
+        ? parsed.result
+        : typeof parsed.error === "string"
+        ? parsed.error
+        : JSON.stringify(parsed, null, 2);
+    } catch (_) {
+      return str;
+    }
+  }
+
+  function formatInlineStageMarkdown(escapedLine) {
+    const inlineCodes = [];
+    let s = escapedLine.replace(/`([^`]+)`/g, (_, code) => {
+      const idx = inlineCodes.push(`<code class="gb-inline-code">${code}</code>`) - 1;
+      return `\x00IC${idx}\x00`;
+    });
+    s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    s = s.replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?:;]|$)/g, "$1<em>$2</em>");
+    s = s.replace(/~~([^~]+)~~/g, "<del>$1</del>");
+    s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+    return s.replace(/\x00IC(\d+)\x00/g, (_, i) => inlineCodes[Number(i)] || "");
+  }
+
+  function renderStageMarkdown(rawText) {
+    const cleaned = stripStageMcpCallFences(rawText).replace(/\r\n/g, "\n");
+    if (!cleaned) return "";
+
+    const codeBlocks = [];
+    const withPlaceholders = cleaned.replace(/```([a-zA-Z0-9_+.-]*)\n?([\s\S]*?)```/g, (_, lang, code) => {
+      const cleanCode = code.replace(/\n$/, "");
+      const encoded = encodeURIComponent(cleanCode);
+      const label = escapeStageHtml(lang || "code");
+      const html = `<div class="gb-code-card"><div class="gb-code-head"><span>${label}</span><button type="button" class="gb-copy-chip-btn" data-gb-copy="${encoded}">Copy</button></div><pre><code>${escapeStageHtml(cleanCode)}</code></pre></div>`;
+      const idx = codeBlocks.push(html) - 1;
+      return `\n@@CODEBLOCK_${idx}@@\n`;
+    });
+
+    const lines = withPlaceholders.split("\n");
+    const out = [];
+    let i = 0;
+
+    while (i < lines.length) {
+      const line = lines[i];
+      const trimmed = line.trim();
+
+      if (!trimmed) {
+        i++;
+        continue;
+      }
+
+      const cbMatch = trimmed.match(/^@@CODEBLOCK_(\d+)@@$/);
+      if (cbMatch) {
+        out.push(codeBlocks[Number(cbMatch[1])] || "");
+        i++;
+        continue;
+      }
+
+      if (/^---+$/.test(trimmed) || /^\*\*\*+$/.test(trimmed)) {
+        out.push("<hr />");
+        i++;
+        continue;
+      }
+
+      const headingMatch = line.match(/^(#{1,4})\s+(.+)$/);
+      if (headingMatch) {
+        const level = headingMatch[1].length;
+        out.push(`<h${level}>${formatInlineStageMarkdown(escapeStageHtml(headingMatch[2].trim()))}</h${level}>`);
+        i++;
+        continue;
+      }
+
+      if (
+        trimmed.includes("|") &&
+        i + 1 < lines.length &&
+        /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])
+      ) {
+        const parseRow = (r) =>
+          r
+            .trim()
+            .replace(/^\|/, "")
+            .replace(/\|$/, "")
+            .split("|")
+            .map((c) => formatInlineStageMarkdown(escapeStageHtml(c.trim())));
+        const headers = parseRow(lines[i]);
+        i += 2;
+        const rows = [];
+        while (i < lines.length && lines[i].trim().includes("|") && lines[i].trim() !== "") {
+          rows.push(parseRow(lines[i]));
+          i++;
+        }
+        const thHtml = headers.map((h) => `<th>${h}</th>`).join("");
+        const tbHtml = rows
+          .map((r) => `<tr>${headers.map((_, cIdx) => `<td>${r[cIdx] ?? ""}</td>`).join("")}</tr>`)
+          .join("");
+        out.push(`<div class="gb-table-scroll"><table class="gb-studio-table"><thead><tr>${thHtml}</tr></thead><tbody>${tbHtml}</tbody></table></div>`);
+        continue;
+      }
+
+      if (trimmed.startsWith(">")) {
+        const qLines = [];
+        while (i < lines.length && lines[i].trim().startsWith(">")) {
+          qLines.push(formatInlineStageMarkdown(escapeStageHtml(lines[i].trim().replace(/^>\s?/, ""))));
+          i++;
+        }
+        out.push(`<blockquote>${qLines.join("<br />")}</blockquote>`);
+        continue;
+      }
+
+      if (/^\s*[-*+]\s+/.test(line)) {
+        const items = [];
+        while (i < lines.length) {
+          if (/^\s*[-*+]\s+/.test(lines[i])) {
+            const itemParts = [formatInlineStageMarkdown(escapeStageHtml(lines[i].replace(/^\s*[-*+]\s+/, "")))];
+            i++;
+            while (
+              i < lines.length &&
+              lines[i].trim() !== "" &&
+              /^\s{2,}\S/.test(lines[i]) &&
+              !/^\s*[-*+]\s+/.test(lines[i]) &&
+              !/^\s*\d+\.\s+/.test(lines[i])
+            ) {
+              itemParts.push(formatInlineStageMarkdown(escapeStageHtml(lines[i].trim())));
+              i++;
+            }
+            items.push(`<li>${itemParts.join("<br />")}</li>`);
+            continue;
+          }
+          if (lines[i].trim() === "" && i + 1 < lines.length && /^\s*[-*+]\s+/.test(lines[i + 1])) {
+            i++;
+            continue;
+          }
+          break;
+        }
+        out.push(`<ul>${items.join("")}</ul>`);
+        continue;
+      }
+
+      const olStartMatch = line.match(/^\s*(\d+)\.(?:\s+(.*))?$/);
+      if (olStartMatch && (olStartMatch[2] !== undefined || (i + 1 < lines.length && lines[i + 1].trim() !== ""))) {
+        const startNum = parseInt(olStartMatch[1], 10) || 1;
+        const items = [];
+        while (i < lines.length) {
+          const m = lines[i].match(/^\s*(\d+)\.(?:\s+(.*))?$/);
+          if (m) {
+            const itemParts = [];
+            if (m[2] !== undefined && m[2].trim() !== "") {
+              itemParts.push(formatInlineStageMarkdown(escapeStageHtml(m[2])));
+            }
+            i++;
+            while (itemParts.length === 0 && i < lines.length && lines[i].trim() === "") {
+              i++;
+            }
+            while (
+              i < lines.length &&
+              lines[i].trim() !== "" &&
+              !/^\s*\d+\.(?:\s+|$)/.test(lines[i]) &&
+              !/^(#{1,4})\s+/.test(lines[i]) &&
+              !/^@@CODEBLOCK_\d+@@$/.test(lines[i].trim()) &&
+              (itemParts.length === 0 || /^\s{2,}\S/.test(lines[i]) || /^\s*[-*+]\s+/.test(lines[i]))
+            ) {
+              const subLine = lines[i].trim();
+              if (/^[-*+]\s+/.test(subLine)) {
+                itemParts.push(`• ${formatInlineStageMarkdown(escapeStageHtml(subLine.replace(/^[-*+]\s+/, "")))}`);
+              } else {
+                itemParts.push(formatInlineStageMarkdown(escapeStageHtml(subLine)));
+              }
+              i++;
+            }
+            if (itemParts.length > 0) {
+              items.push(`<li>${itemParts.join("<br />")}</li>`);
+            }
+            continue;
+          }
+          if (lines[i].trim() === "" && i + 1 < lines.length && /^\s*\d+\.(?:\s+|$)/.test(lines[i + 1])) {
+            i++;
+            continue;
+          }
+          break;
+        }
+        if (items.length > 0) {
+          out.push(`<ol${startNum > 1 ? ` start="${startNum}"` : ""}>${items.join("")}</ol>`);
+          continue;
+        }
+      }
+
+      const pLines = [];
+      while (
+        i < lines.length &&
+        lines[i].trim() !== "" &&
+        !/^@@CODEBLOCK_\d+@@$/.test(lines[i].trim()) &&
+        !/^(#{1,4})\s+/.test(lines[i]) &&
+        !/^\s*[-*+]\s+/.test(lines[i]) &&
+        !/^\s*\d+\.\s+/.test(lines[i]) &&
+        !lines[i].trim().startsWith(">") &&
+        !/^---+$/.test(lines[i].trim())
+      ) {
+        pLines.push(formatInlineStageMarkdown(escapeStageHtml(lines[i])));
+        i++;
+      }
+      out.push(`<p>${pLines.join("<br />")}</p>`);
+    }
+
+    return out.join("");
+  }
+
+  function parseStageMcpResultChunk(rawBody, fallbackId, pendingArgs) {
+    const body = String(rawBody || "").trim();
+    if (!body) return null;
+    let parsed = null;
+    try {
+      parsed = JSON.parse(body);
+    } catch (_) {
+      const idM = body.match(/"id"\s*:\s*"([^"]*)"/);
+      const srvM = body.match(/"server"\s*:\s*"([^"]*)"/);
+      const toolM = body.match(/"tool"\s*:\s*"([^"]*)"/);
+      if (srvM || toolM || idM) {
+        const okM = body.match(/"ok"\s*:\s*(true|false)/);
+        const durM = body.match(/"durationMs"\s*:\s*(\d+)/);
+        const resIdx = body.search(/"(?:result|error)"\s*:\s*"/);
+        let txt = "";
+        if (resIdx >= 0) {
+          txt = body
+            .slice(resIdx)
+            .replace(/^"(?:result|error)"\s*:\s*"/, "")
+            .replace(/"\s*\}\s*$/, "")
+            .replace(/\\n/g, "\n")
+            .replace(/\\r/g, "")
+            .replace(/\\t/g, "\t")
+            .replace(/\\"/g, '"')
+            .replace(/\\\\/g, "\\");
+        }
+        const ok = okM ? okM[1] !== "false" : true;
+        parsed = {
+          id: idM ? idM[1] : fallbackId,
+          server: srvM ? srvM[1] : "mcp",
+          tool: toolM ? toolM[1] : "call",
+          ok,
+          ...(durM ? { durationMs: Number(durM[1]) } : {}),
+          [ok ? "result" : "error"]: txt || body.slice(0, 1200),
+        };
+      }
+    }
+    if (!parsed || typeof parsed !== "object") return null;
+    const cid = String(parsed.id || fallbackId);
+    return {
+      role: "tool",
+      content: String(parsed.ok !== false ? (parsed.result ?? "") : (parsed.error ?? "")),
+      meta: {
+        id: cid,
+        server: String(parsed.server || "mcp"),
+        tool: String(parsed.tool || "call"),
+        ok: parsed.ok !== false,
+        ...(typeof parsed.durationMs === "number" ? { durationMs: parsed.durationMs } : {}),
+        ...(pendingArgs.has(cid) ? { arguments: pendingArgs.get(cid) } : {}),
+      },
+    };
+  }
+
+  function extractDomTurnImages(turnEl, excludeThoughts = false) {
+    if (!turnEl) return [];
+    const urls = [];
+    const seen = new Set();
+    for (const img of turnEl.querySelectorAll("img[src]")) {
+      if (img.closest("[data-mcp-bridge-mask], #gb-bridge-chat-stage, button, .author-label, .turn-label")) continue;
+      if (excludeThoughts && img.closest("ms-agent-activity-steps, ms-thought-chunk, mat-expansion-panel")) continue;
+      const src = img.getAttribute("src") || img.src || "";
+      if (!src || seen.has(src)) continue;
+      if (/gstatic\.com\/gb\/images\/|\/images\/ring\/|avatar/i.test(src)) continue;
+      const w = img.naturalWidth || img.width || 0;
+      const h = img.naturalHeight || img.height || 0;
+      if ((w > 0 && w < 24) || (h > 0 && h < 24)) continue;
+      seen.add(src);
+      urls.push({
+        url: src,
+        name: img.getAttribute("alt") || "image",
+        mimeType: "image/png",
+      });
+    }
+    return urls;
+  }
+
+  function findStageHostContainer(mode) {
+    if (mode === "apps") {
+      return document.querySelector("ms-code-assistant-chat .turn-container");
+    }
+    if (mode === "chat") {
+      const explicit = document.querySelector(".chat-session-content");
+      if (explicit) return explicit;
+      const firstTurn = document.querySelector("ms-chat-turn");
+      if (firstTurn?.parentElement) {
+        const host = firstTurn.closest(".chat-session-content") || firstTurn.parentElement;
+        host.setAttribute("data-gb-stage-host", "1");
+        return host;
+      }
+    }
+    return null;
+  }
+
+  function detectStageTheme() {
+    for (const el of [document.body, document.documentElement]) {
+      if (!el) continue;
+      const bg = window.getComputedStyle(el).backgroundColor || "";
+      const m = bg.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+      if (m) {
+        const alpha = m[4] !== undefined ? parseFloat(m[4]) : 1;
+        if (alpha > 0.1) {
+          const r = Number(m[1]);
+          const g = Number(m[2]);
+          const b = Number(m[3]);
+          const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+          return lum < 128 ? "dark" : "light";
+        }
+      }
+    }
+    if (document.body?.classList.contains("light-theme")) return "light";
+    if (document.body?.classList.contains("dark-theme")) return "dark";
+    return window.matchMedia?.("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  }
+
+  function extractDomTurnTimestamp(turnEl) {
+    if (!turnEl) return "";
+    const tsNode = turnEl.querySelector(".turn-action-strip-meta, .timestamp, .turn-timestamp");
+    return (tsNode?.textContent || "").replace(/\s+/g, " ").trim();
+  }
+
+  function pushUserOrCompactionRawMessage(rawList, id, text, attachments = [], timestampText = "") {
+    const trimmed = String(text || "").trim();
+    if (!trimmed && attachments.length === 0) return;
+
+    if (trimmed.startsWith("[Context Compaction & Session Handoff]")) {
+      let summaryBody = trimmed.replace(/^\[Context Compaction & Session Handoff\]\s*/i, "");
+      let trailingUserReq = "";
+      const sumBlock = summaryBody.match(/\[Compacted Context Summary\]\s*([\s\S]*?)\s*\[\/Compacted Context Summary\]/i);
+      if (sumBlock) {
+        const afterBlock = summaryBody.slice(sumBlock.index + sumBlock[0].length).trim();
+        summaryBody = sumBlock[1].trim();
+        const reqIdx = afterBlock.lastIndexOf("User request:");
+        if (reqIdx >= 0) {
+          trailingUserReq = afterBlock.slice(reqIdx + "User request:".length).trim();
+        }
+      } else {
+        summaryBody = summaryBody.replace(/\[\/Context Compaction & Session Handoff\][\s\S]*$/i, "").trim();
+      }
+      rawList.push({
+        id: `${id}-compact`,
+        role: "system",
+        content: summaryBody || trimmed,
+        meta: { isCompaction: true },
+      });
+      if (trailingUserReq) {
+        rawList.push({
+          id: `${id}-postcompact-user`,
+          role: "user",
+          content: trailingUserReq,
+          meta: { attachments, timestampText },
+        });
+      }
+      return;
+    }
+
+    rawList.push({
+      id,
+      role: "user",
+      content: trimmed,
+      meta: { attachments, timestampText },
+    });
+  }
+
+  function collectRawDomMessagesForStage(mode, host) {
+    const raw = [];
+    const defaultModel = detectCurrentModel(mode) || "Gemini 4 Neon";
+
+    if (mode === "apps") {
+      const chat = document.querySelector("ms-code-assistant-chat");
+      if (!chat) return raw;
+      const nodes = collectAppsTurnNodes(chat);
+      const pageBusy = Boolean(activeRun || hasStopControl("apps"));
+      let seq = 0;
+      for (let nIdx = 0; nIdx < nodes.length; nIdx++) {
+        const node = nodes[nIdx];
+        if (!node.el || node.el.id === "gb-bridge-chat-stage") continue;
+        const isTailNode = nIdx === nodes.length - 1;
+        const msgId = `apps-m${seq++}`;
+        if (node.role === "user") {
+          const text = extractStudioUserTurnText(node.el);
+          const atts = extractDomTurnImages(node.el, false);
+          pushUserOrCompactionRawMessage(raw, msgId, text, atts, extractDomTurnTimestamp(node.el));
+        } else {
+          const extracted = extractModelTurn(node.el, false);
+          const domMeta = parseTurnDomMeta(node.el);
+          const imgs = extractDomTurnImages(node.el, true);
+          const keepLiveTail = Boolean(isTailNode && pageBusy);
+          if (extracted.prose || extracted.thought || extracted.stillThinking || imgs.length > 0 || keepLiveTail) {
+            raw.push({
+              id: msgId,
+              role: "assistant",
+              content: extracted.prose,
+              meta: {
+                thought: extracted.thought,
+                stillThinking: Boolean(extracted.stillThinking || (keepLiveTail && !extracted.prose)),
+                model: domMeta.modelName || defaultModel,
+                durationMs: domMeta.ranDurationMs || 0,
+                thoughtDurationMs: domMeta.thoughtDurationMs || 0,
+                tokenCount: domMeta.tokenCount || 0,
+                tokenText: domMeta.tokenText || "",
+                images: imgs,
+              },
+            });
+          }
+        }
+      }
+    } else if (mode === "chat" && host) {
+      let needUnvirtualize = false;
+      const chatTurns = Array.from(host.querySelectorAll("ms-chat-turn"));
+      const targets =
+        chatTurns.length > 0
+          ? chatTurns
+          : Array.from(host.querySelectorAll("[data-turn-role]"));
+      let seq = 0;
+
+      for (const el of targets) {
+        if (el.id === "gb-bridge-chat-stage" || el.closest("#gb-bridge-chat-stage")) continue;
+        const tc = el.querySelector(".turn-content");
+        if (tc && tc.children.length === 0) {
+          needUnvirtualize = true;
+        }
+        const roleNode = el.hasAttribute("data-turn-role") ? el : el.querySelector("[data-turn-role]");
+        const roleAttr = (roleNode?.getAttribute("data-turn-role") || "").toLowerCase();
+        const isUser =
+          el.classList.contains("user-turn") ||
+          (roleAttr === "user" && !el.classList.contains("agent-turn") && !el.classList.contains("thought-activity-host"));
+
+        const msgId = `chat-m${seq++}`;
+        if (isUser) {
+          const text = extractStudioUserTurnText(el);
+          const atts = extractDomTurnImages(el, false);
+          pushUserOrCompactionRawMessage(raw, msgId, text, atts, extractDomTurnTimestamp(el));
+        } else {
+          const extracted = extractModelTurn(el, false);
+          const domMeta = parseTurnDomMeta(el);
+          const imgs = extractDomTurnImages(el, true);
+          if (extracted.prose || extracted.thought || extracted.stillThinking || imgs.length > 0) {
+            const prev = raw.length > 0 ? raw[raw.length - 1] : null;
+            // Merge Gemini 4 Playground split turns (ms-chat-turn.thought-activity-host + ms-chat-turn.agent-turn)
+            if (prev && prev.role === "assistant" && !String(prev.content || "").trim()) {
+              prev.content = extracted.prose;
+              if (extracted.thought) {
+                prev.meta.thought = prev.meta.thought
+                  ? `${prev.meta.thought}\n\n${extracted.thought}`
+                  : extracted.thought;
+              }
+              prev.meta.stillThinking = Boolean(prev.meta.stillThinking || extracted.stillThinking);
+              if (domMeta.modelName) prev.meta.model = domMeta.modelName;
+              if (domMeta.ranDurationMs) prev.meta.durationMs = domMeta.ranDurationMs;
+              if (domMeta.thoughtDurationMs) prev.meta.thoughtDurationMs = domMeta.thoughtDurationMs;
+              if (domMeta.tokenCount) {
+                prev.meta.tokenCount = domMeta.tokenCount;
+                prev.meta.tokenText = domMeta.tokenText;
+              }
+              if (imgs.length > 0) {
+                prev.meta.images = [...(prev.meta.images || []), ...imgs];
+              }
+            } else {
+              raw.push({
+                id: msgId,
+                role: "assistant",
+                content: extracted.prose,
+                meta: {
+                  thought: extracted.thought,
+                  stillThinking: extracted.stillThinking,
+                  model: domMeta.modelName || defaultModel,
+                  durationMs: domMeta.ranDurationMs || 0,
+                  thoughtDurationMs: domMeta.thoughtDurationMs || 0,
+                  tokenCount: domMeta.tokenCount || 0,
+                  tokenText: domMeta.tokenText || "",
+                  images: imgs,
+                },
+              });
+            }
+          }
+        }
+      }
+
+      if (needUnvirtualize) {
+        try {
+          window.dispatchEvent(new CustomEvent("__bridge_unvirtualize_turns"));
+        } catch (_) {}
+      }
+    }
+
+    // Optimistic immediate user bubble while MCP Bridge is formatting & injecting the prompt
+    if (nativeDispatchPending && lastNativeUserDraft) {
+      const lastUser = [...raw].reverse().find((m) => m.role === "user");
+      if (!lastUser || !String(lastUser.content || "").includes(lastNativeUserDraft)) {
+        raw.push({
+          id: "optimistic-user",
+          role: "user",
+          content: lastNativeUserDraft,
+          meta: { attachments: [] },
+        });
+      }
+    }
+
+    return raw;
+  }
+
+  function normalizeStageMessages(rawMessages) {
+    const out = [];
+    let pendingCallArgs = new Map();
+    let prevWasToolCallAssistant = false;
+
+    for (let idx = 0; idx < (rawMessages || []).length; idx++) {
+      const m = rawMessages[idx];
+      if (!m) continue;
+      const text = String(m.content ?? "");
+
+      if (m.meta?.isCompaction) {
+        prevWasToolCallAssistant = false;
+        pendingCallArgs = new Map();
+        out.push(m);
+        continue;
+      }
+
+      if (m.role === "assistant") {
+        let callCount = 0;
+        const parsedCalls = [];
+        if (text.includes("@@MCP-CALL@@")) {
+          const callRe = /@@MCP-CALL@@\s*([\s\S]*?)(?:@@END-MCP-CALL@@|@@END_MCP_CALL@@|@@\/MCP-CALL@@|$)/g;
+          let cm;
+          while ((cm = callRe.exec(text)) !== null) {
+            const inner = String(cm[1] || "")
+              .replace(/^```[a-z0-9_+.-]*\s*/i, "")
+              .replace(/\s*```$/i, "")
+              .trim();
+            if (!inner) continue;
+            try {
+              const obj = JSON.parse(inner);
+              const list = Array.isArray(obj) ? obj : [obj];
+              for (const it of list) {
+                if (it && typeof it === "object") {
+                  callCount += 1;
+                  const cid = String(it.id || `${m.id}-c${callCount}`);
+                  const cArgs = it.arguments || it.args || it.input || {};
+                  let srvName = String(it.server || it.mcpServer || "").trim();
+                  let toolName = String(it.tool || it.name || it.toolName || "call").trim();
+                  if (!srvName && toolName.includes(".")) {
+                    const di = toolName.indexOf(".");
+                    srvName = toolName.slice(0, di).trim();
+                    toolName = toolName.slice(di + 1).trim();
+                  } else if (!srvName && toolName.includes(":")) {
+                    const ci = toolName.indexOf(":");
+                    srvName = toolName.slice(0, ci).trim();
+                    toolName = toolName.slice(ci + 1).trim();
+                  }
+                  pendingCallArgs.set(cid, cArgs);
+                  parsedCalls.push({
+                    id: cid,
+                    server: srvName || "mcp",
+                    tool: toolName || "call",
+                    arguments: cArgs,
+                  });
+                }
+              }
+            } catch (_) {
+              callCount += 1;
+              const srvM = inner.match(/"server"\s*:\s*"([^"]+)"/);
+              const toolM = inner.match(/"tool"\s*:\s*"([^"]+)"/);
+              parsedCalls.push({
+                id: `${m.id}-c${callCount}`,
+                server: srvM ? srvM[1] : "mcp",
+                tool: toolM ? toolM[1] : "call",
+                arguments: {},
+              });
+            }
+          }
+        }
+        prevWasToolCallAssistant = callCount > 0;
+        out.push({
+          ...m,
+          meta: {
+            ...(m.meta || {}),
+            toolCallCount: callCount,
+            parsedCalls,
+            cleanProse: stripStageMcpCallFences(text),
+          },
+        });
+        continue;
+      }
+
+      if (m.role === "user") {
+        const trimmedUser = text.trim();
+        const isBootstrapUser =
+          trimmedUser.startsWith("[MCP Bridge Instructions]") ||
+          trimmedUser.startsWith("[MCP Bridge Toolset Updated]") ||
+          trimmedUser.startsWith("[System Instructions]");
+        const hasResultMarker =
+          !isBootstrapUser && (text.includes("@@MCP-RESULT@@") || text.includes("@@END-MCP-RESULT@@"));
+        const looksLikeEscapedToolDump =
+          !isBootstrapUser &&
+          (prevWasToolCallAssistant || text.includes("...[Bridge truncated")) &&
+          (/\\n\d{2,5}:\s/.test(text) || /^[\s\S]{0,120}"server"\s*:\s*"/.test(text));
+
+        if (hasResultMarker || looksLikeEscapedToolDump) {
+          let extractedAny = false;
+          if (text.includes("@@MCP-RESULT@@")) {
+            const re = /@@MCP-RESULT@@\s*([\s\S]*?)(?:@@END-MCP-RESULT@@|(?=@@MCP-RESULT@@)|\[MCP Bridge Notice:|$)/g;
+            let rm;
+            let subIdx = 0;
+            while ((rm = re.exec(text)) !== null) {
+              const toolItem = parseStageMcpResultChunk(rm[1], `${m.id}-r${subIdx++}`, pendingCallArgs);
+              if (toolItem) {
+                extractedAny = true;
+                out.push({
+                  id: `${m.id}-tool-${subIdx}`,
+                  role: "tool",
+                  content: toolItem.content,
+                  meta: toolItem.meta,
+                });
+              }
+            }
+          }
+          if (!extractedAny) {
+            const unescaped = text
+              .replace(/\s*@@END-MCP-RESULT@@[\s\S]*$/, "")
+              .replace(/\\n/g, "\n")
+              .replace(/\\"/g, '"')
+              .replace(/\\\\/g, "\\");
+            out.push({
+              id: `${m.id}-tool-recovered`,
+              role: "tool",
+              content: unescaped,
+              meta: { id: `${m.id}-rec`, server: "mcp", tool: "result", ok: !/"ok"\s*:\s*false/.test(text) },
+            });
+          }
+          const steerRe = /\[User Mid-Run Steer(?:\s*\/\s*Additional Context)?\]\s*([\s\S]*?)\s*\[\/User Mid-Run Steer\]/gi;
+          let sm;
+          let steerIdx = 0;
+          while ((sm = steerRe.exec(text)) !== null) {
+            const steerClean = String(sm[1] || "")
+              .replace(/\[Active @ Mentions Selected by User\][\s\S]*?\[\/Active @ Mentions Selected by User\]/g, "")
+              .trim();
+            if (steerClean) {
+              out.push({
+                id: `${m.id}-steer-${++steerIdx}`,
+                role: "user",
+                content: steerClean,
+                meta: { ...(m.meta || {}), steeredMidRun: true },
+              });
+            }
+          }
+          prevWasToolCallAssistant = false;
+          pendingCallArgs = new Map();
+          continue;
+        }
+
+        let cleanUser = text
+          .replace(/\[System Instructions\][\s\S]*?\[\/System Instructions\]/g, "")
+          .replace(/\[MCP Bridge Instructions\][\s\S]*?\[\/MCP Bridge Instructions\]/g, "")
+          .replace(/\[MCP Bridge Toolset Updated\][\s\S]*?\[\/MCP Bridge Toolset Updated\]/g, "")
+          .replace(/\[Active @ Mentions Selected by User\][\s\S]*?\[\/Active @ Mentions Selected by User\]/g, "")
+          .replace(/\[Connector Policy:[^\]]*\]/g, "")
+          .replace(/\[MCP Bridge (?:Notice|Update):[\s\S]*?(?:\[\/MCP Bridge (?:Notice|Update)\]|$)/gi, "")
+          .trim()
+          .replace(/^User request:\s*/i, "")
+          .trim();
+
+        if (!cleanUser && isBootstrapUser) {
+          const reqIdx = text.lastIndexOf("User request:");
+          if (reqIdx >= 0) {
+            cleanUser = text
+              .slice(reqIdx + "User request:".length)
+              .replace(/\n*\[MCP Bridge (?:Notice|Update):[\s\S]*$/i, "")
+              .trim();
+          }
+        }
+
+        if (!cleanUser && text.trim() && (!m.meta?.attachments || m.meta.attachments.length === 0)) {
+          continue;
+        }
+        prevWasToolCallAssistant = false;
+        pendingCallArgs = new Map();
+        out.push(cleanUser !== text ? { ...m, content: cleanUser } : m);
+        continue;
+      }
+
+      prevWasToolCallAssistant = false;
+      out.push(m);
+    }
+    return out;
+  }
+
+  function groupStageTurns(rawMessages) {
+    const messages = normalizeStageMessages(rawMessages);
+    const turns = [];
+    let i = 0;
+
+    while (i < messages.length) {
+      const m = messages[i];
+      if (m.meta?.isCompaction) {
+        turns.push({
+          key: m.id,
+          isCompactionTurn: true,
+          compactMsg: m,
+          userMsg: null,
+          items: [],
+        });
+        i += 1;
+        continue;
+      }
+      if (m.role === "user") {
+        const turn = {
+          key: m.id,
+          userMsg: m,
+          items: [],
+        };
+        i += 1;
+        while (i < messages.length && messages[i].role !== "user" && !messages[i].meta?.isCompaction) {
+          turn.items.push(messages[i]);
+          i += 1;
+        }
+        turns.push(turn);
+      } else {
+        const turn = { key: m.id, userMsg: null, items: [m] };
+        i += 1;
+        while (i < messages.length && messages[i].role !== "user" && !messages[i].meta?.isCompaction) {
+          turn.items.push(messages[i]);
+          i += 1;
+        }
+        turns.push(turn);
+      }
+    }
+    return turns;
+  }
+
+  function classifyStageToolStep(step) {
+    let rawName = `${step.tool || ""}`.toLowerCase();
+    if (step.server === "executor" && step.tool === "call" && step.arguments?.calls) {
+      const list = Array.isArray(step.arguments.calls) ? step.arguments.calls : [step.arguments.calls];
+      rawName = list.map((c) => String(c?.path || "")).join(" ").toLowerCase();
+    }
+    if (/search|grep|glob|find|query|lookup|recall|reflect/.test(rawName)) return "search";
+    if (/edit|write|apply_edits|patch|create|delete|replace|update|capture|remember|retain|save/.test(rawName)) {
+      return "edit";
+    }
+    if (/bash|shell|exec|run|cmd|code|browse:execute|multiline_script/.test(rawName)) return "shell";
+    if (/read|list|stat|view|get|fetch|inspect|check|describe|skills|outline|slices|status|tabs|timeline/.test(rawName)) {
+      return "read";
+    }
+    return "other";
+  }
+
+  function renderStageThoughtHtml({ key, text, durationMs, isLive }) {
+    const defaultOpen = Boolean(isLive);
+    const isOpen = stageExpandState.has(key) ? stageExpandState.get(key) : defaultOpen;
+    const collapsedCls = isOpen ? "" : "collapsed";
+
+    let labelHtml = "";
+    if (isLive) {
+      labelHtml = `<span class="gb-tw-thought-label gb-tw-shimmer">Thinking…</span>`;
+    } else if (durationMs && durationMs >= 500) {
+      labelHtml = `<span class="gb-tw-thought-label">Thought for ${escapeStageHtml(fmtStageWorkDuration(durationMs))}</span>`;
+    } else {
+      labelHtml = `<span class="gb-tw-thought-label">Thought</span>`;
+    }
+
+    const preview = !isLive ? stageThoughtPreview(text, 86) : stageThoughtPreview(text, 70);
+    const previewHtml = preview ? `<span class="gb-tw-thought-preview">${escapeStageHtml(preview)}</span>` : "";
+
+    return `
+      <div class="gb-tw-thought ${collapsedCls}" data-gb-expand-key="${escapeStageHtml(key)}">
+        <button type="button" class="gb-tw-thought-head" data-gb-toggle="${escapeStageHtml(key)}">
+          ${GB_CHEVRON_SVG}
+          ${labelHtml}
+          ${previewHtml}
+        </button>
+        <div class="gb-tw-thought-body gb-prose">${renderStageMarkdown(text)}</div>
+      </div>
+    `;
+  }
+
+  function renderStageStepItemHtml(step) {
+    const key = `tool:${step.key}`;
+    const isOpen = stageExpandState.get(key) === true;
+    const collapsedCls = isOpen ? "" : "collapsed";
+    const fnName = `${step.server || "mcp"}.${step.tool || "call"}`;
+    const argSummary = extractStageKeyArgSummary(step.server, step.tool, step.arguments);
+
+    let statusIcon = "";
+    if (step.running) {
+      statusIcon = `<span class="gb-spin-ring xs"></span>`;
+    } else if (step.ok !== false) {
+      statusIcon = `<span class="gb-tw-step-status ok">✓</span>`;
+    } else {
+      statusIcon = `<span class="gb-tw-step-status err">✕</span>`;
+    }
+
+    const durText = step.running ? "running…" : fmtStageExactDuration(step.durationMs);
+    const argsJson = JSON.stringify(step.arguments || {}, null, 2);
+    const outText = step.running ? "Waiting for MCP server response…" : unwrapStageToolOutput(step.output || "");
+    const encodedOut = encodeURIComponent(outText);
+
+    return `
+      <div class="gb-tw-step-item ${collapsedCls}" data-gb-expand-key="${escapeStageHtml(key)}">
+        <button type="button" class="gb-tw-step-row" data-gb-toggle="${escapeStageHtml(key)}">
+          <span class="gb-tw-step-left">
+            ${statusIcon}
+            <span class="gb-tw-step-fn">${escapeStageHtml(fnName)}</span>
+            ${argSummary ? `<span class="gb-tw-step-arg">${escapeStageHtml(argSummary)}</span>` : ""}
+          </span>
+          <span class="gb-tw-step-right">
+            ${durText ? `<span>${escapeStageHtml(durText)}</span>` : ""}
+            ${GB_CHEVRON_SVG}
+          </span>
+        </button>
+        <div class="gb-tw-step-detail">
+          <div>
+            <div class="gb-tool-inspector-head">
+              <span class="gb-tool-inspector-label">Arguments</span>
+            </div>
+            <pre>${escapeStageHtml(argsJson)}</pre>
+          </div>
+          <div>
+            <div class="gb-tool-inspector-head">
+              <span class="gb-tool-inspector-label">Output</span>
+              ${!step.running ? `<button type="button" class="gb-copy-chip-btn" data-gb-copy="${encodedOut}">Copy</button>` : ""}
+            </div>
+            <pre>${escapeStageHtml(outText)}</pre>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderStageStepGroupHtml(steps, turnKey, groupIdx) {
+    const groupKey = `steps:${steps[0]?.key || `${turnKey}-${groupIdx}`}`;
+    const isOpen = stageExpandState.get(groupKey) === true;
+    const collapsedCls = isOpen ? "" : "collapsed";
+
+    let nShell = 0;
+    let nSearch = 0;
+    let nRead = 0;
+    let nEdit = 0;
+    let nOther = 0;
+    let tookMs = 0;
+    let hasRunning = false;
+    let hasError = false;
+    let activeCat = "other";
+    let hasActive = false;
+    let lastStep = null;
+
+    for (const s of steps) {
+      lastStep = s;
+      tookMs += Number(s.durationMs || 0);
+      const cat = classifyStageToolStep(s);
+      if (cat === "shell") nShell++;
+      else if (cat === "search") nSearch++;
+      else if (cat === "read") nRead++;
+      else if (cat === "edit") nEdit++;
+      else nOther++;
+
+      if (s.running) {
+        hasRunning = true;
+        activeCat = cat;
+        hasActive = true;
+      }
+      if (s.ok === false) hasError = true;
+    }
+
+    const nTools = steps.length;
+    let title = "";
+    let iconName = "plug";
+
+    if (hasRunning) {
+      if (!hasActive && lastStep) activeCat = classifyStageToolStep(lastStep);
+      if (activeCat === "search") {
+        title = "Searching…";
+        iconName = "search";
+      } else if (activeCat === "read") {
+        title = "Reading…";
+        iconName = "read";
+      } else if (activeCat === "edit") {
+        title = "Editing…";
+        iconName = "edit";
+      } else if (activeCat === "shell") {
+        title = "Running…";
+        iconName = "bash";
+      } else {
+        title = "Working…";
+        iconName = "plug";
+      }
+      if (nTools > 1) title = `${title} (${pluralStage(nTools, "step")})`;
+    } else {
+      if (nSearch > 0 && nShell === 0 && nRead === 0 && nEdit === 0 && nOther === 0) {
+        iconName = "search";
+        title = `Ran ${pluralStage(nSearch, "search")}`;
+      } else if (nRead > 0 && nShell === 0 && nSearch === 0 && nEdit === 0 && nOther === 0) {
+        iconName = "read";
+        title = `Read ${pluralStage(nRead, "file")}`;
+      } else if (nEdit > 0 && nShell === 0 && nSearch === 0 && nRead === 0 && nOther === 0) {
+        iconName = "edit";
+        title = `Edited ${pluralStage(nEdit, "file")}`;
+      } else if (nShell > 0 && nSearch === 0 && nRead === 0 && nEdit === 0 && nOther === 0) {
+        iconName = "bash";
+        title = `Ran ${pluralStage(nShell, "command")}`;
+      } else if (nOther > 0 && nShell === 0 && nSearch === 0 && nRead === 0 && nEdit === 0) {
+        iconName = "plug";
+        title = `Used ${pluralStage(nOther, "tool")}`;
+      } else if (nShell === 0 && nEdit === 0 && nOther === 0) {
+        iconName = "search";
+        const parts = [];
+        if (nRead > 0) parts.push(pluralStage(nRead, "file"));
+        if (nSearch > 0) parts.push(pluralStage(nSearch, "search"));
+        title = `Explored ${parts.join(", ")}`;
+      } else {
+        iconName = "bash";
+        const parts = [];
+        if (nShell > 0) parts.push(pluralStage(nShell, "command"));
+        if (nSearch > 0) parts.push(pluralStage(nSearch, "search"));
+        if (nRead > 0) parts.push(`read ${pluralStage(nRead, "file")}`);
+        if (nEdit > 0) parts.push(`edited ${pluralStage(nEdit, "file")}`);
+        if (nOther > 0) parts.push(pluralStage(nOther, "tool"));
+        title = parts.length > 0 ? `Ran ${parts.join(", ")}` : "Completed steps";
+      }
+    }
+
+    let statusHtml = "";
+    if (hasRunning) statusHtml = `<span class="gb-spin-ring xs"></span>`;
+    else if (hasError) statusHtml = `<span class="gb-tw-step-status err">✕</span>`;
+    else statusHtml = `<span class="gb-tw-step-status ok">✓</span>`;
+
+    const activeOrFirst = steps.find((s) => s.running) || (nTools === 1 ? steps[0] : null);
+    const targetPreview = activeOrFirst
+      ? extractStageKeyArgSummary(activeOrFirst.server, activeOrFirst.tool, activeOrFirst.arguments)
+      : "";
+    const durText = !hasRunning && tookMs > 0 ? fmtStageExactDuration(tookMs) : "";
+
+    return `
+      <div class="gb-tw-step-group ${collapsedCls}" data-gb-expand-key="${escapeStageHtml(groupKey)}">
+        <button type="button" class="gb-tw-step-group-head" data-gb-toggle="${escapeStageHtml(groupKey)}">
+          <span class="gb-tw-step-left">
+            ${statusHtml}
+            <span class="gb-tw-step-group-cat">${GB_STEP_CAT_SVGS[iconName] || GB_STEP_CAT_SVGS.plug}</span>
+            <span class="gb-tw-step-group-title">${escapeStageHtml(title)}</span>
+            ${targetPreview ? `<span class="gb-tw-step-group-target">${escapeStageHtml(targetPreview)}</span>` : ""}
+          </span>
+          <span class="gb-tw-step-right">
+            ${durText ? `<span>${escapeStageHtml(durText)}</span>` : ""}
+            ${GB_CHEVRON_SVG}
+          </span>
+        </button>
+        <div class="gb-tw-step-group-body">
+          ${steps.map(renderStageStepItemHtml).join("")}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderStageTurnInnerHtml(turn, turnIdx, isLiveTurn, defaultModel, pageTokenInfo) {
+    if (turn.isCompactionTurn && turn.compactMsg) {
+      const cm = turn.compactMsg;
+      const expandKey = `compact:${cm.id}`;
+      const isOpen = stageExpandState.get(expandKey) === true;
+      return `
+        <div class="gb-compaction-turn-wrap ${isOpen ? "" : "collapsed"}" data-gb-expand-key="${escapeStageHtml(expandKey)}">
+          <div class="gb-compaction-divider-row">
+            <span class="gb-compaction-divider-line"></span>
+            <button type="button" class="gb-compaction-pill-btn" data-gb-toggle="${escapeStageHtml(expandKey)}" title="Click to inspect context handoff summary">
+              ${GB_CHEVRON_SVG}
+              <span class="gb-compaction-pill-label">⚡ Context compacted</span>
+            </button>
+            <span class="gb-compaction-divider-line"></span>
+          </div>
+          <div class="gb-compaction-summary-body gb-prose">${renderStageMarkdown(cm.content || "")}</div>
+        </div>
+      `;
+    }
+
+    const blockInner = [];
+
+    if (turn.userMsg) {
+      const u = turn.userMsg;
+      const userText = String(u.content || "");
+      const encodedUser = encodeURIComponent(userText);
+      const userAtts = Array.isArray(u.meta?.attachments) ? u.meta.attachments : [];
+      let attHtml = "";
+      if (userAtts.length > 0) {
+        const nodes = userAtts
+          .map((att) => {
+            const href = escapeStageHtml(att.url || "");
+            const name = escapeStageHtml(att.name || "image");
+            return `<a class="gb-user-att-img-link" href="${href}" target="_blank" rel="noopener noreferrer" title="${name}"><img class="gb-user-att-img" src="${href}" alt="${name}" loading="lazy" /></a>`;
+          })
+          .join("");
+        attHtml = `<div class="gb-turn-user-attachments">${nodes}</div>`;
+      }
+      const formattedUserHtml = escapeStageHtml(userText).replace(
+        /(^|[\s([{，。！？、；：])@([A-Za-z][A-Za-z0-9_-]*(?:\/[A-Za-z0-9_-]+)*)/g,
+        '$1<span class="gb-user-mention-pill">@$2</span>'
+      );
+      const bubbleHtml = userText.trim()
+        ? `<div class="gb-turn-user-bubble">${formattedUserHtml}</div>`
+        : "";
+      blockInner.push(`
+        <div class="gb-turn-user">
+          <div class="gb-turn-user-tools">
+            <span>#${turnIdx + 1}</span>
+            ${u.meta?.timestampText ? `<span>·</span><span>${escapeStageHtml(u.meta.timestampText)}</span>` : ""}
+            ${
+              userText.trim()
+                ? `<span>·</span><button type="button" class="gb-copy-chip-btn" data-gb-copy="${encodedUser}">Copy</button>`
+                : ""
+            }
+          </div>
+          ${attHtml}
+          ${bubbleHtml}
+        </div>
+      `);
+    }
+
+    const items = turn.items || [];
+    const lastItem = items.length > 0 ? items[items.length - 1] : null;
+    const lastHasMcpFence =
+      lastItem?.role === "assistant" &&
+      ((lastItem.meta?.toolCallCount || 0) > 0 ||
+        /@@MCP-CALL@@|@@MCP-[A-Z_-]*$|```(?:json|jsonl)?\s*@@MCP/i.test(String(lastItem.content || "")));
+
+    let finalAssistantMsg = null;
+    if (lastItem && lastItem.role === "assistant" && !lastHasMcpFence) {
+      finalAssistantMsg = lastItem;
+    }
+
+    const workNodesHtml = [];
+    let pendingStepGroup = [];
+    let stepGroupCounter = 0;
+    let nSteps = 0;
+    let nThoughts = 0;
+    let computedDurationMs = 0;
+    let turnModel = defaultModel || "Gemini 4 Neon";
+    let livePhaseSuffix = "";
+
+    const flushStepGroup = () => {
+      if (pendingStepGroup.length === 0) return;
+      workNodesHtml.push(renderStageStepGroupHtml(pendingStepGroup, turn.key, stepGroupCounter++));
+      pendingStepGroup = [];
+    };
+
+    for (let idx = 0; idx < items.length; idx++) {
+      const item = items[idx];
+      const isTailItem = idx === items.length - 1;
+
+      if (item === finalAssistantMsg) {
+        if (item.meta?.model) turnModel = item.meta.model;
+        if (item.meta?.thought) {
+          flushStepGroup();
+          nThoughts += 1;
+          const liveThought = Boolean(isLiveTurn && (item.meta?.stillThinking || !String(item.content || "").trim()));
+          workNodesHtml.push(
+            renderStageThoughtHtml({
+              key: `thought:${item.id}`,
+              text: item.meta.thought,
+              durationMs: item.meta.thoughtDurationMs,
+              isLive: liveThought,
+            })
+          );
+        }
+        if (item.meta?.durationMs) computedDurationMs += item.meta.durationMs;
+        continue;
+      }
+
+      if (item.role === "assistant") {
+        if (item.meta?.model) turnModel = item.meta.model;
+        if (item.meta?.durationMs) computedDurationMs += item.meta.durationMs;
+
+        if (item.meta?.thought) {
+          flushStepGroup();
+          nThoughts += 1;
+          const liveThought = Boolean(isLiveTurn && isTailItem && (item.meta?.stillThinking || !String(item.content || "").trim()));
+          workNodesHtml.push(
+            renderStageThoughtHtml({
+              key: `thought:${item.id}`,
+              text: item.meta.thought,
+              durationMs: item.meta.thoughtDurationMs,
+              isLive: liveThought,
+            })
+          );
+        }
+
+        const commentary = stripStageMcpCallFences(item.content || item.meta?.cleanProse || "");
+        if (commentary) {
+          flushStepGroup();
+          workNodesHtml.push(`<div class="gb-tw-commentary gb-prose">${renderStageMarkdown(commentary)}</div>`);
+        }
+
+        // If this is the trailing assistant message and its @@MCP-CALL@@ hasn't received @@MCP-RESULT@@:
+        // - While live, show pending tool call(s) with a live spinner inside the step group.
+        // - If settled (e.g. an interrupted historical turn), show them as interrupted steps so they never vanish silently.
+        if (isTailItem) {
+          const pCalls = Array.isArray(item.meta?.parsedCalls) ? item.meta.parsedCalls : [];
+          if (pCalls.length > 0) {
+            for (const pc of pCalls) {
+              nSteps += 1;
+              pendingStepGroup.push({
+                key: `${isLiveTurn ? "live" : "interrupted"}-${pc.id}`,
+                server: pc.server || "mcp",
+                tool: pc.tool || "call",
+                arguments: pc.arguments || {},
+                output: isLiveTurn ? "" : "Interrupted before MCP tool execution — send \"继续\" to resume.",
+                ok: isLiveTurn,
+                durationMs: 0,
+                running: Boolean(isLiveTurn),
+              });
+            }
+            if (isLiveTurn) {
+              livePhaseSuffix = pCalls.map((c) => `${c.server}.${c.tool}`).join(", ");
+            }
+          } else if (isLiveTurn && lastHasMcpFence) {
+            livePhaseSuffix = "Preparing MCP tool call…";
+          }
+        }
+        continue;
+      }
+
+      if (item.role === "tool") {
+        nSteps += 1;
+        if (item.meta?.durationMs) computedDurationMs += item.meta.durationMs;
+        pendingStepGroup.push({
+          key: item.id,
+          server: item.meta?.server || "mcp",
+          tool: item.meta?.tool || "call",
+          arguments: item.meta?.arguments || {},
+          output: item.content,
+          ok: item.meta?.ok !== false,
+          durationMs: item.meta?.durationMs || 0,
+          running: false,
+        });
+      }
+    }
+
+    flushStepGroup();
+
+    const finalMdText = finalAssistantMsg
+      ? stripStageMcpCallFences(finalAssistantMsg.content || finalAssistantMsg.meta?.cleanProse || "")
+      : "";
+    const finalImages = Array.isArray(finalAssistantMsg?.meta?.images) ? finalAssistantMsg.meta.images : [];
+
+    const modelNodes = [];
+    const hasWorkTree = workNodesHtml.length > 0 || isLiveTurn;
+
+    if (hasWorkTree) {
+      const workKey = `work:${turn.key}`;
+      const hasCompletedAnswer = Boolean(!isLiveTurn && (finalMdText || finalImages.length > 0));
+      const defaultOpen = isLiveTurn || !hasCompletedAnswer;
+      const isOpen = stageExpandState.has(workKey) ? stageExpandState.get(workKey) : defaultOpen;
+      const collapsedCls = isOpen ? "" : "collapsed";
+
+      let headInner = "";
+      if (isLiveTurn) {
+        const startedAt = activeRun?.startedAt || Date.now();
+        const elapsedStr = activeRun ? fmtStageWorkDuration(Date.now() - startedAt) : "";
+        const liveModelLabel = String(turnModel || "Model").replace(/\s*\((?:Preview|Experimental)\)\s*$/i, "");
+        headInner = `
+          ${GB_CHEVRON_SVG}
+          <span class="gb-tw-shimmer">${escapeStageHtml(liveModelLabel)} is working…</span>
+          ${elapsedStr ? `<span class="gb-tw-live-timer">${escapeStageHtml(elapsedStr)}</span>` : ""}
+          ${livePhaseSuffix ? `<span class="gb-tw-live-phase">· ${escapeStageHtml(livePhaseSuffix)}</span>` : ""}
+        `;
+      } else {
+        const summaryStr = buildStageWorkSummaryText(turnModel, computedDurationMs, nSteps, nThoughts);
+        headInner = `
+          ${GB_CHEVRON_SVG}
+          <span class="gb-tw-summary-text">${escapeStageHtml(summaryStr)}</span>
+        `;
+      }
+
+      modelNodes.push(`
+        <div class="gb-turn-work ${collapsedCls}" data-gb-expand-key="${escapeStageHtml(workKey)}">
+          <button type="button" class="gb-tw-head" data-gb-toggle="${escapeStageHtml(workKey)}">
+            ${headInner}
+          </button>
+          <div class="gb-tw-body">
+            ${workNodesHtml.join("")}
+          </div>
+        </div>
+      `);
+    }
+
+    if (finalMdText || finalImages.length > 0) {
+      const imgHtml =
+        finalImages.length > 0
+          ? `<div class="gb-model-images">${finalImages
+              .map((im) => `<img class="gb-model-img" src="${escapeStageHtml(im.url)}" alt="${escapeStageHtml(im.name || "output")}" loading="lazy" />`)
+              .join("")}</div>`
+          : "";
+      modelNodes.push(`<div class="gb-turn-final-prose gb-prose">${renderStageMarkdown(finalMdText)}${imgHtml}</div>`);
+    }
+
+    if (!isLiveTurn && (finalMdText || finalImages.length > 0)) {
+      const usageParts = [];
+      if (computedDurationMs > 0) usageParts.push(fmtStageExactDuration(computedDurationMs));
+      const tokCount = finalAssistantMsg?.meta?.tokenCount || (pageTokenInfo?.isLastTurn ? pageTokenInfo.tokenCount : 0);
+      if (tokCount > 0) usageParts.push(`${compactStageTokens(tokCount)} tok`);
+      if (nSteps > 0) usageParts.push(pluralStage(nSteps, "step"));
+      const usageLine = usageParts.length > 0 ? usageParts.join(" · ") : turnModel;
+      const encodedReply = encodeURIComponent(finalMdText);
+
+      modelNodes.push(`
+        <div class="gb-turn-usage-footer" title="${escapeStageHtml(finalAssistantMsg?.meta?.tokenText || pageTokenInfo?.tokenText || turnModel)}">
+          <span class="gb-turn-usage-stats">${escapeStageHtml(usageLine)}</span>
+          ${finalMdText ? `<button type="button" class="gb-copy-chip-btn" data-gb-copy="${encodedReply}">Copy</button>` : ""}
+        </div>
+      `);
+    }
+
+    if (modelNodes.length > 0) {
+      blockInner.push(`<div class="gb-turn-model">${modelNodes.join("")}</div>`);
+    }
+
+    return blockInner.join("");
+  }
+
+  function copyTextToClipboard(text) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      return navigator.clipboard.writeText(text).catch(() => fallbackExecCopy(text));
+    }
+    return Promise.resolve(fallbackExecCopy(text));
+  }
+
+  function fallbackExecCopy(text) {
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+    } catch (_) {}
+  }
+
+  function bindStageDelegatedEvents(stageEl) {
+    if (!stageEl || stageEl.__gbEventsBound) return;
+    stageEl.__gbEventsBound = true;
+    stageEl.addEventListener("click", (ev) => {
+      const target = ev.target instanceof Element ? ev.target : null;
+      if (!target) return;
+
+      const copyBtn = target.closest("[data-gb-copy]");
+      if (copyBtn) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        let decoded = "";
+        try {
+          decoded = decodeURIComponent(copyBtn.getAttribute("data-gb-copy") || "");
+        } catch (_) {
+          decoded = copyBtn.getAttribute("data-gb-copy") || "";
+        }
+        copyTextToClipboard(decoded).then(() => {
+          const orig = copyBtn.textContent;
+          copyBtn.textContent = "Copied!";
+          setTimeout(() => {
+            if (copyBtn.isConnected) copyBtn.textContent = orig || "Copy";
+          }, 1200);
+        });
+        return;
+      }
+
+      const toggleBtn = target.closest("[data-gb-toggle]");
+      if (toggleBtn) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const key = toggleBtn.getAttribute("data-gb-toggle") || "";
+        if (!key) return;
+        const box = toggleBtn.closest("[data-gb-expand-key]");
+        const currentlyCollapsed = box ? box.classList.contains("collapsed") : !stageExpandState.get(key);
+        const nextOpen = currentlyCollapsed;
+        stageExpandState.set(key, nextOpen);
+        if (box) {
+          box.classList.toggle("collapsed", !nextOpen);
+        }
+        return;
+      }
+    });
+  }
+
+  function computeTurnSignature(turn, turnIdx, isLiveTurn, theme, defaultModel) {
+    const u = turn.userMsg;
+    const itemSigs = (turn.items || []).map((it) =>
+      [
+        it.id,
+        it.role,
+        String(it.content || "").length,
+        String(it.content || "").slice(-64),
+        String(it.meta?.thought || "").length,
+        String(it.meta?.thought || "").slice(-40),
+        it.meta?.stillThinking ? "1" : "0",
+        it.meta?.durationMs || 0,
+        it.meta?.thoughtDurationMs || 0,
+        it.meta?.ok === false ? "E" : "K",
+        (it.meta?.images || []).length,
+      ].join(":")
+    );
+    const liveBucket = isLiveTurn && activeRun ? Math.floor((Date.now() - activeRun.startedAt) / 500) : 0;
+    return [
+      turnIdx,
+      isLiveTurn ? `L${liveBucket}` : "S",
+      theme,
+      defaultModel,
+      turn.isCompactionTurn ? `C:${String(turn.compactMsg?.content || "").length}` : "",
+      u ? `U:${String(u.content || "").length}:${String(u.content || "").slice(0, 32)}:${(u.meta?.attachments || []).length}` : "NU",
+      ...itemSigs,
+    ].join("|");
+  }
+
+  function findScrollAncestor(el) {
+    let cur = el?.parentElement;
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      const oy = window.getComputedStyle(cur).overflowY;
+      if (oy === "auto" || oy === "scroll" || cur.tagName === "MS-AUTOSCROLL-CONTAINER") {
+        return cur;
+      }
+      cur = cur.parentElement;
+    }
+    return document.scrollingElement || document.documentElement;
+  }
+
+  function syncBridgeChatStage() {
+    try {
+      applyBridgeUiModeDom();
+      if (!bridgeChatUi) return false;
+
+      const mode = detectMode();
+      if (mode !== "apps" && mode !== "chat") return false;
+      if (mode === "apps" && !APPS_CONCRETE_RE.test(location.pathname) && !document.querySelector("ms-code-assistant-chat")) {
+        return false;
+      }
+
+      ensureBridgeStageStyles();
+      const host = findStageHostContainer(mode);
+      if (!host) return false;
+
+      const rawMessages = collectRawDomMessagesForStage(mode, host);
+      const turns = groupStageTurns(rawMessages);
+
+      let stage = document.getElementById("gb-bridge-chat-stage");
+      if (turns.length === 0) {
+        if (stage) stage.hidden = true;
+        host.removeAttribute("data-gb-stage-mounted");
+        return false;
+      }
+
+      const scrollBox = findScrollAncestor(host);
+      const wasNearBottom =
+        scrollBox && scrollBox.scrollHeight - scrollBox.scrollTop - scrollBox.clientHeight < 140;
+
+      if (!stage) {
+        stage = document.createElement("div");
+        stage.id = "gb-bridge-chat-stage";
+        bindStageDelegatedEvents(stage);
+      }
+      if (stage.parentElement !== host) {
+        document
+          .querySelectorAll("[data-gb-stage-mounted]")
+          .forEach((el) => {
+            if (el !== host) el.removeAttribute("data-gb-stage-mounted");
+          });
+        host.appendChild(stage);
+      }
+      if (stage.hidden) stage.hidden = false;
+      if (host.getAttribute("data-gb-stage-mounted") !== "1") {
+        host.setAttribute("data-gb-stage-mounted", "1");
+      }
+
+      const theme = detectStageTheme();
+      if (stage.getAttribute("data-gb-theme") !== theme) {
+        stage.setAttribute("data-gb-theme", theme);
+      }
+
+      const isGeneratingNow = Boolean(
+        nativeDispatchPending ||
+          activeRun ||
+          hasStopControl(mode) ||
+          (mode === "chat" && !isChatRunButtonIdle())
+      );
+      const defaultModel = detectCurrentModel(mode) || "Gemini 4 Neon";
+      const tok = detectTokenUsage();
+
+      // Find the last non-compaction turn index for live indicator & page token footer
+      let lastTurnIdx = -1;
+      for (let k = turns.length - 1; k >= 0; k--) {
+        if (!turns[k].isCompactionTurn) {
+          lastTurnIdx = k;
+          break;
+        }
+      }
+
+      let didMutateLive = false;
+      for (let idx = 0; idx < turns.length; idx++) {
+        const turn = turns[idx];
+        const isLiveTurn = Boolean(isGeneratingNow && idx === lastTurnIdx);
+        const sig = computeTurnSignature(turn, idx, isLiveTurn, theme, defaultModel);
+
+        let article = stage.children[idx];
+        if (!article || article.tagName !== "ARTICLE") {
+          article = document.createElement("article");
+          article.className = "gb-turn-block";
+          if (stage.children[idx]) {
+            stage.insertBefore(article, stage.children[idx]);
+          } else {
+            stage.appendChild(article);
+          }
+        }
+
+        if (article.getAttribute("data-turn-idx") !== String(idx)) {
+          article.setAttribute("data-turn-idx", String(idx));
+        }
+
+        if (article.getAttribute("data-turn-sig") !== sig) {
+          const innerHtml = renderStageTurnInnerHtml(turn, idx, isLiveTurn, defaultModel, {
+            isLastTurn: idx === lastTurnIdx,
+            tokenCount: tok.tokenCount,
+            tokenText: tok.tokenText,
+          });
+          setStageTrustedHtml(article, innerHtml);
+          article.setAttribute("data-turn-sig", sig);
+          if (isLiveTurn) didMutateLive = true;
+        }
+      }
+
+      while (stage.children.length > turns.length) {
+        stage.lastElementChild?.remove();
+      }
+
+      if (didMutateLive && wasNearBottom && scrollBox) {
+        try {
+          scrollBox.scrollTop = scrollBox.scrollHeight;
+        } catch (_) {}
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function isBridgeInjectedNode(node) {
+    if (!node) return false;
+    const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+    if (!el || typeof el.closest !== "function") return false;
+    return Boolean(
+      el.id === "gb-bridge-chat-stage" ||
+        el.id === "gb-bridge-stage-styles" ||
+        el.id === "gb-mcp-fold-styles" ||
+        el.id === "mcp-bridge-transient-toast" ||
+        el.id === "gb-toggle-build-preview-btn" ||
+        el.id === "gb-toggle-bridge-ui-btn" ||
+        el.closest(
+          "#gb-bridge-chat-stage, [data-mcp-bridge-mask='1'], #mcp-bridge-transient-toast, #gb-toggle-build-preview-btn, #gb-toggle-bridge-ui-btn"
+        )
+    );
+  }
+
+  function isExternalDomMutation(records) {
+    for (const r of records) {
+      if (isBridgeInjectedNode(r.target)) continue;
+      const changed = [...Array.from(r.addedNodes || []), ...Array.from(r.removedNodes || [])];
+      if (changed.length > 0 && changed.every(isBridgeInjectedNode)) continue;
+      return true;
+    }
+    return false;
   }
 
   function scheduleDomMasking() {
     if (domMaskTimer) return;
     domMaskTimer = setTimeout(() => {
       domMaskTimer = null;
-      applyVisualMcpFolding();
+      ensureBuildHeaderToggleButton();
+      if (bridgeChatUi) {
+        syncBridgeChatStage();
+      } else {
+        applyVisualMcpFolding();
+      }
     }, 180);
   }
 
-  let foldObserverStarted = false;
   function ensureFloatingBar() {
+    document.getElementById("gemini-bridge-mcp-pill-host")?.remove();
     ensureBridgeMaskStyles();
+    ensureBuildHeaderToggleButton();
     scheduleDomMasking();
-    if (!foldObserverStarted && document.body) {
-      foldObserverStarted = true;
-      const mo = new MutationObserver(() => scheduleDomMasking());
-      mo.observe(document.body, { childList: true, subtree: true });
+    if (!foldObserver && document.body) {
+      foldObserver = new MutationObserver((records) => {
+        if (isExternalDomMutation(records)) {
+          scheduleDomMasking();
+        }
+      });
+      foldObserver.observe(document.body, { childList: true, subtree: true });
     }
   }
 
@@ -1986,17 +5169,44 @@
       el.style.opacity = "1";
       el.textContent = String(message || "");
       if (bridgeToastTimer) clearTimeout(bridgeToastTimer);
+      const durationMs = tone === "err" ? 6500 : tone === "warn" ? 4200 : 2600;
       bridgeToastTimer = setTimeout(() => {
         el?.remove();
-      }, 2600);
+      }, durationMs);
     } catch (_) {}
   }
 
-  let nativeDispatchPending = false;
-  function triggerOnDemandMcpSubmit() {
+  let latestRpcError = null;
+  function onBridgeRpcError(ev) {
+    if (ev?.detail && typeof ev.detail === "object") {
+      latestRpcError = ev.detail;
+    }
+  }
+  window.addEventListener("__bridge_rpc_error", onBridgeRpcError);
+
+  function consumeRecentRpcError(sinceTs) {
+    let candidate = latestRpcError;
+    try {
+      const attr = document.documentElement?.getAttribute("data-bridge-rpc-error");
+      if (attr) {
+        const parsed = JSON.parse(attr);
+        if (parsed && parsed.ts && (!candidate || parsed.ts > candidate.ts)) {
+          candidate = parsed;
+        }
+      }
+    } catch (_) {}
+    if (candidate && candidate.ts >= sinceTs) {
+      latestRpcError = null;
+      document.documentElement?.removeAttribute("data-bridge-rpc-error");
+      return candidate;
+    }
+    return null;
+  }
+
+  function triggerOnDemandMcpSubmit(overrideText = "") {
     if (!isInstanceAlive()) {
       cleanupInstance();
-      return { ok: false, error: "Extension reloaded — please retry Alt+Enter." };
+      return { ok: false, error: "Extension reloaded — please retry." };
     }
     if (nativeDispatchPending || activeRun || hasStopControl()) {
       showBridgeToast("A generation is already running on this tab.", "warn");
@@ -2004,21 +5214,29 @@
     }
     const mode = detectMode();
     const input = findComposerInput(mode);
-    if (!input) {
+    if (!input && !overrideText) {
       showBridgeToast("No AI Studio prompt input found on this page.", "warn");
       return { ok: false, error: "No AI Studio prompt input found on this page." };
     }
-    const draft = readInputDraft(input).trim();
+    const draft = String(overrideText || (input ? readInputDraft(input) : "")).trim();
     if (!draft) {
-      showBridgeToast("Type a prompt first, then press Alt+Enter for MCP.", "warn");
+      showBridgeToast("Type a prompt first (or /compact to compact history).", "warn");
       return { ok: false, error: "Composer input is empty." };
     }
     if (BRIDGE_MARKER_RE.test(draft)) {
       return { ok: false, error: "Draft already contains MCP markers." };
     }
 
+    const isCompactCmd = /^\/compact(?:\s|$)/i.test(draft);
     nativeDispatchPending = true;
-    showBridgeToast("⚡ Connecting to MCP Bridge…", "info");
+    lastNativeUserDraft = isCompactCmd ? "" : draft;
+    if (bridgeChatUi && lastNativeUserDraft) {
+      syncBridgeChatStage();
+    }
+    showBridgeToast(
+      isCompactCmd ? "🗜️ Compacting session history into a fresh tab…" : "⚡ Connecting to MCP Bridge…",
+      "info"
+    );
 
     return new Promise((resolve) => {
       try {
@@ -2043,10 +5261,13 @@
               resolve({ ok: false, error: errMsg });
               return;
             }
-            if (!activeRun && !isProgrammaticSubmit) {
+            if (isCompactCmd && input) {
               setComposerText(input, "");
             }
-            showBridgeToast("⚡ Running with MCP Bridge", "info");
+            showBridgeToast(
+              isCompactCmd ? "🗜️ Synthesizing compacted context summary…" : "⚡ Running with MCP Bridge",
+              "info"
+            );
             resolve({ ok: true, conversationId: ack.conversationId });
           }
         );
@@ -2059,27 +5280,63 @@
     });
   }
 
-  // Zero-intrusion Alt+Enter shortcut ONLY (never intercepts native Enter, Ctrl+Enter, Cmd+Enter, or Send clicks!)
-  function onAltEnterKeydown(ev) {
+  // Direct Enter / Ctrl+Enter / Send-click interception when MCP toggle is ON (and Alt+Enter one-shot when OFF)
+  function onComposerKeydown(ev) {
     if (!isInstanceAlive()) {
       cleanupInstance();
       return;
     }
     if (!ev.isTrusted || isProgrammaticSubmit || ev.isComposing || ev.keyCode === 229) return;
-    if (ev.key !== "Enter" || !ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
+    if (ev.key !== "Enter") return;
     const target = ev.target instanceof Element ? ev.target : null;
     if (!target || target.closest(".monaco-editor")) return;
-    const input = findComposerInput();
+    const mode = detectMode();
+    const input = findComposerInput(mode);
     if (!input || (target !== input && !input.contains(target))) return;
+
+    const isAltEnter = ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey;
+    const isPlainEnter = !ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey;
+    const isModEnter = (ev.ctrlKey || ev.metaKey) && !ev.altKey && !ev.shiftKey;
+
+    const shouldIntercept =
+      isAltEnter ||
+      (directIntercept && wsConnected && (mode === "apps" ? isPlainEnter || isModEnter : isModEnter));
+    if (!shouldIntercept) return;
 
     const draft = readInputDraft(input).trim();
     if (!draft || BRIDGE_MARKER_RE.test(draft)) return;
 
     ev.preventDefault();
     ev.stopPropagation();
+    ev.stopImmediatePropagation();
     triggerOnDemandMcpSubmit();
   }
-  window.addEventListener("keydown", onAltEnterKeydown, true);
+
+  function onComposerSendClick(ev) {
+    if (!isInstanceAlive()) {
+      cleanupInstance();
+      return;
+    }
+    if (!ev.isTrusted || isProgrammaticSubmit || !directIntercept || !wsConnected) return;
+    if (ev.button !== 0) return;
+    const target = ev.target instanceof Element ? ev.target : null;
+    if (!target) return;
+    const mode = detectMode();
+    const sendBtn = findSendButton(mode);
+    if (!sendBtn || (target !== sendBtn && !sendBtn.contains(target))) return;
+    const input = findComposerInput(mode);
+    if (!input) return;
+    const draft = readInputDraft(input).trim();
+    if (!draft || BRIDGE_MARKER_RE.test(draft)) return;
+
+    ev.preventDefault();
+    ev.stopPropagation();
+    ev.stopImmediatePropagation();
+    triggerOnDemandMcpSubmit();
+  }
+
+  window.addEventListener("keydown", onComposerKeydown, true);
+  window.addEventListener("click", onComposerSendClick, true);
 
   function cleanStudioDocumentTitle() {
     const toolbarHeading =
@@ -2191,10 +5448,13 @@
   function extractStudioUserTurnText(turnEl) {
     const clone = turnEl.cloneNode(true);
     clone
-      .querySelectorAll("button, mat-icon, svg, .material-symbols-outlined, .author-label, .turn-label, .turn-footer, .actions-container, [data-mcp-bridge-mask]")
+      .querySelectorAll(
+        "button, mat-icon, svg, time, .turn-action-strip, .turn-action-strip-meta, .timestamp, .turn-timestamp, .material-symbols-outlined, .author-label, .turn-label, .turn-footer, .actions-container, [data-mcp-bridge-mask]"
+      )
       .forEach((n) => n.remove());
     let txt = serializeDomToMarkdown(clone).replace(/\r\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
     txt = txt.replace(/^User\s*(?:•\s*\d{1,2}:\d{2}\s*(?:AM|PM)?)?\n+/i, "").trim();
+    txt = txt.replace(/\n+(?:[A-Z][a-z]{2}\s+\d{1,2},\s+)?\d{1,2}:\d{2}(?::\d{2})?\s*(?:AM|PM)$/i, "").trim();
     return txt;
   }
 
@@ -2221,73 +5481,15 @@
     if (mode === "apps") {
       const chat = document.querySelector("ms-code-assistant-chat");
       if (chat) {
-        // Check if Build chat uses [data-turn-role] or interleaved user/model turn containers
-        const roleTurns = Array.from(chat.querySelectorAll("[data-turn-role]"));
-        if (roleTurns.length > 0) {
-          for (const el of roleTurns) {
-            const r = (el.getAttribute("data-turn-role") || "").toLowerCase();
-            if (r === "user") {
-              const text = extractStudioUserTurnText(el);
-              if (text) turns.push({ role: "user", text });
-            } else {
-              const extracted = extractModelTurn(el, false);
-              if (extracted.prose || extracted.thought) {
-                turns.push({ role: "assistant", text: extracted.prose, thought: extracted.thought });
-              }
-            }
-          }
-        } else {
-          // Walk the message list children inside ms-code-assistant-chat in exact DOM order:
-          // User turns have .bubble.user; Model turns are sibling containers (or non-user .bubble)
-          const userBubbles = Array.from(chat.querySelectorAll(".bubble.user"));
-          let listParent = null;
-          if (userBubbles.length > 0) {
-            // Find the common scrollable message list ancestor whose direct children represent individual turns
-            let cur = userBubbles[0];
-            while (cur && cur.parentElement && cur.parentElement !== chat) {
-              const p = cur.parentElement;
-              if (p.children.length >= userBubbles.length) {
-                listParent = p;
-              }
-              cur = p;
-            }
-            if (!listParent) listParent = userBubbles[0].parentElement;
-          }
-          if (listParent) {
-            for (const child of Array.from(listParent.children)) {
-              const uBub = child.matches?.(".bubble.user") ? child : child.querySelector?.(".bubble.user");
-              if (uBub && !child.querySelector?.("ms-thought-chunk, mat-expansion-panel, ms-code-block, .feedback-buttons")) {
-                const text = extractStudioUserTurnText(uBub);
-                if (text) turns.push({ role: "user", text });
-              } else if (uBub) {
-                // Combined turn wrapper containing BOTH a user bubble and a model response below it
-                const uText = extractStudioUserTurnText(uBub);
-                if (uText) turns.push({ role: "user", text: uText });
-                const clone = child.cloneNode(true);
-                clone.querySelectorAll(".bubble.user").forEach((n) => n.remove());
-                const extracted = extractModelTurn(clone, false);
-                if (extracted.prose || extracted.thought) {
-                  turns.push({ role: "assistant", text: extracted.prose, thought: extracted.thought });
-                }
-              } else {
-                const extracted = extractModelTurn(child, false);
-                if (extracted.prose || extracted.thought) {
-                  turns.push({ role: "assistant", text: extracted.prose, thought: extracted.thought });
-                }
-              }
-            }
+        const turnNodes = collectAppsTurnNodes(chat);
+        for (const node of turnNodes) {
+          if (node.role === "user") {
+            const text = extractStudioUserTurnText(node.el);
+            if (text) turns.push({ role: "user", text });
           } else {
-            const bubbles = Array.from(chat.querySelectorAll(".bubble"));
-            for (const b of bubbles) {
-              if (b.classList.contains("user")) {
-                const text = extractStudioUserTurnText(b);
-                if (text) turns.push({ role: "user", text });
-              } else {
-                const extracted = extractModelTurn(b, false);
-                if (extracted.prose || extracted.thought) {
-                  turns.push({ role: "assistant", text: extracted.prose, thought: extracted.thought });
-                }
-              }
+            const extracted = extractModelTurn(node.el, false);
+            if (extracted.prose || extracted.thought) {
+              turns.push({ role: "assistant", text: extracted.prose, thought: extracted.thought });
             }
           }
         }
@@ -2324,7 +5526,13 @@
       } else if (roleAttr === "model" || roleAttr === "assistant" || roleAttr === "bot") {
         const extracted = extractModelTurn(el, false);
         if (extracted.prose || extracted.thought) {
-          turns.push({ role: "assistant", text: extracted.prose, thought: extracted.thought });
+          const prev = turns.length > 0 ? turns[turns.length - 1] : null;
+          if (prev && prev.role === "assistant" && !String(prev.text || "").trim() && prev.thought) {
+            prev.text = extracted.prose;
+            if (extracted.thought) prev.thought = `${prev.thought}\n\n${extracted.thought}`;
+          } else {
+            turns.push({ role: "assistant", text: extracted.prose, thought: extracted.thought });
+          }
         }
       }
     }
@@ -2390,7 +5598,9 @@
           if (chrome.runtime.lastError) return;
           if (res && typeof res.wsConnected === "boolean") {
             wsConnected = res.wsConnected;
-            directIntercept = false;
+            if (typeof res.directIntercept === "boolean") {
+              directIntercept = res.directIntercept;
+            }
             updateFloatingBar();
           }
         }
@@ -2530,13 +5740,40 @@
       baselineCount = initialTurns.length;
       baselineUserCount = getUserTurnCount(initialMode);
 
+      const runOpenedAt = Date.now();
+      document.documentElement?.removeAttribute("data-bridge-rpc-error");
+      latestRpcError = null;
+
       isProgrammaticSubmit = true;
+      let abortRpcErr = null;
+      const startPathname = location.pathname;
+      const startedOnAppsLanding = initialMode === "apps" && !APPS_CONCRETE_RE.test(startPathname);
       try {
         if (Array.isArray(attachments) && attachments.length > 0) {
           await attachFilesInMainWorld(attachments);
         }
+        const dismissAppsPromoDialogIfAny = async () => {
+          const tosEl = document.querySelector(".cdk-overlay-container .tos-dialog-content");
+          if (tosEl && isVisible(tosEl)) {
+            const dlgBtns = Array.from(document.querySelectorAll(".cdk-overlay-container button")).filter(isVisible);
+            const closeBtn =
+              dlgBtns.find((b) =>
+                /\b(got it|dismiss|close|continue|ok|accept|agree|知道了|关闭|继续)\b/i.test(
+                  (b.textContent || "") + " " + (b.getAttribute("aria-label") || "")
+                )
+              ) || dlgBtns[0];
+            if (closeBtn) {
+              closeBtn.click();
+              await sleep(220);
+            }
+          }
+        };
+
         const attemptSubmitOnce = async (targetInput) => {
           const curMode = detectMode();
+          if (curMode === "apps") {
+            await dismissAppsPromoDialogIfAny();
+          }
           setComposerText(targetInput, text);
           await sleep(180);
 
@@ -2559,32 +5796,74 @@
 
         await attemptSubmitOnce(input);
 
-        for (let retryIdx = 0; retryIdx < 2; retryIdx++) {
+        const confirmWindowMs = startedOnAppsLanding ? 4500 : 2600;
+        const maxRetries = startedOnAppsLanding ? 1 : 2;
+        for (let retryIdx = 0; retryIdx < maxRetries; retryIdx++) {
           const confirmStart = Date.now();
           let confirmed = false;
-          while (Date.now() - confirmStart < 2200) {
+          while (Date.now() - confirmStart < confirmWindowMs) {
+            const rpcErr = consumeRecentRpcError(runOpenedAt - 200);
+            if (rpcErr && (rpcErr.status === 429 || rpcErr.status === 403 || rpcErr.rpc === "CreateApplet")) {
+              abortRpcErr = rpcErr;
+              break;
+            }
+            // Note: CreateApplet 429 appends ?showPreview=true while staying on /apps! Require concrete /apps/<id> pathname!
+            if (startedOnAppsLanding ? APPS_CONCRETE_RE.test(location.pathname) : location.pathname !== startPathname) {
+              confirmed = true;
+              runState.userTurnAccepted = true;
+              break;
+            }
             const curMode = detectMode();
             if (
-              hasStopControl(curMode) ||
-              getModelTurnElements(curMode).length > baselineCount ||
-              getUserTurnCount(curMode) > baselineUserCount
+              !startedOnAppsLanding &&
+              (hasStopControl(curMode) ||
+                getModelTurnElements(curMode).length > baselineCount ||
+                getUserTurnCount(curMode) > baselineUserCount)
             ) {
               confirmed = true;
+              runState.userTurnAccepted = true;
               break;
             }
             const liveInput = findComposerInput(curMode);
-            if (liveInput && readInputDraft(liveInput).trim() === "") {
+            const curDraft = liveInput ? readInputDraft(liveInput).trim() : "";
+            if (!startedOnAppsLanding && liveInput && curDraft === "") {
               confirmed = true;
+              runState.userTurnAccepted = true;
               break;
+            }
+            if (
+              startedOnAppsLanding &&
+              Date.now() - confirmStart >= 2400 &&
+              !APPS_CONCRETE_RE.test(location.pathname) &&
+              curDraft.length > 0
+            ) {
+              const liveSendBtn = findSendButton("apps");
+              if (liveSendBtn && isButtonEnabled(liveSendBtn) && !isButtonShowingStop(liveSendBtn)) {
+                abortRpcErr = { status: 429, rpc: "CreateApplet" };
+                break;
+              }
             }
             await sleep(160);
           }
-          if (confirmed || runState.cancelled) break;
+          if (
+            abortRpcErr ||
+            confirmed ||
+            runState.cancelled ||
+            (startedOnAppsLanding ? APPS_CONCRETE_RE.test(location.pathname) : location.pathname !== startPathname)
+          ) {
+            break;
+          }
+          if (startedOnAppsLanding) {
+            abortRpcErr = { status: 429, rpc: "CreateApplet" };
+            break;
+          }
           const retryInput = findComposerInput(detectMode());
-          if (retryInput) {
+          if (retryInput && readInputDraft(retryInput).trim() !== "") {
             retryInput.focus();
             await sleep(140);
             await attemptSubmitOnce(retryInput);
+          } else {
+            break;
           }
         }
       } finally {
@@ -2593,6 +5872,56 @@
           scheduleDomMasking();
         }, 150);
       }
+
+      if (abortRpcErr) {
+        if (activeRun === runState) activeRun = null;
+        const liveInput = findComposerInput(detectMode());
+
+        // Seamless auto-fallback when Build landing page hits Google's CreateApplet 429 quota:
+        // Clear localStorage draft on /apps and jump directly to Playground (/prompts/new_chat) to finish the user's turn!
+        if (startedOnAppsLanding && abortRpcErr.rpc === "CreateApplet") {
+          if (liveInput) setComposerText(liveInput, "");
+          lastNativeUserDraft = "";
+          showBridgeToast("⚡ Build 新建应用触发 Google 429 限流，自动切至 Playground 继续执行 MCP…", "warn");
+          chrome.runtime.sendMessage(
+            {
+              type: "fallback_apps_429_to_playground",
+              requestId,
+              accountPrefix: getAccountPrefix(),
+            },
+            (res) => {
+              if (chrome.runtime.lastError || !res || !res.ok) {
+                const errPayload = {
+                  type: "turn_error",
+                  requestId,
+                  error: "AI Studio Build 新建应用触发 Google 429 限流 (CreateApplet)，请切到左侧 Playground 使用。",
+                };
+                rememberCompletedTurn(requestId, errPayload);
+                chrome.runtime.sendMessage(errPayload);
+              }
+            }
+          );
+          return;
+        }
+
+        if (lastNativeUserDraft && liveInput && BRIDGE_MARKER_RE.test(readInputDraft(liveInput))) {
+          setComposerText(liveInput, lastNativeUserDraft);
+        }
+        const errText = `AI Studio API rejected request (${abortRpcErr.rpc} HTTP ${abortRpcErr.status}).`;
+        showBridgeToast("⚠️ " + errText, "err");
+        lastNativeUserDraft = "";
+        const errPayload = {
+          type: "turn_error",
+          requestId,
+          error: errText,
+        };
+        rememberCompletedTurn(requestId, errPayload);
+        updateFloatingBar();
+        chrome.runtime.sendMessage(errPayload);
+        pushStatusToBackground();
+        return;
+      }
+      lastNativeUserDraft = "";
     }
 
     runState.startedAt = Date.now();
@@ -2671,7 +6000,7 @@
 
       const extracted = latestNewTurn
         ? extractModelTurn(latestNewTurn, true)
-        : { prose: "", thought: "", stillThinking: false };
+        : { prose: "", thought: "", stillThinking: false, hasCompletedAppsDuration: false };
 
       if (extracted.thought.length >= (runState.bestThoughtText || "").length) {
         runState.bestThoughtText = extracted.thought;
@@ -2685,7 +6014,10 @@
         runState.thoughtEndedAt = now;
       }
 
-      const isStillGenerating = Boolean(stopBtn || !chatIdle || extracted.stillThinking);
+      const appsTurnDefinitivelyDone = mode === "apps" && Boolean(extracted.hasCompletedAppsDuration);
+      const isStillGenerating = appsTurnDefinitivelyDone
+        ? false
+        : Boolean(stopBtn || !chatIdle || extracted.stillThinking);
       if (isStillGenerating) {
         runState.lastActiveAt = now;
       }
@@ -2713,16 +6045,27 @@
           url: location.href,
         });
       }
+      if (bridgeChatUi && (!runState.lastStageSyncAt || now - runState.lastStageSyncAt >= 280)) {
+        runState.lastStageSyncAt = now;
+        syncBridgeChatStage();
+      }
 
       const openCallCount = (extracted.prose.match(/@@MCP-CALL@@/g) || []).length;
       const closeCallCount = (extracted.prose.match(/@@(?:END-MCP-CALL|END_MCP_CALL|\/MCP-CALL)@@/g) || []).length;
       const hasUnclosedCallBlock = openCallCount > closeCallCount || /@@MCP-[A-Z_-]*$/.test(extracted.prose);
+      const streamQuietMs = now - (runState.lastMutationAt || runState.startedAt);
       const quietMs = now - Math.max(runState.lastActiveAt || runState.startedAt, runState.lastMutationAt || runState.startedAt);
-      // Background/collapsed tabs in Chrome throttle timers and Angular streaming renders up to 10-15s;
-      // NEVER cut off an unclosed @@MCP-CALL@@ after 4.5s! Wait at least 20s for unclosed blocks.
+      // Background/collapsed tabs in Chrome throttle timers and pause CSS exit animations on spinners;
+      // NEVER cut off an unclosed @@MCP-CALL@@ early (wait 20s), AND never hang 20m if a closed @@END-MCP-CALL@@ finished 12s ago!
       const requiredQuietMs = hasUnclosedCallBlock ? 20000 : 1800;
+      const closedCallSettledInHiddenTab =
+        openCallCount > 0 && !hasUnclosedCallBlock && extracted.prose.length > 0 && streamQuietMs >= 12000;
 
-      if (!isStillGenerating && runState.sawActivity && extracted.prose.length > 0 && quietMs >= requiredQuietMs) {
+      if (
+        runState.sawActivity &&
+        extracted.prose.length > 0 &&
+        ((!isStillGenerating && quietMs >= requiredQuietMs) || closedCallSettledInHiddenTab)
+      ) {
         clearInterval(runState.timer);
         if (activeRun === runState) activeRun = null;
         if (runState.thoughtStartedAt && !runState.thoughtEndedAt) {
@@ -2756,6 +6099,15 @@
           legacyMcpDetected: detectLegacyMcpConflict(),
           turnCount: turns.length,
         };
+        if (latestNewTurn) {
+          turnMetricsMap.set(latestNewTurn, {
+            durationMs: completePayload.durationMs,
+            thoughtDurationMs,
+            model: completePayload.model,
+            tokenCount: tok.tokenCount,
+            tokenText: tok.tokenText,
+          });
+        }
         rememberCompletedTurn(requestId, completePayload);
         updateFloatingBar();
         chrome.runtime.sendMessage(completePayload);
@@ -2777,6 +6129,29 @@
         chrome.runtime.sendMessage(errPayload);
         pushStatusToBackground();
         return;
+      }
+
+      if (!runState.sawActivity) {
+        const lateRpcErr = consumeRecentRpcError(runState.startedAt - 1000);
+        if (lateRpcErr && (lateRpcErr.status === 429 || lateRpcErr.status === 403)) {
+          clearInterval(runState.timer);
+          if (activeRun === runState) activeRun = null;
+          const errText =
+            lateRpcErr.rpc === "CreateApplet" && lateRpcErr.status === 429
+              ? "AI Studio Build 新建应用触发 Google 429 频率限制 (CreateApplet) — 请点左侧 Playground 或打开已有 Build 应用使用 MCP。"
+              : `AI Studio API rejected request (${lateRpcErr.rpc} HTTP ${lateRpcErr.status}).`;
+          showBridgeToast("⚠️ " + errText, "err");
+          const errPayload = {
+            type: "turn_error",
+            requestId,
+            error: errText,
+          };
+          rememberCompletedTurn(requestId, errPayload);
+          updateFloatingBar();
+          chrome.runtime.sendMessage(errPayload);
+          pushStatusToBackground();
+          return;
+        }
       }
 
       if (!runState.sawActivity && elapsed >= 4000) {
@@ -2853,7 +6228,7 @@
     }
 
     if (typeof msg.wsConnected === "boolean") wsConnected = msg.wsConnected;
-    directIntercept = false;
+    if (typeof msg.directIntercept === "boolean") directIntercept = msg.directIntercept;
 
     if (msg.type === "hub_connection_changed") {
       updateFloatingBar();
@@ -2934,7 +6309,8 @@
     }
 
     if (msg.type === "set_direct_intercept") {
-      directIntercept = false;
+      directIntercept = Boolean(msg.enabled);
+      updateFloatingBar();
       sendResponse(getStatusPayload());
       return false;
     }
@@ -2950,6 +6326,28 @@
       scheduleDomMasking();
       sendResponse(getStatusPayload());
       return false;
+    }
+
+    if (msg.type === "set_wide_build") {
+      wideBuildChat = Boolean(msg.enabled);
+      applyWideBuildModeDom();
+      sendResponse({ ok: true, wideBuildChat });
+      return false;
+    }
+
+    if (msg.type === "set_bridge_ui") {
+      bridgeChatUi = Boolean(msg.enabled);
+      applyBridgeUiModeDom();
+      scheduleDomMasking();
+      sendResponse({ ok: true, bridgeChatUi });
+      return false;
+    }
+
+    if (msg.type === "trigger_compact_from_popup") {
+      Promise.resolve(triggerOnDemandMcpSubmit(msg.focusHint ? `/compact ${msg.focusHint}` : "/compact"))
+        .then((r) => sendResponse(r))
+        .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+      return true;
     }
 
     if (msg.type === "trigger_mcp_from_popup") {
@@ -3060,19 +6458,46 @@
     }
   }, 1500);
 
+  function purgeLegacyDomArtifacts(fullTeardown = false) {
+    try {
+      document.getElementById("aistudio-remote-bridge-bar")?.remove();
+      document.getElementById("aistudio-remote-bridge-chip")?.remove();
+      document.getElementById("gemini-bridge-mcp-pill-host")?.remove();
+      if (fullTeardown) {
+        document.getElementById("gb-bridge-chat-stage")?.remove();
+        document.getElementById("gb-bridge-stage-styles")?.remove();
+        document.getElementById("gb-toggle-build-preview-btn")?.remove();
+        document.getElementById("gb-toggle-bridge-ui-btn")?.remove();
+        document
+          .querySelectorAll("[data-gb-stage-mounted]")
+          .forEach((el) => el.removeAttribute("data-gb-stage-mounted"));
+      }
+    } catch (_) {}
+  }
+
   let cleanedUp = false;
   function cleanupInstance() {
     if (cleanedUp) return;
     cleanedUp = true;
     clearInterval(watchTimer);
+    if (domMaskTimer) {
+      clearTimeout(domMaskTimer);
+      domMaskTimer = null;
+    }
+    if (foldObserver) {
+      foldObserver.disconnect();
+      foldObserver = null;
+    }
     clearAllPendingSleeps();
     if (activeRun?.timer) clearInterval(activeRun.timer);
-    window.removeEventListener("keydown", onAltEnterKeydown, true);
+    window.removeEventListener("__bridge_rpc_error", onBridgeRpcError);
+    window.removeEventListener("keydown", onComposerKeydown, true);
+    window.removeEventListener("click", onComposerSendClick, true);
     document.removeEventListener("__aistudio_bridge_supersede", onSupersede);
     try {
       chrome.runtime?.onMessage?.removeListener(onRuntimeMessage);
     } catch (_) {}
-    purgeLegacyDomArtifacts();
+    purgeLegacyDomArtifacts(true);
   }
   function onSupersede(ev) {
     if (ev?.detail && ev.detail !== INSTANCE_ID) cleanupInstance();

@@ -123,7 +123,9 @@ export function validateMcpServerUrl(rawUrl) {
 
 export class BridgeDb {
   constructor(dbFilePath) {
-    fs.mkdirSync(path.dirname(dbFilePath), { recursive: true });
+    if (dbFilePath && dbFilePath !== ":memory:") {
+      fs.mkdirSync(path.dirname(dbFilePath), { recursive: true });
+    }
     this.db = new DatabaseSync(dbFilePath);
     this.db.exec(`
       PRAGMA journal_mode = WAL;

@@ -5,3 +5,4 @@ hub/data/
 *.sqlite-wal
 .env
 extension/local-config.js
+.tear-failures/

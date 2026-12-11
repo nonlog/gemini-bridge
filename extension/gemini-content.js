@@ -101,7 +101,7 @@
 
   let isProgrammaticSubmit = false;
   let wsConnected = true;
-  let directIntercept = false;
+  let directIntercept = true;
   let cachedModels = [...DEFAULT_GEMINI_MODELS];
   let cachedSubModes = [...DEFAULT_GEMINI_SUBMODES];
   let cachedAccountEmail = "";
@@ -1003,6 +1003,7 @@
     try {
       document.getElementById("gemini-remote-bridge-bar")?.remove();
       document.getElementById("aistudio-remote-bridge-bar")?.remove();
+      document.getElementById("gemini-bridge-mcp-pill-host")?.remove();
       document.getElementById("gemini-bridge-mask-styles")?.remove();
       document.getElementById("aistudio-bridge-mask-style")?.remove();
       document.querySelectorAll('[data-mcp-bridge-mask="1"]').forEach((el) => el.remove());
@@ -1026,6 +1027,24 @@
 
   function scheduleDomMasking() {
     purgeLegacyDomArtifacts();
+  }
+
+  function isGeminiTaskDraftSelected() {
+    const candidates = Array.from(
+      document.querySelectorAll(
+        'button[jslog^="370080;"], button[jslog^="370079;"], .gem-segmented-button-action, [role="tablist"] [role="tab"], [role="tab"]'
+      )
+    ).filter(isVisible);
+    for (const item of candidates) {
+      if (classifyDraftModeTab(item) === "task" && isDraftModeTabSelected(item)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function isGeminiTaskModeActive() {
+    return isExistingGeminiTaskConversation() || isGeminiTaskDraftSelected();
   }
 
   function ensureFloatingBar() {
@@ -1102,8 +1121,8 @@
       cleanupInstance();
       return { ok: false, error: "Extension reloaded — please retry Alt+Enter." };
     }
-    if (isExistingGeminiTaskConversation()) {
-      const msg = "Gemini Task threads use Google's sandbox VM — open a Chat thread for Alt+Enter MCP (or press Enter for native Task).";
+    if (isGeminiTaskModeActive()) {
+      const msg = "Gemini Task mode uses Google's native sandbox VM — switch to Chat mode for Alt+Enter MCP (or press Enter for native Task).";
       showBridgeToast(msg, "warn");
       return { ok: false, error: msg };
     }
@@ -1172,6 +1191,8 @@
     });
   }
 
+  // NEVER hijack native Enter / Ctrl+Enter / Send clicks on Gemini Web (preserves Task mode, native @MCP, Gems, Canvas).
+  // Only explicit Alt+Enter triggers MCP Bridge on Gemini Web, and never when Task mode is selected.
   function onAltEnterKeydown(ev) {
     if (!isInstanceAlive()) {
       cleanupInstance();
@@ -1191,6 +1212,7 @@
     ev.stopPropagation();
     triggerOnDemandMcpSubmit();
   }
+
   window.addEventListener("keydown", onAltEnterKeydown, true);
 
   function cleanGeminiSidebarTitle(rawText) {
@@ -1391,7 +1413,7 @@
       url: location.href,
       title: cleanGeminiDocumentTitle(),
       model,
-      isTaskSession: isExistingGeminiTaskConversation(),
+      isTaskSession: isGeminiTaskModeActive(),
       turns,
     };
   }
@@ -1425,7 +1447,7 @@
       tokenText: "",
       turnCount: turns.length,
       directIntercept,
-      isTaskSession: isExistingGeminiTaskConversation(),
+      isTaskSession: isGeminiTaskModeActive(),
       ready: Boolean(input),
       busy: Boolean(activeRun || stopBtn),
       navNonce: window.__bridgeNavNonce || "",
@@ -1443,7 +1465,9 @@
           if (chrome.runtime.lastError) return;
           if (res && typeof res.wsConnected === "boolean") {
             wsConnected = res.wsConnected;
-            directIntercept = false;
+            if (typeof res.directIntercept === "boolean") {
+              directIntercept = res.directIntercept;
+            }
             updateFloatingBar();
           }
         }
@@ -1603,12 +1627,14 @@
           }
         };
 
+        const startHref = location.href;
         await attemptSubmitOnce(input);
 
         const confirmStart = Date.now();
         let confirmed = false;
-        while (Date.now() - confirmStart < 1800) {
+        while (Date.now() - confirmStart < 2200) {
           if (
+            location.href !== startHref ||
             findStopControl() ||
             getModelTurnElements().length > baselineCount ||
             document.querySelectorAll(USER_TURN_SELECTOR).length > baselineUserCount
@@ -1623,9 +1649,9 @@
           }
           await sleep(150);
         }
-        if (!confirmed && !runState.cancelled) {
+        if (!confirmed && !runState.cancelled && location.href === startHref) {
           const retryInput = findComposerInput();
-          if (retryInput) await attemptSubmitOnce(retryInput);
+          if (retryInput && readInputDraft(retryInput).trim() !== "") await attemptSubmitOnce(retryInput);
         }
       } finally {
         setTimeout(() => {
@@ -1825,7 +1851,7 @@
     }
 
     if (typeof msg.wsConnected === "boolean") wsConnected = msg.wsConnected;
-    directIntercept = false;
+    if (typeof msg.directIntercept === "boolean") directIntercept = msg.directIntercept;
 
     if (msg.type === "hub_connection_changed") {
       updateFloatingBar();
@@ -1900,7 +1926,8 @@
     }
 
     if (msg.type === "set_direct_intercept") {
-      directIntercept = false;
+      directIntercept = Boolean(msg.enabled);
+      updateFloatingBar();
       sendResponse(getStatusPayload());
       return false;
     }
