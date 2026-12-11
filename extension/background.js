@@ -1199,7 +1199,6 @@ async function ensureTargetTabId(provider, initialUrlIfMissing = null) {
       const sameUrlTab = openTabs.find(
         (t) =>
           t.id &&
-          !t.discarded &&
           detectProviderFromUrl(t.url) === prov &&
           canonicalSessionKeyBg(t.url) === desiredKey &&
           !tabStates.get(t.id)?.isTaskSession
@@ -1239,7 +1238,7 @@ async function ensureTargetTabId(provider, initialUrlIfMissing = null) {
   return created.id || null;
 }
 
-async function navigateTabAndWaitReady(targetUrl, providerHint = null, maxWaitMs = 19000, explicitTabId = null) {
+async function navigateTabAndWaitReady(targetUrl, providerHint = null, maxWaitMs = 32000, explicitTabId = null) {
   const prov = providerHint || detectProviderFromUrl(targetUrl) || settings.activeProvider || "aistudio";
   let tabId = null;
   if (typeof explicitTabId === "number") {
@@ -1289,9 +1288,12 @@ async function navigateTabAndWaitReady(targetUrl, providerHint = null, maxWaitMs
       await sendMessageWithTimeout(tabId, { type: "mark_pre_nav", navNonce }, 1200);
     } catch (_) {}
 
-    if (currentTab.url !== targetUrl) {
-      await chrome.tabs.update(tabId, { url: targetUrl });
-    } else if (currentTab.status === "complete") {
+    if (currentTab.url !== targetUrl || currentTab.status === "unloaded" || currentTab.discarded) {
+      await chrome.tabs.update(tabId, { url: targetUrl || currentTab.url });
+      if (currentTab.status === "unloaded" || currentTab.discarded) {
+        await chrome.tabs.reload(tabId).catch(() => {});
+      }
+    } else {
       await chrome.tabs.reload(tabId);
     }
   }
