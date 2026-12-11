@@ -79,6 +79,8 @@
   const cachedStageUserNormMap = new WeakMap();
   const stageExpandState = new Map();
   let stageDirtyWhileHidden = false;
+  let liveTurnStartedAt = 0;
+  let liveStageTickTimer = null;
   let cachedAppsModel = "Gemini 4 Neon";
   let explicitAppsModelOverride = "";
   let explicitAppsModelTurnBaseline = -1;
@@ -200,6 +202,11 @@
         document
           .querySelectorAll("[data-gb-stage-mounted]")
           .forEach((el) => el.removeAttribute("data-gb-stage-mounted"));
+        clearBridgeComposerAttrs();
+        if (liveStageTickTimer) {
+          clearInterval(liveStageTickTimer);
+          liveStageTickTimer = null;
+        }
       }
     } catch (_) {}
   }
@@ -2392,8 +2399,9 @@
         padding-right: 24px !important;
         box-sizing: border-box !important;
       }
-      html[data-gb-wide-build="1"] ms-code-assistant-chat .input-container {
-        max-width: 920px !important;
+      html[data-gb-wide-build="1"] ms-code-assistant-chat .input-container,
+      html[data-gb-wide-build="1"] [data-gb-composer-box="1"] {
+        max-width: 800px !important;
         width: 100% !important;
         margin-left: auto !important;
         margin-right: auto !important;
@@ -2709,6 +2717,7 @@
   // while keeping raw Angular DOM 100% intact and unmutated underneath.
   // =========================================================================
   const GB_CHEVRON_SVG = `<span class="gb-tw-chevron"><svg viewBox="0 0 24 24"><path d="M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"/></svg></span>`;
+  const GB_GEMINI_SPINNER_SVG = `<span class="gb-gemini-spinner" aria-hidden="true"><svg viewBox="0 0 24 24"><g class="gb-gemini-spinner-ring"><path d="M12 2.4 A9.6 9.6 0 0 1 21.45 10.33" stroke="#4285f4" /><path d="M21.45 10.33 A9.6 9.6 0 0 1 17.51 19.86" stroke="#34a853" /><path d="M17.51 19.86 A9.6 9.6 0 0 1 7.2 20.31" stroke="#ea4335" /></g><path class="gb-gemini-spinner-spark" d="M12 6.5c.35 2.9 2.6 5.15 5.5 5.5-2.9.35-5.15 2.6-5.5 5.5-.35-2.9-2.6-5.15-5.5-5.5 2.9-.35 5.15-2.6 5.5-5.5z"/></svg></span>`;
   const GB_STEP_CAT_SVGS = {
     bash: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 14H4V8h16v10zm-13-1.41L8.41 18l4.59-4.59L8.41 8.83 7 10.24l3.17 3.17L7 16.59zM13 15h5v2h-5v-2z"/></svg>`,
     search: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>`,
@@ -2748,6 +2757,64 @@
       (document.head || document.documentElement)?.appendChild(st);
     }
     const cssText = `
+      html[data-gb-bridge-ui="1"] {
+        --gb-page-canvas: #131314;
+        --gb-page-composer: #1e1f20;
+        --gb-page-composer-shadow: 0 2px 12px rgba(0, 0, 0, 0.30), 0 0 0 1px #3c4043;
+        --gb-page-composer-shadow-focus: 0 4px 18px rgba(0, 0, 0, 0.42), 0 0 0 1px #5f6368;
+      }
+      html[data-gb-bridge-ui="1"][data-gb-theme="light"] {
+        --gb-page-canvas: #ffffff;
+        --gb-page-composer: #ffffff;
+        --gb-page-composer-shadow: 0 2px 10px rgba(60, 64, 67, 0.07), 0 0 0 1px #dadce0;
+        --gb-page-composer-shadow-focus: 0 4px 16px rgba(60, 64, 67, 0.12), 0 0 0 1px #bdc1c6;
+      }
+
+      html[data-gb-bridge-ui="1"] ms-code-assistant-chat {
+        background: var(--gb-page-canvas) !important;
+      }
+      html[data-gb-bridge-ui="1"] ms-code-assistant-chat .turn-container[data-gb-stage-mounted="1"] {
+        max-width: 100% !important;
+        width: 100% !important;
+        padding-left: 0 !important;
+        padding-right: 0 !important;
+        box-sizing: border-box !important;
+      }
+
+      /* 1:1 gemini.414222.xyz centered 800px composer dock & rounded prompt box */
+      html[data-gb-bridge-ui="1"] [data-gb-composer-dock="1"]:not([data-gb-composer-same="1"]) {
+        width: 100% !important;
+        max-width: 100% !important;
+        margin: 0 !important;
+        padding: 8px 16px 18px !important;
+        box-sizing: border-box !important;
+        background: var(--gb-page-canvas) !important;
+        border-top: none !important;
+        display: flex !important;
+        flex-direction: column !important;
+        align-items: center !important;
+      }
+      html[data-gb-bridge-ui="1"] [data-gb-composer-box="1"] {
+        width: 100% !important;
+        max-width: 800px !important;
+        margin-left: auto !important;
+        margin-right: auto !important;
+        border-radius: 24px !important;
+        background: var(--gb-page-composer) !important;
+        box-shadow: var(--gb-page-composer-shadow) !important;
+        border: none !important;
+        box-sizing: border-box !important;
+        transition: box-shadow 0.18s ease, background 0.14s ease !important;
+      }
+      html[data-gb-bridge-ui="1"] [data-gb-composer-box="1"][data-gb-composer-same="1"] {
+        width: calc(100% - 32px) !important;
+        max-width: 800px !important;
+        margin: 8px auto 18px !important;
+      }
+      html[data-gb-bridge-ui="1"] [data-gb-composer-box="1"]:focus-within {
+        box-shadow: var(--gb-page-composer-shadow-focus) !important;
+      }
+
       html[data-gb-bridge-ui="1"] ms-code-assistant-chat .turn-container[data-gb-stage-mounted="1"] > :not(#gb-bridge-chat-stage),
       html[data-gb-bridge-ui="1"] .chat-session-content[data-gb-stage-mounted="1"] > :not(#gb-bridge-chat-stage),
       html[data-gb-bridge-ui="1"] [data-gb-stage-host="1"][data-gb-stage-mounted="1"] > :not(#gb-bridge-chat-stage) {
@@ -2782,13 +2849,13 @@
         --gb-shimmer-hi: #e3e3e3;
 
         width: 100%;
-        max-width: 820px;
+        max-width: 800px;
         margin: 0 auto;
-        padding: 18px 14px 36px;
+        padding: 20px 16px 36px;
         box-sizing: border-box;
         display: flex;
         flex-direction: column;
-        gap: 26px;
+        gap: 24px;
         font-family: var(--gb-font-sans);
         color: var(--gb-text-primary);
         -webkit-font-smoothing: antialiased;
@@ -3075,8 +3142,75 @@
         gap: 5px;
         min-width: 0;
       }
-      #gb-bridge-chat-stage .gb-turn-work.collapsed > .gb-tw-body {
+      #gb-bridge-chat-stage .gb-turn-work.collapsed > .gb-tw-body,
+      #gb-bridge-chat-stage .gb-turn-work > .gb-tw-body:empty {
         display: none !important;
+      }
+
+      /* Authentic AI Studio Spinning Gemini Thinking Indicator */
+      #gb-bridge-chat-stage .gb-live-thinking-row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 4px 2px 2px;
+        min-height: 28px;
+        color: var(--gb-text-muted);
+        font-size: 14px;
+        font-weight: 400;
+        user-select: none;
+      }
+      #gb-bridge-chat-stage .gb-gemini-spinner {
+        width: 22px;
+        height: 22px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+      }
+      #gb-bridge-chat-stage .gb-gemini-spinner svg {
+        width: 22px;
+        height: 22px;
+        display: block;
+        overflow: visible;
+      }
+      #gb-bridge-chat-stage .gb-gemini-spinner-ring {
+        transform-origin: 12px 12px;
+        animation: gbGeminiArcSpin 1.15s linear infinite;
+      }
+      #gb-bridge-chat-stage .gb-gemini-spinner-ring path {
+        fill: none;
+        stroke-width: 2.2;
+        stroke-linecap: round;
+      }
+      #gb-bridge-chat-stage .gb-gemini-spinner-spark {
+        fill: #4285f4;
+      }
+      @keyframes gbGeminiArcSpin {
+        to { transform: rotate(360deg); }
+      }
+      #gb-bridge-chat-stage .gb-live-thinking-verb {
+        color: var(--gb-text-muted);
+        font-weight: 400;
+        white-space: nowrap;
+      }
+      #gb-bridge-chat-stage .gb-live-thinking-phase {
+        color: var(--gb-text-dim);
+        font-size: 12.5px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        min-width: 0;
+      }
+      #gb-bridge-chat-stage .gb-tw-head-static {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-height: 24px;
+        padding: 2px 2px;
+        color: var(--gb-text-muted);
+        font-size: 13px;
+        line-height: 1.35;
+        user-select: none;
       }
 
       /* 1a. Thought Node */
@@ -4948,15 +5082,23 @@
 
       let headInner = "";
       if (isLiveTurn) {
-        const startedAt = activeRun?.startedAt || Date.now();
-        const elapsedStr = activeRun ? fmtStageWorkDuration(Date.now() - startedAt) : "";
+        const startedAt = activeRun?.startedAt || liveTurnStartedAt || Date.now();
+        const elapsedStr =
+          pageTokenInfo?.nativeRunningText ||
+          `Running for ${fmtStageWorkDuration(Math.max(1000, Date.now() - startedAt))}`;
         const liveModelLabel = String(turnModel || "Model").replace(/\s*\((?:Preview|Experimental)\)\s*$/i, "");
-        headInner = `
-          ${GB_CHEVRON_SVG}
-          <span class="gb-tw-shimmer">${escapeStageHtml(liveModelLabel)} is working…</span>
-          ${elapsedStr ? `<span class="gb-tw-live-timer">${escapeStageHtml(elapsedStr)}</span>` : ""}
-          ${livePhaseSuffix ? `<span class="gb-tw-live-phase">· ${escapeStageHtml(livePhaseSuffix)}</span>` : ""}
-        `;
+        if (workNodesHtml.length > 0) {
+          headInner = `
+            ${GB_CHEVRON_SVG}
+            <span class="gb-tw-summary-text">${escapeStageHtml(liveModelLabel)}</span>
+            <span class="gb-tw-live-timer">· ${escapeStageHtml(elapsedStr)}</span>
+          `;
+        } else {
+          headInner = `
+            <span class="gb-tw-summary-text">${escapeStageHtml(liveModelLabel)}</span>
+            <span class="gb-tw-live-timer">· ${escapeStageHtml(elapsedStr)}</span>
+          `;
+        }
       } else {
         const summaryStr = buildStageWorkSummaryText(turnModel, computedDurationMs, nSteps, nThoughts);
         headInner = `
@@ -4965,16 +5107,34 @@
         `;
       }
 
-      modelNodes.push(`
-        <div class="gb-turn-work ${collapsedCls}" data-gb-expand-key="${escapeStageHtml(workKey)}">
-          <button type="button" class="gb-tw-head" data-gb-toggle="${escapeStageHtml(workKey)}">
-            ${headInner}
-          </button>
-          <div class="gb-tw-body">
-            ${workNodesHtml.join("")}
+      const workBodyHtml = workNodesHtml.join("");
+      if (isLiveTurn && workNodesHtml.length === 0) {
+        modelNodes.push(`
+          <div class="gb-turn-work" data-gb-expand-key="${escapeStageHtml(workKey)}">
+            <div class="gb-tw-head-static">${headInner}</div>
           </div>
-        </div>
-      `);
+        `);
+      } else {
+        modelNodes.push(`
+          <div class="gb-turn-work ${collapsedCls}" data-gb-expand-key="${escapeStageHtml(workKey)}">
+            <button type="button" class="gb-tw-head" data-gb-toggle="${escapeStageHtml(workKey)}">
+              ${headInner}
+            </button>
+            <div class="gb-tw-body">${workBodyHtml}</div>
+          </div>
+        `);
+      }
+
+      if (isLiveTurn) {
+        const liveVerb = pageTokenInfo?.nativeStatusVerb || "Thinking";
+        modelNodes.push(`
+          <div class="gb-live-thinking-row">
+            ${GB_GEMINI_SPINNER_SVG}
+            <span class="gb-live-thinking-verb">${escapeStageHtml(liveVerb)}</span>
+            ${livePhaseSuffix ? `<span class="gb-live-thinking-phase">· ${escapeStageHtml(livePhaseSuffix)}</span>` : ""}
+          </div>
+        `);
+      }
     }
 
     if (finalMdText || finalImages.length > 0) {
@@ -5080,7 +5240,7 @@
     });
   }
 
-  function computeTurnSignature(turn, turnIdx, isLiveTurn, theme, defaultModel) {
+  function computeTurnSignature(turn, turnIdx, isLiveTurn, theme, defaultModel, nativeLiveMeta) {
     const u = turn.userMsg;
     const itemSigs = (turn.items || []).map((it) =>
       [
@@ -5097,16 +5257,143 @@
         (it.meta?.images || []).length,
       ].join(":")
     );
-    const liveBucket = isLiveTurn && activeRun ? Math.floor((Date.now() - activeRun.startedAt) / 500) : 0;
+    const liveOrigin = activeRun?.startedAt || liveTurnStartedAt || Date.now();
+    const liveBucket = isLiveTurn ? Math.floor((Date.now() - liveOrigin) / 500) : 0;
+    const liveMetaSig = isLiveTurn
+      ? `${nativeLiveMeta?.runningText || ""}:${nativeLiveMeta?.statusVerb || ""}`
+      : "";
     return [
       turnIdx,
-      isLiveTurn ? `L${liveBucket}` : "S",
+      isLiveTurn ? `L${liveBucket}:${liveMetaSig}` : "S",
       theme,
       defaultModel,
       turn.isCompactionTurn ? `C:${String(turn.compactMsg?.content || "").length}` : "",
       u ? `U:${String(u.content || "").length}:${String(u.content || "").slice(0, 32)}:${(u.meta?.attachments || []).length}` : "NU",
       ...itemSigs,
     ].join("|");
+  }
+
+  function clearBridgeComposerAttrs() {
+    try {
+      document.documentElement?.removeAttribute("data-gb-theme");
+      document
+        .querySelectorAll("[data-gb-composer-dock], [data-gb-composer-box], [data-gb-composer-same]")
+        .forEach((el) => {
+          el.removeAttribute("data-gb-composer-dock");
+          el.removeAttribute("data-gb-composer-box");
+          el.removeAttribute("data-gb-composer-same");
+        });
+    } catch (_) {}
+  }
+
+  function syncBridgeComposerLayout(mode, host, theme) {
+    try {
+      const root = document.documentElement;
+      if (root && root.getAttribute("data-gb-theme") !== theme) {
+        root.setAttribute("data-gb-theme", theme);
+      }
+      const input = findComposerInput(mode);
+      if (!input) return;
+
+      const boundary =
+        mode === "apps"
+          ? document.querySelector("ms-code-assistant-chat") || document.body
+          : document.querySelector("ms-playground, main") || document.body;
+
+      // Walk up from input to find the highest ancestor that does NOT contain the chat host (.turn-container)
+      let dockEl = null;
+      let boxEl = null;
+      let cur = input.parentElement;
+      while (cur && cur !== boundary && cur !== document.body && cur !== document.documentElement) {
+        if (host && (cur === host || cur.contains(host))) break;
+        dockEl = cur;
+        if (
+          !boxEl &&
+          (cur.matches(
+            ".prompt-box, .prompt-box-container, .input-container, .prompt-input-container, .chat-input-container, .composer-container, ms-prompt-box, ms-prompt-input-wrapper, ms-applet-generator-form, form"
+          ) ||
+            (cur.querySelector("button") &&
+              parseFloat(window.getComputedStyle(cur).borderRadius || "0") >= 12))
+        ) {
+          boxEl = cur;
+        }
+        cur = cur.parentElement;
+      }
+
+      if (!dockEl) return;
+      if (!boxEl) boxEl = dockEl;
+      const isSame = dockEl === boxEl;
+
+      document.querySelectorAll("[data-gb-composer-dock]").forEach((el) => {
+        if (el !== dockEl) {
+          el.removeAttribute("data-gb-composer-dock");
+          el.removeAttribute("data-gb-composer-same");
+        }
+      });
+      document.querySelectorAll("[data-gb-composer-box]").forEach((el) => {
+        if (el !== boxEl) {
+          el.removeAttribute("data-gb-composer-box");
+          el.removeAttribute("data-gb-composer-same");
+        }
+      });
+
+      if (dockEl.getAttribute("data-gb-composer-dock") !== "1") {
+        dockEl.setAttribute("data-gb-composer-dock", "1");
+      }
+      if (boxEl.getAttribute("data-gb-composer-box") !== "1") {
+        boxEl.setAttribute("data-gb-composer-box", "1");
+      }
+      if (isSame) {
+        if (boxEl.getAttribute("data-gb-composer-same") !== "1") {
+          boxEl.setAttribute("data-gb-composer-same", "1");
+        }
+      } else {
+        dockEl.removeAttribute("data-gb-composer-same");
+        boxEl.removeAttribute("data-gb-composer-same");
+      }
+    } catch (_) {}
+  }
+
+  function detectNativeLiveThinkingMeta(mode) {
+    const out = { runningText: "", statusVerb: "" };
+    try {
+      const root =
+        mode === "apps"
+          ? document.querySelector("ms-code-assistant-chat")
+          : document.querySelector(".chat-session-content, ms-autoscroll-container");
+      if (!root) return out;
+
+      // Scan the last few native elements outside #gb-bridge-chat-stage for AI Studio's live status
+      const candidates = Array.from(
+        root.querySelectorAll(
+          ".turn-container > :not(#gb-bridge-chat-stage):last-of-type, ms-console-turn:last-of-type, ms-chat-turn:last-of-type, .loading-indicator, .status-text, .thinking-indicator"
+        )
+      );
+      for (let i = candidates.length - 1; i >= 0; i--) {
+        const el = candidates[i];
+        if (!el || el.id === "gb-bridge-chat-stage" || el.closest("#gb-bridge-chat-stage")) continue;
+        const rawText = String(el.textContent || "");
+        if (!out.runningText) {
+          const runM = rawText.match(/Running for\s+\d+(?:m\s*\d+s?|s)/i);
+          if (runM) out.runningText = runM[0].trim();
+        }
+        if (!out.statusVerb) {
+          const lines = rawText
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .filter(Boolean);
+          for (let j = lines.length - 1; j >= 0; j--) {
+            const line = lines[j];
+            if (/^[A-Z][a-z]{2,18}(?:\s+[a-z]{2,14})?\.{0,3}$/.test(line) && !/^(Gemini|Model|Thought|Copy|Edit|Retry|Stop|More|Expand)$/i.test(line)) {
+              out.statusVerb = line;
+              break;
+            }
+          }
+        }
+        if (out.runningText && out.statusVerb) break;
+      }
+    } catch (_) {}
+    return out;
   }
 
   function findScrollAncestor(el) {
@@ -5135,6 +5422,9 @@
       ensureBridgeStageStyles();
       const host = findStageHostContainer(mode);
       if (!host) return false;
+
+      const theme = detectStageTheme();
+      syncBridgeComposerLayout(mode, host, theme);
 
       const rawMessages = collectRawDomMessagesForStage(mode, host);
       const turns = groupStageTurns(rawMessages);
@@ -5168,7 +5458,6 @@
         host.setAttribute("data-gb-stage-mounted", "1");
       }
 
-      const theme = detectStageTheme();
       if (stage.getAttribute("data-gb-theme") !== theme) {
         stage.setAttribute("data-gb-theme", theme);
       }
@@ -5179,8 +5468,29 @@
           hasStopControl(mode) ||
           (mode === "chat" && !isChatRunButtonIdle())
       );
+      if (isGeneratingNow) {
+        if (!liveTurnStartedAt) liveTurnStartedAt = activeRun?.startedAt || Date.now();
+        if (!liveStageTickTimer) {
+          liveStageTickTimer = setInterval(() => {
+            if (!isInstanceAlive() || !bridgeChatUi) {
+              clearInterval(liveStageTickTimer);
+              liveStageTickTimer = null;
+              return;
+            }
+            if (!document.hidden) syncBridgeChatStage();
+          }, 500);
+        }
+      } else {
+        liveTurnStartedAt = 0;
+        if (liveStageTickTimer) {
+          clearInterval(liveStageTickTimer);
+          liveStageTickTimer = null;
+        }
+      }
+
       const defaultModel = detectCurrentModel(mode) || "Gemini 4 Neon";
       const tok = detectTokenUsage();
+      const nativeLiveMeta = isGeneratingNow ? detectNativeLiveThinkingMeta(mode) : null;
 
       // Find the last non-compaction turn index for live indicator & page token footer
       let lastTurnIdx = -1;
@@ -5195,7 +5505,7 @@
       for (let idx = 0; idx < turns.length; idx++) {
         const turn = turns[idx];
         const isLiveTurn = Boolean(isGeneratingNow && idx === lastTurnIdx);
-        const sig = computeTurnSignature(turn, idx, isLiveTurn, theme, defaultModel);
+        const sig = computeTurnSignature(turn, idx, isLiveTurn, theme, defaultModel, nativeLiveMeta);
 
         let article = stage.children[idx];
         if (!article || article.tagName !== "ARTICLE") {
@@ -5217,6 +5527,8 @@
             isLastTurn: idx === lastTurnIdx,
             tokenCount: tok.tokenCount,
             tokenText: tok.tokenText,
+            nativeRunningText: nativeLiveMeta?.runningText || "",
+            nativeStatusVerb: nativeLiveMeta?.statusVerb || "",
           });
           setStageTrustedHtml(article, innerHtml);
           article.setAttribute("data-turn-sig", sig);
@@ -6745,6 +7057,7 @@
         document
           .querySelectorAll("[data-gb-stage-mounted]")
           .forEach((el) => el.removeAttribute("data-gb-stage-mounted"));
+        clearBridgeComposerAttrs();
       }
     } catch (_) {}
   }
@@ -6754,6 +7067,10 @@
     if (cleanedUp) return;
     cleanedUp = true;
     clearInterval(watchTimer);
+    if (liveStageTickTimer) {
+      clearInterval(liveStageTickTimer);
+      liveStageTickTimer = null;
+    }
     if (domMaskTimer) {
       clearTimeout(domMaskTimer);
       domMaskTimer = null;
