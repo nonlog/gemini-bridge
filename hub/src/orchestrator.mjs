@@ -1765,12 +1765,14 @@ export class BridgeOrchestrator {
         let adoptedFromDom = null;
         let promptAlreadyInDom = false;
         let tabStillBusy = false;
+        let historyTimedOutOrNotReady = false;
         try {
           for (let pollIdx = 0; pollIdx < 3; pollIdx++) {
             if (this.activeRun?.cancelled) break;
             const extSnap = this.getExtensionState?.();
             const provSnap = extSnap?.providers?.[provider] || extSnap;
             tabStillBusy = Boolean(provSnap?.busy);
+            if (!provSnap?.ready) historyTimedOutOrNotReady = true;
 
             const hist = await this.sendControlCommand(
               {
@@ -1782,6 +1784,7 @@ export class BridgeOrchestrator {
               },
               14000
             );
+            historyTimedOutOrNotReady = false;
             const domTurns = Array.isArray(hist?.history?.turns)
               ? hist.history.turns
               : Array.isArray(hist?.turns)
@@ -1827,7 +1830,53 @@ export class BridgeOrchestrator {
             }
             break;
           }
-        } catch (_) {}
+        } catch (_) {
+          historyTimedOutOrNotReady = true;
+        }
+
+        // If the worker tab renderer wedged (IPC timeout / composer not ready), autonomously respawn/re-align it!
+        if (!this.activeRun?.cancelled && !adoptedFromDom && historyTimedOutOrNotReady && conv?.aistudio_url && isConcreteAiStudioSessionUrl(conv.aistudio_url)) {
+          try {
+            await this.sendControlCommand(
+              { action: "navigate_url", provider, url: conv.aistudio_url },
+              26000
+            );
+            const histAfter = await this.sendControlCommand(
+              {
+                action: "extract_session_history",
+                provider,
+                url: conv.aistudio_url,
+                allowScroll: false,
+              },
+              14000
+            );
+            const turnsAfter = Array.isArray(histAfter?.history?.turns)
+              ? histAfter.history.turns
+              : Array.isArray(histAfter?.turns)
+              ? histAfter.turns
+              : [];
+            const lastAfter = turnsAfter.length > 0 ? turnsAfter[turnsAfter.length - 1] : null;
+            const liveMsgs = this.db.getMessages(conversationId);
+            const lastDbAsst = [...liveMsgs]
+              .reverse()
+              .find((m) => m.role === "assistant" && !m.meta?.isError);
+            const lastDbAsstText = lastDbAsst ? String(lastDbAsst.content || "").trim() : "";
+            if (lastAfter && lastAfter.role === "assistant") {
+              const domTxt = String(lastAfter.text || "").trim();
+              if (domTxt && domTxt !== lastDbAsstText) {
+                adoptedFromDom = {
+                  fullText: domTxt,
+                  thoughtText: String(lastAfter.thought || ""),
+                  durationMs: Date.now() - roundStartedAt,
+                  model: histAfter?.model || conv?.model || "",
+                  url: histAfter?.url || conv?.aistudio_url || "",
+                };
+              }
+            } else if (lastAfter && lastAfter.role === "user") {
+              promptAlreadyInDom = true;
+            }
+          } catch (_) {}
+        }
 
         if (this.activeRun?.cancelled) throw dispatchErr;
         if (adoptedFromDom) {

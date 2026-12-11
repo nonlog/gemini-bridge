@@ -1045,10 +1045,74 @@ function reportActiveBridgeStatus() {
   sendToHub(buildStatusPayload("bridge_status"));
 }
 
+function sendMessageWithTimeout(tabId, message, timeoutMs = 4000) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      const err = new Error("Renderer tab unresponsive (IPC timeout)");
+      err.isIpcTimeout = true;
+      reject(err);
+    }, timeoutMs);
+
+    Promise.resolve(chrome.tabs.sendMessage(tabId, message))
+      .then((res) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(res);
+      })
+      .catch((err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      });
+  });
+}
+
+async function respawnWedgedTab(oldTab, targetUrl, prov = "aistudio") {
+  const urlToOpen = targetUrl || oldTab?.url || defaultHomeUrlForProvider(prov, prov === "gemini" ? "chat" : "apps");
+  const createOpts = {
+    url: urlToOpen,
+    active: Boolean(oldTab?.active),
+  };
+  if (typeof oldTab?.windowId === "number") createOpts.windowId = oldTab.windowId;
+  if (typeof oldTab?.index === "number") createOpts.index = oldTab.index;
+  const created = await chrome.tabs.create(createOpts);
+  const newTabId = created?.id || null;
+  if (newTabId) {
+    if (dedicatedTabIds[prov] === oldTab?.id || !dedicatedTabIds[prov]) {
+      dedicatedTabIds[prov] = newTabId;
+      persistDedicatedTabIds();
+    }
+    if (settings.pinnedTabId === oldTab?.id) {
+      settings.pinnedTabId = newTabId;
+      chrome.storage.local.set({ pinnedTabId: newTabId }).catch(() => {});
+    }
+    await ensureBridgeTabGroup(newTabId);
+  }
+  if (oldTab?.id && oldTab.id !== newTabId) {
+    tabStates.delete(oldTab.id);
+    if (typeof chrome.tabs.remove === "function") {
+      await chrome.tabs.remove(oldTab.id).catch(() => {});
+    }
+  }
+  return newTabId;
+}
+
 async function sendToTabWithAutoInject(tabId, message, explicitProvider = null) {
+  const timeoutMs =
+    message?.type === "extract_page_history" || message?.type === "scrape_session_list"
+      ? 14000
+      : 4200;
   try {
-    return await chrome.tabs.sendMessage(tabId, message);
-  } catch (_) {
+    return await sendMessageWithTimeout(tabId, message, timeoutMs);
+  } catch (firstErr) {
+    if (firstErr && firstErr.isIpcTimeout) {
+      return { ok: false, timedOut: true, error: firstErr.message };
+    }
     try {
       let prov = explicitProvider || tabStates.get(tabId)?.provider || null;
       if (!prov) {
@@ -1067,9 +1131,13 @@ async function sendToTabWithAutoInject(tabId, message, explicitProvider = null) 
         files: [contentScriptForProvider(prov)],
       });
       await new Promise((r) => setTimeout(r, 220));
-      return await chrome.tabs.sendMessage(tabId, message);
+      return await sendMessageWithTimeout(tabId, message, timeoutMs);
     } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      return {
+        ok: false,
+        timedOut: Boolean(err && err.isIpcTimeout),
+        error: err instanceof Error ? err.message : String(err),
+      };
     }
   }
 }
@@ -1188,6 +1256,7 @@ async function navigateTabAndWaitReady(targetUrl, providerHint = null, maxWaitMs
   const currentTab = await chrome.tabs.get(tabId);
   const curKey = canonicalSessionKeyBg(currentTab.url || "");
   const tgtKey = canonicalSessionKeyBg(targetUrl || "");
+  let respawnedFresh = false;
   // If the tab is ALREADY on the exact requested concrete session and ready, NEVER reload and wipe its live DOM!
   if (currentTab.status === "complete" && ((curKey && curKey === tgtKey) || currentTab.url === targetUrl)) {
     const liveProbe = await sendToTabWithAutoInject(
@@ -1204,17 +1273,27 @@ async function navigateTabAndWaitReady(targetUrl, providerHint = null, maxWaitMs
       storeTabStatus(tabId, liveProbe, currentTab);
       return tabStates.get(tabId);
     }
+    // If the renderer process is wedged (e.g. V8 OOM / IPC timeout), replace the tab cleanly to free the hung renderer!
+    if (liveProbe && liveProbe.timedOut) {
+      const freshId = await respawnWedgedTab(currentTab, currentTab.url || targetUrl, prov);
+      if (freshId) {
+        tabId = freshId;
+        respawnedFresh = true;
+      }
+    }
   }
 
   const navNonce = `nav-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  try {
-    await chrome.tabs.sendMessage(tabId, { type: "mark_pre_nav", navNonce });
-  } catch (_) {}
+  if (!respawnedFresh) {
+    try {
+      await sendMessageWithTimeout(tabId, { type: "mark_pre_nav", navNonce }, 1200);
+    } catch (_) {}
 
-  if (currentTab.url !== targetUrl) {
-    await chrome.tabs.update(tabId, { url: targetUrl });
-  } else if (currentTab.status === "complete") {
-    await chrome.tabs.reload(tabId);
+    if (currentTab.url !== targetUrl) {
+      await chrome.tabs.update(tabId, { url: targetUrl });
+    } else if (currentTab.status === "complete") {
+      await chrome.tabs.reload(tabId);
+    }
   }
 
   const start = Date.now();
@@ -1762,7 +1841,7 @@ async function handleHubMessage(msg) {
       provider: prov,
       fallbackUsed: false,
     };
-    const ack = await sendToTabWithAutoInject(
+    let ack = await sendToTabWithAutoInject(
       tabId,
       {
         type: "submit_prompt",
@@ -1772,6 +1851,30 @@ async function handleHubMessage(msg) {
       },
       prov
     );
+    // Self-heal wedged renderer tab automatically on submit_prompt IPC timeout!
+    if (ack && ack.timedOut) {
+      try {
+        const wedgedTab = await chrome.tabs.get(tabId);
+        if (wedgedTab && wedgedTab.url) {
+          const recoveredState = await navigateTabAndWaitReady(wedgedTab.url, prov, 24000, tabId);
+          if (recoveredState && recoveredState.tabId) {
+            tabId = recoveredState.tabId;
+            startActiveTurnTicker(tabId, msg.requestId, prov);
+            activeTurnPayload.tabId = tabId;
+            ack = await sendToTabWithAutoInject(
+              tabId,
+              {
+                type: "submit_prompt",
+                requestId: msg.requestId,
+                text: msg.text,
+                attachments: Array.isArray(msg.attachments) ? msg.attachments : [],
+              },
+              prov
+            );
+          }
+        }
+      } catch (_) {}
+    }
     if (!ack || !ack.ok) {
       stopActiveTurnTicker();
       enqueueOrSendTurnEvent({
