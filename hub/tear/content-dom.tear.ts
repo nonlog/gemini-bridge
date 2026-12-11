@@ -373,8 +373,8 @@ const contentHost = host<ContentHarness, Act, unknown, ContentSnap>({
           h.currentModelTurn.innerHTML = `<div class="turn-header"><span class="duration">1s</span></div>`;
         }
       }
-      // Model thinks for 12.5 seconds (> 7.0s empty-response cutoff!) with active Stop button in .actions-bar (0 prose yet!)
-      await h.advanceClock(12500);
+      // Model prefills 150+ turns & thinks for 75 seconds (> old 65s empty-response cutoff!) with "Ran for 0s" placeholder & 0 prose yet!
+      await h.advanceClock(75000);
       const prematureErr = h.emitted.find(
         (e) => e.type === "turn_error" && String(e.error || "").includes("empty response")
       );

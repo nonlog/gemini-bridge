@@ -6,8 +6,8 @@
 //    when the AI Studio or Gemini Web tab is occluded or in the background.
 
 (() => {
-  if (window.__aistudioBridgeMainVersion === "3.12.2") return;
-  window.__aistudioBridgeMainVersion = "3.12.2";
+  if (window.__aistudioBridgeMainVersion === "3.12.3") return;
+  window.__aistudioBridgeMainVersion = "3.12.3";
 
   if (!window.__bridgeRpcObserverHooked) {
     window.__bridgeRpcObserverHooked = true;

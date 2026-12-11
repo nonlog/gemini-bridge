@@ -1106,6 +1106,8 @@ export class BridgeOrchestrator {
     getExtensionState,
     reconnectGraceMs = DEFAULT_RECONNECT_GRACE_MS,
     queueDrainDelayMs = 180,
+    autoHealDelayMs = 3500,
+    maxAutoHealAttempts = 3,
   }) {
     this.db = db;
     this.mcpPool = mcpPool;
@@ -1114,6 +1116,8 @@ export class BridgeOrchestrator {
     this.getExtensionState = getExtensionState;
     this.reconnectGraceMs = Math.max(500, Number(reconnectGraceMs) || DEFAULT_RECONNECT_GRACE_MS);
     this.queueDrainDelayMs = Math.max(1, Number(queueDrainDelayMs) || 180);
+    this.autoHealDelayMs = Math.max(5, Number(autoHealDelayMs) || 3500);
+    this.maxAutoHealAttempts = Math.max(0, Number(maxAutoHealAttempts ?? 3));
     this.pendingRequests = new Map();
     this.pendingControls = new Map();
     this.activeRun = null;
@@ -1702,6 +1706,146 @@ export class BridgeOrchestrator {
     });
   }
 
+  async _dispatchPromptWithAutoHeal({
+    conversationId,
+    conv,
+    promptText,
+    provider = "aistudio",
+    targetTabId = null,
+    attachments = [],
+    round = 1,
+    roundStartedAt = Date.now(),
+  }) {
+    let promptToSend = promptText;
+    let attsToSend = Array.isArray(attachments) ? attachments : [];
+    const maxAttempts = 1 + this.maxAutoHealAttempts;
+
+    for (let dispatchAttempt = 1; dispatchAttempt <= maxAttempts; dispatchAttempt++) {
+      try {
+        return await this._dispatchPromptAndWait(
+          conversationId,
+          promptToSend,
+          provider,
+          targetTabId,
+          attsToSend
+        );
+      } catch (dispatchErr) {
+        const msg = dispatchErr instanceof Error ? dispatchErr.message : String(dispatchErr);
+        const isHardFatal =
+          Boolean(this.activeRun?.cancelled) ||
+          /HTTP\s*40[13]\b|CreateApplet|API\s*key|permission\s*denied/i.test(msg);
+        if (isHardFatal || dispatchAttempt >= maxAttempts) {
+          throw dispatchErr;
+        }
+
+        // Autonomous Self-Heal: never stop a multi-round or synthesis turn and force the human to manually type "继续"!
+        this.broadcastToClients({
+          type: "stream_chunk",
+          conversationId,
+          requestId: this.activeRun?.requestId || `heal-${round}-${dispatchAttempt}`,
+          round,
+          phase: this.activeRun?.phase === "synthesizing" ? "synthesizing" : "thinking",
+          text: "",
+          thought: `⚡ Auto-recovering turn (${dispatchAttempt}/${this.maxAutoHealAttempts}): ${msg}`,
+        });
+
+        // 1) If extension WebSocket is momentarily offline, wait up to reconnectGraceMs for it to come back
+        const waitDeadline = Date.now() + Math.min(this.reconnectGraceMs, 90000);
+        while (!this.activeRun?.cancelled && Date.now() < waitDeadline) {
+          const extCheck = this.getExtensionState?.();
+          if (extCheck && extCheck.connected) break;
+          await new Promise((r) => setTimeout(r, Math.min(400, this.autoHealDelayMs)));
+        }
+        if (this.activeRun?.cancelled) throw dispatchErr;
+
+        await new Promise((r) => setTimeout(r, this.autoHealDelayMs * dispatchAttempt));
+        if (this.activeRun?.cancelled) throw dispatchErr;
+
+        // 2) Inspect live browser DOM to see whether the model actually finished generating or is still running!
+        let adoptedFromDom = null;
+        let promptAlreadyInDom = false;
+        let tabStillBusy = false;
+        try {
+          for (let pollIdx = 0; pollIdx < 3; pollIdx++) {
+            if (this.activeRun?.cancelled) break;
+            const extSnap = this.getExtensionState?.();
+            const provSnap = extSnap?.providers?.[provider] || extSnap;
+            tabStillBusy = Boolean(provSnap?.busy);
+
+            const hist = await this.sendControlCommand(
+              {
+                action: "extract_session_history",
+                provider,
+                ...(conv?.aistudio_url ? { url: conv.aistudio_url } : {}),
+                allowScroll: false,
+                ...(targetTabId ? { targetTabId } : {}),
+              },
+              14000
+            );
+            const domTurns = Array.isArray(hist?.history?.turns)
+              ? hist.history.turns
+              : Array.isArray(hist?.turns)
+              ? hist.turns
+              : [];
+            const lastDom = domTurns.length > 0 ? domTurns[domTurns.length - 1] : null;
+            const prevDom = domTurns.length > 1 ? domTurns[domTurns.length - 2] : null;
+            const liveMsgs = this.db.getMessages(conversationId);
+            const lastDbAsst = [...liveMsgs]
+              .reverse()
+              .find((m) => m.role === "assistant" && !m.meta?.isError);
+            const lastDbAsstText = lastDbAsst ? String(lastDbAsst.content || "").trim() : "";
+
+            if (lastDom && lastDom.role === "assistant") {
+              const domTxt = String(lastDom.text || "").trim();
+              if (domTxt && domTxt !== lastDbAsstText) {
+                const unclosedCalls =
+                  (domTxt.match(/@@MCP-CALL@@/g) || []).length >
+                  (domTxt.match(/@@(?:END-MCP-CALL|END_MCP_CALL|\/MCP-CALL)@@/g) || []).length;
+                if ((unclosedCalls || tabStillBusy) && pollIdx < 2) {
+                  await new Promise((r) => setTimeout(r, this.autoHealDelayMs));
+                  continue;
+                }
+                adoptedFromDom = {
+                  fullText: domTxt,
+                  thoughtText: String(lastDom.thought || ""),
+                  durationMs: Date.now() - roundStartedAt,
+                  model: hist?.model || conv?.model || "",
+                  url: hist?.url || conv?.aistudio_url || "",
+                };
+                break;
+              }
+              if (!domTxt && prevDom && prevDom.role === "user") {
+                promptAlreadyInDom = true;
+              }
+            } else if (lastDom && lastDom.role === "user") {
+              promptAlreadyInDom = true;
+            }
+
+            if (tabStillBusy && pollIdx < 2) {
+              await new Promise((r) => setTimeout(r, this.autoHealDelayMs));
+              continue;
+            }
+            break;
+          }
+        } catch (_) {}
+
+        if (this.activeRun?.cancelled) throw dispatchErr;
+        if (adoptedFromDom) {
+          return adoptedFromDom;
+        }
+        if (tabStillBusy) {
+          await new Promise((r) => setTimeout(r, this.autoHealDelayMs * 2));
+        }
+        // Never double-inject a 10KB @@MCP-RESULT@@ if the user prompt is already at the tail of the DOM!
+        if (promptAlreadyInDom) {
+          promptToSend = "继续";
+          attsToSend = [];
+        }
+      }
+    }
+    throw new Error("Auto-heal exhausted maximum attempts.");
+  }
+
   async _alignTabForConversation(conv, options = {}, hubSettings = {}) {
     if (options.fromNativeTab) return;
     if (this.inFlightNavPromise) {
@@ -2102,7 +2246,7 @@ export class BridgeOrchestrator {
       Math.max(
         1,
         Math.min(
-          100,
+          200,
           Number(convProvider === "gemini" ? s.geminiMaxToolRounds : s.maxToolRounds) ||
             (convProvider === "gemini" ? DEFAULT_GEMINI_MAX_TOOL_ROUNDS : DEFAULT_MAX_TOOL_ROUNDS)
         )
@@ -2357,28 +2501,18 @@ export class BridgeOrchestrator {
           turnRes = adoptedTurnResult;
           adoptedTurnResult = null;
         } else {
-          const roundAtts = nextRoundAttachments;
+          const attsToSend = nextRoundAttachments;
           nextRoundAttachments = [];
-          for (let dispatchAttempt = 1; dispatchAttempt <= 2; dispatchAttempt++) {
-            try {
-              turnRes = await this._dispatchPromptAndWait(
-                conversationId,
-                outboundPrompt,
-                convProvider,
-                explicitTargetTabId,
-                roundAtts
-              );
-              break;
-            } catch (dispatchErr) {
-              const msg = dispatchErr instanceof Error ? dispatchErr.message : String(dispatchErr);
-              const isSocketTransient = /disconnected|reconnect/i.test(msg);
-              if (dispatchAttempt === 1 && isSocketTransient && !this.activeRun?.cancelled) {
-                await new Promise((r) => setTimeout(r, 2500));
-                continue;
-              }
-              throw dispatchErr;
-            }
-          }
+          turnRes = await this._dispatchPromptWithAutoHeal({
+            conversationId,
+            conv,
+            promptText: outboundPrompt,
+            provider: convProvider,
+            targetTabId: explicitTargetTabId,
+            attachments: attsToSend,
+            round,
+            roundStartedAt,
+          });
         }
         const roundDurationMs =
           typeof turnRes.durationMs === "number" && turnRes.durationMs > 0
@@ -2684,13 +2818,16 @@ export class BridgeOrchestrator {
         ].join("\n");
 
         const synthStartedAt = Date.now();
-        const synthRes = await this._dispatchPromptAndWait(
+        const synthRes = await this._dispatchPromptWithAutoHeal({
           conversationId,
-          synthesisPrompt,
-          convProvider,
-          explicitTargetTabId,
-          nextRoundAttachments
-        );
+          conv,
+          promptText: synthesisPrompt,
+          provider: convProvider,
+          targetTabId: explicitTargetTabId,
+          attachments: nextRoundAttachments,
+          round: synthRound,
+          roundStartedAt: synthStartedAt,
+        });
         const synthDurationMs =
           typeof synthRes.durationMs === "number" && synthRes.durationMs > 0
             ? synthRes.durationMs

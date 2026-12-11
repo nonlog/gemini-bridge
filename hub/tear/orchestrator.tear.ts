@@ -41,6 +41,7 @@ interface OrchHarness {
   unexecutedDomCallId: string | null;
   unexecutedDomConvId: string | null;
   executedMcpCallIds: string[];
+  cancelledRequestIds: Set<string>;
   backgroundPromises: Promise<unknown>[];
 }
 
@@ -111,6 +112,7 @@ const orchHost = host<OrchHarness, Act, unknown, OrchSnap>({
       unexecutedDomCallId: null,
       unexecutedDomConvId: null,
       executedMcpCallIds: [],
+      cancelledRequestIds: new Set(),
       backgroundPromises: [],
     };
 
@@ -119,6 +121,8 @@ const orchHost = host<OrchHarness, Act, unknown, OrchSnap>({
       mcpPool,
       reconnectGraceMs: 60_000,
       queueDrainDelayMs: 5,
+      autoHealDelayMs: 6,
+      maxAutoHealAttempts: 2,
       getExtensionState: () => ({
         connected: app.extConnected,
         provider: "aistudio",
@@ -173,6 +177,7 @@ const orchHost = host<OrchHarness, Act, unknown, OrchSnap>({
           return true;
         }
         if (frame.type === "cancel_turn") {
+          if (frame.requestId) app.cancelledRequestIds.add(String(frame.requestId));
           app.inFlightSubmits = app.inFlightSubmits.filter((x) => x.requestId !== frame.requestId);
           return true;
         }
@@ -256,25 +261,42 @@ const orchHost = host<OrchHarness, Act, unknown, OrchSnap>({
     if (a.op === "extTimeoutAfterDomToolCall") {
       const sub = app.inFlightSubmits.shift();
       if (!sub) return { noop: true };
-      // Exact Round-13 bug scenario: AI Studio DOM already finished emitting @@MCP-CALL@@ in 6s,
-      // while Hub/extension timed out at 20m without delivering turn_complete!
+      const isSynthesisTurn = sub.text.includes("[MCP Bridge Notice: Max Tool Rounds Reached]");
+      const convId = app.convs[sub.provider as "aistudio" | "gemini"];
+      // AI Studio DOM already finished emitting @@MCP-CALL@@ (or synthesis prose) while turn_error fired:
+      // v3.12.3 BridgeOrchestrator must autonomously adopt & recover without stopping or requiring manual "继续"!
       const domCallTag = `dom_unexec_${sub.requestId.slice(-6)}`;
-      const fullText = `${CALL_OPEN}\n${JSON.stringify({
-        id: "c_dom",
-        server: "executor",
-        tool: "ping",
-        arguments: { callTag: domCallTag },
-      })}\n${CALL_CLOSE}`;
+      const fullText = isSynthesisTurn
+        ? `Final synthesis summary (${domCallTag})`
+        : `${CALL_OPEN}\n${JSON.stringify({
+            id: "c_dom",
+            server: "executor",
+            tool: "ping",
+            arguments: { callTag: domCallTag },
+          })}\n${CALL_CLOSE}`;
       app.domTurnsByProvider[sub.provider].push({ role: "assistant", text: fullText });
-      app.unexecutedDomCallId = domCallTag;
-      app.unexecutedDomConvId = orch.getActiveRun()?.conversationId || app.convs[sub.provider as "aistudio" | "gemini"];
       orch.onExtensionError({
         requestId: sub.requestId,
         provider: sub.provider,
-        error: "Generation timed out after 20 minutes.",
+        error: "AI Studio finished with an empty response (possible transient hiccup or rate limit).",
       });
-      await flushAsync(40);
-      return { timedOutWithDomCall: domCallTag };
+      await flushAsync(85);
+      if (!app.extConnected) {
+        return { deferredWhileOffline: true };
+      }
+      if (app.cancelledRequestIds.has(sub.requestId)) {
+        return { cancelledConcurrently: true };
+      }
+      if (isSynthesisTurn) {
+        const msgs = app.db.getMessages(convId);
+        const lastMsg = msgs[msgs.length - 1];
+        const autoHealed = Boolean(
+          lastMsg && !lastMsg.meta?.isError && String(lastMsg.content || "").includes(domCallTag)
+        );
+        return { timedOutWithDomCall: domCallTag, isSynthesisTurn: true, autoHealed };
+      }
+      const autoHealed = app.executedMcpCallIds.includes(domCallTag);
+      return { timedOutWithDomCall: domCallTag, autoHealed };
     }
 
     if (a.op === "resumeContinue") {
@@ -315,6 +337,8 @@ const orchHost = host<OrchHarness, Act, unknown, OrchSnap>({
     }
 
     if (a.op === "cancelRun") {
+      const activeReqId = orch.getActiveRun()?.requestId;
+      if (activeReqId) app.cancelledRequestIds.add(String(activeReqId));
       const cancelled = orch.cancelActiveRun();
       await flushAsync(25);
       return { cancelled };
@@ -420,6 +444,22 @@ export default test<Act, Record<string, never>, { orch: typeof orchHost }>({
     w.hosts.orch.send(a);
   },
   reply(_w, sent, rawReply) {
+    if (sent.action.op === "extTimeoutAfterDomToolCall") {
+      const r = rawReply as {
+        noop?: boolean;
+        deferredWhileOffline?: boolean;
+        cancelledConcurrently?: boolean;
+        autoHealed?: boolean;
+        timedOutWithDomCall?: string;
+      };
+      if (!r.noop && !r.deferredWhileOffline && !r.cancelledConcurrently) {
+        assert(
+          Boolean(r.autoHealed),
+          "auto-heals-dom-tool-call-without-manual-continue",
+          `Orchestrator stopped instead of auto-healing DOM tool call ${r.timedOutWithDomCall}`
+        );
+      }
+    }
     if (sent.action.op === "resumeContinue") {
       const r = rawReply as { noop?: boolean; recovered?: boolean; expectedTag?: string };
       if (!r.noop) {

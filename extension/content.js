@@ -2038,8 +2038,14 @@
       const hdrTxt = (p.querySelector(".header, button.header-trigger, .header-title")?.textContent || "")
         .replace(/\s+/g, " ")
         .trim();
-      return /^(?:(?:auto_awesome|spark|lightbulb|lightbulb_outline|psychology|tips_and_updates|bolt)\s+)*thinking\b/i.test(
-        hdrTxt
+      if (/^(?:(?:auto_awesome|spark|lightbulb|lightbulb_outline|psychology|tips_and_updates|bolt)\s+)*thinking\b/i.test(hdrTxt)) {
+        return true;
+      }
+      // In Build, active thought header often says "Thought" without "Thought for Xs" while parsedAppsDurMs is still 0
+      return (
+        parsedAppsDurMs === 0 &&
+        THOUGHT_HEADER_RE.test(hdrTxt) &&
+        !/\bThought\s+for\s+\d/i.test(hdrTxt)
       );
     });
     // IMPORTANT: AI Studio Build mounts ".turn-header .duration" with placeholder "0s" ("Ran for 0s") while STILL thinking/generating!
@@ -2055,7 +2061,7 @@
     ) {
       if (!turnEl.__gbUnfinishedSince) turnEl.__gbUnfinishedSince = Date.now();
       hasUnfinishedAppsHeader =
-        Boolean(hasStopControl("apps")) || Date.now() - turnEl.__gbUnfinishedSince < 75000;
+        Boolean(hasStopControl("apps")) || Date.now() - turnEl.__gbUnfinishedSince < 360000;
     }
     const thought = extractThoughtText(turnEl);
 
@@ -6163,12 +6169,11 @@
         return;
       }
 
+      // Never prematurely kill long 150+ turn prompt prefills or Max thinking in Build before a positive ".turn-header .duration" mounts!
       const emptyTurnReadyToFail =
         mode === "apps"
-          ? appsTurnDefinitivelyDone
-            ? quietMs >= 5000
-            : elapsed >= 65000 && quietMs >= 25000
-          : quietMs >= 10000;
+          ? appsTurnDefinitivelyDone && quietMs >= 6000
+          : elapsed >= 180000 && quietMs >= 30000;
       if (!isStillGenerating && runState.sawActivity && extracted.prose.length === 0 && emptyTurnReadyToFail) {
         clearInterval(runState.timer);
         if (activeRun === runState) activeRun = null;
@@ -6225,7 +6230,7 @@
         }
       }
 
-      const preGenTimeoutMs = runState.userTurnAccepted ? 95000 : 60000;
+      const preGenTimeoutMs = runState.userTurnAccepted ? 300000 : 90000;
       if (!runState.sawActivity && elapsed > preGenTimeoutMs) {
         clearInterval(runState.timer);
         if (activeRun === runState) activeRun = null;

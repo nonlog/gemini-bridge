@@ -1,6 +1,6 @@
 {
   "name": "gemini-bridge-hub",
-  "version": "3.12.2",
+  "version": "3.12.3",
   "private": true,
   "type": "module",
   "engines": {
@@ -10,7 +10,7 @@
     "start": "node --no-warnings src/server.mjs",
     "import-auth": "node --no-warnings scripts/import-local-auth.mjs",
     "test": "node --no-warnings scripts/self-test.mjs",
-    "test:tear": "tear test tear/*.tear.ts --runs 100"
+    "test:tear": "tear test tear/parser-protocol.tear.ts tear/orchestrator.tear.ts tear/content-dom.tear.ts tear/background-sw.tear.ts --runs 100"
   },
   "devDependencies": {
     "@anomaly/tear": "^0.3.1",
