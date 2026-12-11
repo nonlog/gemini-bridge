@@ -164,6 +164,9 @@ function createContentHarness(bug: string | null): ContentHarness {
           responded = true;
         });
       }
+      for (let m = 0; m < 6; m++) {
+        await Promise.resolve();
+      }
       for (let i = 0; i < 12 && !responded; i++) {
         await harness.advanceClock(100);
       }

@@ -73,7 +73,12 @@
   let wideBuildChat = true;
   let bridgeChatUi = true;
   const turnMetricsMap = new WeakMap();
+  const cachedUserTurnMap = new WeakMap();
+  const cachedModelTurnMap = new WeakMap();
+  const cachedStageAssistantNormMap = new WeakMap();
+  const cachedStageUserNormMap = new WeakMap();
   const stageExpandState = new Map();
+  let stageDirtyWhileHidden = false;
   let cachedAppsModel = "Gemini 4 Neon";
   let explicitAppsModelOverride = "";
   let explicitAppsModelTurnBaseline = -1;
@@ -4042,6 +4047,39 @@
     });
   }
 
+  function getCachedOrExtractUserTurn(el, canCache) {
+    if (canCache && el && cachedUserTurnMap.has(el)) {
+      return cachedUserTurnMap.get(el);
+    }
+    const text = extractStudioUserTurnText(el);
+    const atts = extractDomTurnImages(el, false);
+    const ts = extractDomTurnTimestamp(el);
+    const entry = { text, atts, ts };
+    if (canCache && el && (text.length > 0 || atts.length > 0)) {
+      cachedUserTurnMap.set(el, entry);
+    }
+    return entry;
+  }
+
+  function getCachedOrExtractModelTurn(el, canCache) {
+    if (canCache && el && cachedModelTurnMap.has(el)) {
+      return cachedModelTurnMap.get(el);
+    }
+    const extracted = extractModelTurn(el, false);
+    const domMeta = parseTurnDomMeta(el);
+    const imgs = extractDomTurnImages(el, true);
+    const entry = { extracted, domMeta, imgs };
+    if (
+      canCache &&
+      el &&
+      !extracted.stillThinking &&
+      (extracted.prose.length > 0 || domMeta.ranDurationMs > 0 || imgs.length > 0)
+    ) {
+      cachedModelTurnMap.set(el, entry);
+    }
+    return entry;
+  }
+
   function collectRawDomMessagesForStage(mode, host) {
     const raw = [];
     const defaultModel = detectCurrentModel(mode) || "Gemini 4 Neon";
@@ -4056,21 +4094,24 @@
         const node = nodes[nIdx];
         if (!node.el || node.el.id === "gb-bridge-chat-stage") continue;
         const isTailNode = nIdx === nodes.length - 1;
+        const canCache = nIdx < nodes.length - 2;
         const msgId = `apps-m${seq++}`;
         if (node.role === "user") {
-          const text = extractStudioUserTurnText(node.el);
-          const atts = extractDomTurnImages(node.el, false);
-          pushUserOrCompactionRawMessage(raw, msgId, text, atts, extractDomTurnTimestamp(node.el));
+          const { text, atts, ts } = getCachedOrExtractUserTurn(node.el, canCache);
+          const beforeLen = raw.length;
+          pushUserOrCompactionRawMessage(raw, msgId, text, atts, ts);
+          if (canCache && raw.length > beforeLen) {
+            raw[raw.length - 1]._domEl = node.el;
+          }
         } else {
-          const extracted = extractModelTurn(node.el, false);
-          const domMeta = parseTurnDomMeta(node.el);
-          const imgs = extractDomTurnImages(node.el, true);
+          const { extracted, domMeta, imgs } = getCachedOrExtractModelTurn(node.el, canCache);
           const keepLiveTail = Boolean(isTailNode && pageBusy);
           if (extracted.prose || extracted.thought || extracted.stillThinking || imgs.length > 0 || keepLiveTail) {
             raw.push({
               id: msgId,
               role: "assistant",
               content: extracted.prose,
+              _domEl: canCache && !extracted.stillThinking ? node.el : null,
               meta: {
                 thought: extracted.thought,
                 stillThinking: Boolean(extracted.stillThinking || (keepLiveTail && !extracted.prose)),
@@ -4094,12 +4135,15 @@
           : Array.from(host.querySelectorAll("[data-turn-role]"));
       let seq = 0;
 
-      for (const el of targets) {
+      for (let tIdx = 0; tIdx < targets.length; tIdx++) {
+        const el = targets[tIdx];
         if (el.id === "gb-bridge-chat-stage" || el.closest("#gb-bridge-chat-stage")) continue;
         const tc = el.querySelector(".turn-content");
-        if (tc && tc.children.length === 0) {
+        const isVirtualizedEmpty = Boolean(tc && tc.children.length === 0);
+        if (isVirtualizedEmpty) {
           needUnvirtualize = true;
         }
+        const canCache = tIdx < targets.length - 3 && !isVirtualizedEmpty;
         const roleNode = el.hasAttribute("data-turn-role") ? el : el.querySelector("[data-turn-role]");
         const roleAttr = (roleNode?.getAttribute("data-turn-role") || "").toLowerCase();
         const isUser =
@@ -4108,17 +4152,19 @@
 
         const msgId = `chat-m${seq++}`;
         if (isUser) {
-          const text = extractStudioUserTurnText(el);
-          const atts = extractDomTurnImages(el, false);
-          pushUserOrCompactionRawMessage(raw, msgId, text, atts, extractDomTurnTimestamp(el));
+          const { text, atts, ts } = getCachedOrExtractUserTurn(el, canCache);
+          const beforeLen = raw.length;
+          pushUserOrCompactionRawMessage(raw, msgId, text, atts, ts);
+          if (canCache && raw.length > beforeLen) {
+            raw[raw.length - 1]._domEl = el;
+          }
         } else {
-          const extracted = extractModelTurn(el, false);
-          const domMeta = parseTurnDomMeta(el);
-          const imgs = extractDomTurnImages(el, true);
+          const { extracted, domMeta, imgs } = getCachedOrExtractModelTurn(el, canCache);
           if (extracted.prose || extracted.thought || extracted.stillThinking || imgs.length > 0) {
             const prev = raw.length > 0 ? raw[raw.length - 1] : null;
             // Merge Gemini 4 Playground split turns (ms-chat-turn.thought-activity-host + ms-chat-turn.agent-turn)
             if (prev && prev.role === "assistant" && !String(prev.content || "").trim()) {
+              prev._domEl = null;
               prev.content = extracted.prose;
               if (extracted.thought) {
                 prev.meta.thought = prev.meta.thought
@@ -4141,6 +4187,7 @@
                 id: msgId,
                 role: "assistant",
                 content: extracted.prose,
+                _domEl: canCache && !extracted.stillThinking ? el : null,
                 meta: {
                   thought: extracted.thought,
                   stillThinking: extracted.stillThinking,
@@ -4198,6 +4245,24 @@
       }
 
       if (m.role === "assistant") {
+        if (m._domEl && cachedStageAssistantNormMap.has(m._domEl)) {
+          const cached = cachedStageAssistantNormMap.get(m._domEl);
+          pendingCallArgs = new Map();
+          for (const pc of cached.parsedCalls) {
+            pendingCallArgs.set(pc.id, pc.arguments);
+          }
+          prevWasToolCallAssistant = cached.callCount > 0;
+          out.push({
+            ...m,
+            meta: {
+              ...(m.meta || {}),
+              toolCallCount: cached.callCount,
+              parsedCalls: cached.parsedCalls,
+              cleanProse: cached.cleanProse,
+            },
+          });
+          continue;
+        }
         let callCount = 0;
         const parsedCalls = [];
         if (text.includes("@@MCP-CALL@@")) {
@@ -4250,6 +4315,10 @@
             }
           }
         }
+        const cleanProse = stripStageMcpCallFences(text);
+        if (m._domEl) {
+          cachedStageAssistantNormMap.set(m._domEl, { callCount, parsedCalls, cleanProse });
+        }
         prevWasToolCallAssistant = callCount > 0;
         out.push({
           ...m,
@@ -4257,13 +4326,27 @@
             ...(m.meta || {}),
             toolCallCount: callCount,
             parsedCalls,
-            cleanProse: stripStageMcpCallFences(text),
+            cleanProse,
           },
         });
         continue;
       }
 
       if (m.role === "user") {
+        if (m._domEl && cachedStageUserNormMap.has(m._domEl)) {
+          const cached = cachedStageUserNormMap.get(m._domEl);
+          if (cached.prevFlag === prevWasToolCallAssistant && cached.argsCount === pendingCallArgs.size) {
+            for (const entry of cached.entries) {
+              out.push(entry.isBaseUser ? { ...m, content: entry.content } : { ...entry.item, id: `${m.id}-${entry.suffix}` });
+            }
+            prevWasToolCallAssistant = false;
+            pendingCallArgs = new Map();
+            continue;
+          }
+        }
+        const startOutLen = out.length;
+        const startPrevFlag = prevWasToolCallAssistant;
+        const startArgsCount = pendingCallArgs.size;
         const trimmedUser = text.trim();
         const isBootstrapUser =
           trimmedUser.startsWith("[MCP Bridge Instructions]") ||
@@ -4326,6 +4409,18 @@
           }
           prevWasToolCallAssistant = false;
           pendingCallArgs = new Map();
+          if (m._domEl) {
+            const added = out.slice(startOutLen).map((item, aIdx) => ({
+              isBaseUser: false,
+              suffix: `c${aIdx}`,
+              item,
+            }));
+            cachedStageUserNormMap.set(m._domEl, {
+              prevFlag: startPrevFlag,
+              argsCount: startArgsCount,
+              entries: added,
+            });
+          }
           continue;
         }
 
@@ -4351,10 +4446,24 @@
         }
 
         if (!cleanUser && text.trim() && (!m.meta?.attachments || m.meta.attachments.length === 0)) {
+          if (m._domEl) {
+            cachedStageUserNormMap.set(m._domEl, {
+              prevFlag: startPrevFlag,
+              argsCount: startArgsCount,
+              entries: [],
+            });
+          }
           continue;
         }
         prevWasToolCallAssistant = false;
         pendingCallArgs = new Map();
+        if (m._domEl) {
+          cachedStageUserNormMap.set(m._domEl, {
+            prevFlag: startPrevFlag,
+            argsCount: startArgsCount,
+            entries: [{ isBaseUser: true, content: cleanUser }],
+          });
+        }
         out.push(cleanUser !== text ? { ...m, content: cleanUser } : m);
         continue;
       }
@@ -5158,9 +5267,17 @@
   }
 
   function scheduleDomMasking() {
+    if (document.hidden && bridgeChatUi) {
+      stageDirtyWhileHidden = true;
+      return;
+    }
     if (domMaskTimer) return;
     domMaskTimer = setTimeout(() => {
       domMaskTimer = null;
+      if (document.hidden && bridgeChatUi) {
+        stageDirtyWhileHidden = true;
+        return;
+      }
       ensureBuildHeaderToggleButton();
       if (bridgeChatUi) {
         syncBridgeChatStage();
@@ -5515,19 +5632,27 @@
     let mode = detectMode();
     if (APPS_CONCRETE_RE.test(location.pathname)) {
       mode = "apps";
-      const waitStart = Date.now();
-      while (Date.now() - waitStart < 3500) {
-        if (document.querySelector("ms-code-assistant-chat")) break;
+      if (!document.querySelector("ms-code-assistant-chat")) {
+        const waitStart = Date.now();
+        while (Date.now() - waitStart < 3500) {
+          if (document.querySelector("ms-code-assistant-chat")) break;
+          await sleep(200);
+        }
         await sleep(200);
+      } else if (allowScroll) {
+        await sleep(120);
       }
-      await sleep(300);
     } else {
-      const waitStart = Date.now();
-      while (Date.now() - waitStart < 3500) {
-        if (document.querySelectorAll("[data-turn-role]").length > 0 || findComposerInput("chat")) break;
-        await sleep(200);
+      if (document.querySelectorAll("[data-turn-role]").length === 0 && !findComposerInput("chat")) {
+        const waitStart = Date.now();
+        while (Date.now() - waitStart < 3500) {
+          if (document.querySelectorAll("[data-turn-role]").length > 0 || findComposerInput("chat")) break;
+          await sleep(200);
+        }
+        await sleep(180);
+      } else if (allowScroll) {
+        await sleep(120);
       }
-      await sleep(250);
     }
 
     const turns = [];
@@ -5535,12 +5660,14 @@
       const chat = document.querySelector("ms-code-assistant-chat");
       if (chat) {
         const turnNodes = collectAppsTurnNodes(chat);
-        for (const node of turnNodes) {
+        for (let idx = 0; idx < turnNodes.length; idx++) {
+          const node = turnNodes[idx];
+          const canCache = idx < turnNodes.length - 2;
           if (node.role === "user") {
-            const text = extractStudioUserTurnText(node.el);
+            const { text } = getCachedOrExtractUserTurn(node.el, canCache);
             if (text) turns.push({ role: "user", text });
           } else {
-            const extracted = extractModelTurn(node.el, false);
+            const { extracted } = getCachedOrExtractModelTurn(node.el, canCache);
             if (extracted.prose || extracted.thought) {
               turns.push({ role: "assistant", text: extracted.prose, thought: extracted.thought });
             }
@@ -5561,23 +5688,24 @@
 
     // Playground Chat mode
     const turnEls = Array.from(document.querySelectorAll("[data-turn-role]"));
-    for (const el of turnEls) {
+    for (let idx = 0; idx < turnEls.length; idx++) {
+      const el = turnEls[idx];
       const roleAttr = (el.getAttribute("data-turn-role") || "").toLowerCase();
-      if (allowScroll) {
-        const tc = el.querySelector(".turn-content");
-        if (tc && tc.children.length === 0) {
-          try {
-            el.scrollIntoView({ block: "center" });
-            window.dispatchEvent(new CustomEvent("__bridge_unvirtualize_turns"));
-          } catch (_) {}
-          await sleep(55);
-        }
+      const tc = el.querySelector(".turn-content");
+      const isVirtEmpty = Boolean(tc && tc.children.length === 0);
+      if (allowScroll && isVirtEmpty) {
+        try {
+          el.scrollIntoView({ block: "center" });
+          window.dispatchEvent(new CustomEvent("__bridge_unvirtualize_turns"));
+        } catch (_) {}
+        await sleep(55);
       }
+      const canCache = idx < turnEls.length - 3 && !isVirtEmpty;
       if (roleAttr === "user") {
-        const text = extractStudioUserTurnText(el);
+        const { text } = getCachedOrExtractUserTurn(el, canCache);
         if (text) turns.push({ role: "user", text });
       } else if (roleAttr === "model" || roleAttr === "assistant" || roleAttr === "bot") {
-        const extracted = extractModelTurn(el, false);
+        const { extracted } = getCachedOrExtractModelTurn(el, canCache);
         if (extracted.prose || extracted.thought) {
           const prev = turns.length > 0 ? turns[turns.length - 1] : null;
           if (prev && prev.role === "assistant" && !String(prev.text || "").trim() && prev.thought) {
@@ -6098,9 +6226,13 @@
           url: location.href,
         });
       }
-      if (bridgeChatUi && (!runState.lastStageSyncAt || now - runState.lastStageSyncAt >= 280)) {
-        runState.lastStageSyncAt = now;
-        syncBridgeChatStage();
+      if (bridgeChatUi) {
+        if (document.hidden) {
+          stageDirtyWhileHidden = true;
+        } else if (!runState.lastStageSyncAt || now - runState.lastStageSyncAt >= 280) {
+          runState.lastStageSyncAt = now;
+          syncBridgeChatStage();
+        }
       }
 
       const openCallCount = (extracted.prose.match(/@@MCP-CALL@@/g) || []).length;
@@ -6274,8 +6406,10 @@
         flushDueSleeps();
         window.dispatchEvent(new CustomEvent("__bridge_raf_tick"));
         tickCounter += 1;
-        if (tickCounter % 3 === 0) {
-          window.dispatchEvent(new CustomEvent("__bridge_unvirtualize_turns"));
+        if (tickCounter % 2 === 0) {
+          if (detectMode() === "chat") {
+            window.dispatchEvent(new CustomEvent("__bridge_unvirtualize_turns"));
+          }
           if (activeRun && typeof activeRun.pollStep === "function") {
             activeRun.pollStep();
           }
@@ -6548,6 +6682,19 @@
 
   chrome.runtime.onMessage.addListener(onRuntimeMessage);
 
+  function onVisibilityChange() {
+    if (!document.hidden && isInstanceAlive()) {
+      ensureBuildHeaderToggleButton();
+      if (bridgeChatUi && stageDirtyWhileHidden) {
+        stageDirtyWhileHidden = false;
+        syncBridgeChatStage();
+      } else {
+        scheduleDomMasking();
+      }
+    }
+  }
+  document.addEventListener("visibilitychange", onVisibilityChange);
+
   let lastStateSig = "";
   let lastHref = location.href;
   const watchTimer = setInterval(() => {
@@ -6555,8 +6702,12 @@
       cleanupInstance();
       return;
     }
-    ensureFloatingBar();
-    scheduleDomMasking();
+    if (!document.hidden) {
+      ensureFloatingBar();
+      scheduleDomMasking();
+    } else if (activeRun) {
+      return;
+    }
     const st = getStatusPayload();
     const sig = JSON.stringify({
       url: st.url,
@@ -6616,6 +6767,7 @@
     window.removeEventListener("__bridge_rpc_error", onBridgeRpcError);
     window.removeEventListener("keydown", onComposerKeydown, true);
     window.removeEventListener("click", onComposerSendClick, true);
+    document.removeEventListener("visibilitychange", onVisibilityChange);
     document.removeEventListener("__aistudio_bridge_supersede", onSupersede);
     try {
       chrome.runtime?.onMessage?.removeListener(onRuntimeMessage);

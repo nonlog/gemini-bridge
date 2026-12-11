@@ -1810,19 +1810,26 @@ function startActiveTurnTicker(tabId, requestId = null, provider = null) {
   if (requestId) activeTurnRequestId = requestId;
   if (provider) activeTurnProvider = provider;
   let swKeepaliveSeq = 0;
+  let tickInFlight = false;
   activeTurnTickTimer = setInterval(() => {
     if (!activeTurnTabId) {
       stopActiveTurnTicker();
       return;
     }
     swKeepaliveSeq += 1;
-    if (swKeepaliveSeq % 120 === 0) {
+    if (swKeepaliveSeq % 40 === 0) {
       try {
         chrome.runtime.getPlatformInfo(() => {});
       } catch (_) {}
     }
-    chrome.tabs.sendMessage(activeTurnTabId, { type: "bridge_tick" }).catch(() => {});
-  }, 75);
+    if (tickInFlight) return;
+    tickInFlight = true;
+    Promise.resolve(chrome.tabs.sendMessage(activeTurnTabId, { type: "bridge_tick" }))
+      .catch(() => {})
+      .finally(() => {
+        tickInFlight = false;
+      });
+  }, 200);
 }
 
 function stopActiveTurnTicker() {
