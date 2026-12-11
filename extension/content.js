@@ -1088,7 +1088,7 @@
     if (el.id === "gb-bridge-chat-stage" || el.closest?.("#gb-bridge-chat-stage")) return false;
     return Boolean(
       el.querySelector?.(
-        "ms-cmark-node, ms-thought-chunk, ms-expandable-turn, mat-expansion-panel, ms-code-block, .v4-prose-markdown, .compact-markdown, .initial-working-trace, ms-thinking-mark, .markdown, .model-response"
+        ".turn:not(.input), .turn-header, .loading-line-container, .loading-text, .thinking, .running-spinner, ms-cmark-node, ms-thought-chunk, ms-expandable-turn, mat-expansion-panel, ms-code-block, .v4-prose-markdown, .compact-markdown, .initial-working-trace, ms-thinking-mark, .markdown, .model-response"
       ) ||
         el.matches?.(
           "ms-cmark-node, ms-thought-chunk, ms-expandable-turn, .v4-prose-markdown, .compact-markdown, .markdown, .model-response"
@@ -2025,15 +2025,30 @@
     const workingTrace = turnEl.querySelector(
       ".initial-working-trace:not(.animate-exit), [role='status'].initial-working-trace:not(.animate-exit), ms-thinking-mark.status-running, .loading-line-container:not(.animate-exit), .loading-text:not(.animate-exit), .thinking:not(.animate-exit), .running-spinner:not(.animate-exit)"
     );
+    const hasActiveWorkingTrace = Boolean(
+      workingTrace &&
+        !workingTrace.hidden &&
+        parseFloat(window.getComputedStyle(workingTrace).opacity || "1") > 0.05
+    );
+    const hasActiveThinkingPanel = Array.from(
+      turnEl.querySelectorAll("ms-expandable-turn, ms-agent-activity-steps")
+    ).some((p) => {
+      const hdrTxt = (p.querySelector(".header, button.header-trigger, .header-title")?.textContent || "")
+        .replace(/\s+/g, " ")
+        .trim();
+      return /^(?:(?:auto_awesome|spark|lightbulb|lightbulb_outline|psychology|tips_and_updates|bolt)\s+)*thinking\b/i.test(
+        hdrTxt
+      );
+    });
     let hasUnfinishedAppsHeader = false;
     if (
       !hasCompletedAppsDuration &&
-      turnEl.classList?.contains("turn") &&
+      (turnEl.classList?.contains("turn") || Boolean(turnEl.querySelector?.(".turn"))) &&
       Boolean(turnEl.querySelector(".turn-header"))
     ) {
       if (!turnEl.__gbUnfinishedSince) turnEl.__gbUnfinishedSince = Date.now();
       hasUnfinishedAppsHeader =
-        Boolean(hasStopControl("apps")) || Date.now() - turnEl.__gbUnfinishedSince < 45000;
+        Boolean(hasStopControl("apps")) || Date.now() - turnEl.__gbUnfinishedSince < 75000;
     }
     const thought = extractThoughtText(turnEl);
 
@@ -2086,7 +2101,7 @@
     const stillThinking =
       !hasCompletedAppsDuration &&
       prose.length === 0 &&
-      Boolean((workingTrace && isEffectivelyVisible(workingTrace)) || hasUnfinishedAppsHeader);
+      Boolean(hasActiveWorkingTrace || hasActiveThinkingPanel || hasUnfinishedAppsHeader);
 
     return {
       prose,
@@ -6116,7 +6131,13 @@
         return;
       }
 
-      if (!isStillGenerating && runState.sawActivity && extracted.prose.length === 0 && quietMs >= 7000) {
+      const emptyTurnReadyToFail =
+        mode === "apps"
+          ? appsTurnDefinitivelyDone
+            ? quietMs >= 5000
+            : elapsed >= 65000 && quietMs >= 25000
+          : quietMs >= 10000;
+      if (!isStillGenerating && runState.sawActivity && extracted.prose.length === 0 && emptyTurnReadyToFail) {
         clearInterval(runState.timer);
         if (activeRun === runState) activeRun = null;
         const errPayload = {

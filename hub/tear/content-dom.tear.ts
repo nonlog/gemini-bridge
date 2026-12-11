@@ -181,24 +181,30 @@ function createContentHarness(bug: string | null): ContentHarness {
     const tc = doc.querySelector(".turn-container") as any;
     const stage = doc.getElementById("gb-bridge-chat-stage");
 
+    const userGroup = doc.createElement("div");
+    userGroup.className = "turn-group";
     const userDiv = doc.createElement("div");
     userDiv.className = "turn input";
     const ub = doc.createElement("div");
     ub.className = "bubble user";
     ub.textContent = val;
     userDiv.appendChild(ub);
+    userGroup.appendChild(userDiv);
 
+    const modelGroup = doc.createElement("div");
+    modelGroup.className = "turn-group";
     const modelDiv = doc.createElement("div");
     modelDiv.className = "turn";
-    // During initial Gemini 4 Carbon Max thinking, AI Studio mounts loading trace before .turn-header!
+    // During initial Gemini 4 Carbon Max thinking, AI Studio mounts loading trace inside .turn-group > .turn before .turn-header!
     modelDiv.innerHTML = `<div class="loading-line-container"><span class="loading-text">Noodling</span></div>`;
+    modelGroup.appendChild(modelDiv);
 
     if (stage && stage.parentElement === tc) {
-      tc.insertBefore(userDiv, stage);
-      tc.insertBefore(modelDiv, stage);
+      tc.insertBefore(userGroup, stage);
+      tc.insertBefore(modelGroup, stage);
     } else {
-      tc.appendChild(userDiv);
-      tc.appendChild(modelDiv);
+      tc.appendChild(userGroup);
+      tc.appendChild(modelGroup);
     }
     harness.currentModelTurn = modelDiv;
     harness.setStopButtonActive(true);
@@ -361,9 +367,11 @@ const contentHost = host<ContentHarness, Act, unknown, ContentSnap>({
     if (a.op === "thinkLongInMaxMode") {
       if (!h.inFlightReqId) return { noop: true };
       if (h.bug === "buttonless-composer-scope") {
-        // Simulate old findTightAppsComposerBox(.input-wrapper) bug missing Stop button in .actions-bar
+        // Simulate old premature 7s empty-response cutoff when Stop button in .actions-bar was missed
         h.setStopButtonActive(false);
-        if (h.currentModelTurn) h.currentModelTurn.innerHTML = "";
+        if (h.currentModelTurn) {
+          h.currentModelTurn.innerHTML = `<div class="turn-header"><span class="duration">1s</span></div>`;
+        }
       }
       // Model thinks for 12.5 seconds (> 7.0s empty-response cutoff!) with active Stop button in .actions-bar (0 prose yet!)
       await h.advanceClock(12500);
