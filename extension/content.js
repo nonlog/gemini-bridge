@@ -2781,7 +2781,18 @@
         box-sizing: border-box !important;
       }
 
-      /* 1:1 gemini.414222.xyz centered 800px composer dock & rounded prompt box */
+      /* 1:1 gemini.414222.xyz centered 800px composer dock & single rounded prompt box */
+      html[data-gb-bridge-ui="1"] [data-gb-composer-shell="1"] {
+        width: 100% !important;
+        max-width: 100% !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        background: transparent !important;
+        border: none !important;
+        box-shadow: none !important;
+        border-radius: 0 !important;
+        box-sizing: border-box !important;
+      }
       html[data-gb-bridge-ui="1"] [data-gb-composer-dock="1"]:not([data-gb-composer-same="1"]) {
         width: 100% !important;
         max-width: 100% !important;
@@ -2789,7 +2800,9 @@
         padding: 8px 16px 18px !important;
         box-sizing: border-box !important;
         background: var(--gb-page-canvas) !important;
-        border-top: none !important;
+        border: none !important;
+        box-shadow: none !important;
+        border-radius: 0 !important;
         display: flex !important;
         flex-direction: column !important;
         align-items: center !important;
@@ -5277,13 +5290,29 @@
     try {
       document.documentElement?.removeAttribute("data-gb-theme");
       document
-        .querySelectorAll("[data-gb-composer-dock], [data-gb-composer-box], [data-gb-composer-same]")
+        .querySelectorAll(
+          "[data-gb-composer-dock], [data-gb-composer-box], [data-gb-composer-same], [data-gb-composer-shell]"
+        )
         .forEach((el) => {
           el.removeAttribute("data-gb-composer-dock");
           el.removeAttribute("data-gb-composer-box");
           el.removeAttribute("data-gb-composer-same");
+          el.removeAttribute("data-gb-composer-shell");
         });
     } catch (_) {}
+  }
+
+  function isElementVisuallyStyledBox(el) {
+    try {
+      const st = window.getComputedStyle(el);
+      const rad = parseFloat(st.borderTopLeftRadius || st.borderRadius || "0");
+      const bg = String(st.backgroundColor || "");
+      const hasOpaqueBg = Boolean(bg && bg !== "transparent" && bg !== "rgba(0, 0, 0, 0)");
+      const bw = parseFloat(st.borderTopWidth || "0") + parseFloat(st.borderLeftWidth || "0");
+      return rad >= 10 || (hasOpaqueBg && bw > 0) || (rad >= 6 && hasOpaqueBg);
+    } catch (_) {
+      return false;
+    }
   }
 
   function syncBridgeComposerLayout(mode, host, theme) {
@@ -5300,29 +5329,41 @@
           ? document.querySelector("ms-code-assistant-chat") || document.body
           : document.querySelector("ms-playground, main") || document.body;
 
-      // Walk up from input to find the highest ancestor that does NOT contain the chat host (.turn-container)
-      let dockEl = null;
-      let boxEl = null;
+      // Build ancestor chain from innermost (input.parentElement) to outermost (just below common ancestor with host)
+      const chain = [];
       let cur = input.parentElement;
       while (cur && cur !== boundary && cur !== document.body && cur !== document.documentElement) {
         if (host && (cur === host || cur.contains(host))) break;
-        dockEl = cur;
-        if (
-          !boxEl &&
-          (cur.matches(
-            ".prompt-box, .prompt-box-container, .input-container, .prompt-input-container, .chat-input-container, .composer-container, ms-prompt-box, ms-prompt-input-wrapper, ms-applet-generator-form, form"
-          ) ||
-            (cur.querySelector("button") &&
-              parseFloat(window.getComputedStyle(cur).borderRadius || "0") >= 12))
-        ) {
-          boxEl = cur;
-        }
+        chain.push(cur);
         cur = cur.parentElement;
       }
+      if (chain.length === 0) return;
 
-      if (!dockEl) return;
-      if (!boxEl) boxEl = dockEl;
+      const dockEl = chain[chain.length - 1];
+      // Pick the OUTERMOST visually styled rounded box in the chain so we shrink AI Studio's actual pill
+      // instead of nesting a second 800px box inside a full-width native pill!
+      let boxIdx = -1;
+      for (let i = chain.length - 1; i >= 0; i--) {
+        const el = chain[i];
+        if (
+          isElementVisuallyStyledBox(el) ||
+          el.matches(
+            ".prompt-box, .prompt-box-container, .input-container, .prompt-input-container, .chat-input-container, .composer-container, ms-prompt-box, ms-prompt-input-wrapper, ms-applet-generator-form"
+          )
+        ) {
+          boxIdx = i;
+          break;
+        }
+      }
+      if (boxIdx === -1) boxIdx = chain.length - 1;
+      const boxEl = chain[boxIdx];
       const isSame = dockEl === boxEl;
+
+      // Any intermediate wrapper strictly between dockEl and boxEl must be transparent/borderless
+      const shellSet = new Set();
+      for (let i = boxIdx + 1; i < chain.length - 1; i++) {
+        shellSet.add(chain[i]);
+      }
 
       document.querySelectorAll("[data-gb-composer-dock]").forEach((el) => {
         if (el !== dockEl) {
@@ -5336,7 +5377,15 @@
           el.removeAttribute("data-gb-composer-same");
         }
       });
+      document.querySelectorAll("[data-gb-composer-shell]").forEach((el) => {
+        if (!shellSet.has(el)) el.removeAttribute("data-gb-composer-shell");
+      });
 
+      for (const sh of shellSet) {
+        if (sh.getAttribute("data-gb-composer-shell") !== "1") {
+          sh.setAttribute("data-gb-composer-shell", "1");
+        }
+      }
       if (dockEl.getAttribute("data-gb-composer-dock") !== "1") {
         dockEl.setAttribute("data-gb-composer-dock", "1");
       }
