@@ -354,6 +354,11 @@ const contentHost = host<ContentHarness, Act, unknown, ContentSnap>({
       if (h.inFlightReqId) return { skippedBusy: true };
       const reqId = `req_${h.emitted.length + 1}`;
       h.inFlightReqId = reqId;
+      const ta = doc.querySelector("textarea") as any;
+      if (a.withBootstrap && ta) {
+        // Simulate raw prompt still sitting in composer right as Hub dispatches wrapped [MCP Bridge Instructions] prompt
+        ta.value = "Run Tear audit";
+      }
       const text = a.withBootstrap
         ? `${BRIDGE_HDR_OPEN}\nTools\n${BRIDGE_HDR_CLOSE}\n\nUser request:\nRun Tear audit`
         : "继续";
@@ -363,25 +368,40 @@ const contentHost = host<ContentHarness, Act, unknown, ContentSnap>({
         text,
         attachments: [],
       });
-      await h.advanceClock(400);
-      return { reqId, ackOk: Boolean(ack?.ok) };
+      await h.advanceClock(600);
+      const leftoverDraft = String(ta?.value || "").trim();
+      return { reqId, ackOk: Boolean(ack?.ok), composerClearedAfterSubmit: leftoverDraft === "" };
     }
 
     if (a.op === "thinkLongInMaxMode") {
       if (!h.inFlightReqId) return { noop: true };
+      let busyWhileDraftSwappedStopBtn = true;
       if (h.bug === "buttonless-composer-scope") {
         // Simulate old premature 7s empty-response cutoff when Stop button in .actions-bar was missed
         h.setStopButtonActive(false);
         if (h.currentModelTurn) {
           h.currentModelTurn.innerHTML = `<div class="turn-header"><span class="duration">1s</span></div>`;
         }
+      } else {
+        // Simulate AI Studio Build swapping ⏹ Stop button -> ↑ Queue button when composer has text mid-generation
+        const ta = doc.querySelector("textarea") as any;
+        if (ta) ta.value = "下一条草稿";
+        h.setStopButtonActive(false);
+        const stMid = await h.sendToContent({ type: "probe_status", wsConnected: true, directIntercept: true });
+        busyWhileDraftSwappedStopBtn = Boolean(stMid?.busy);
+        if (ta) ta.value = "";
+        h.setStopButtonActive(true);
       }
       // Model prefills 150+ turns & thinks for 75 seconds (> old 65s empty-response cutoff!) with "Ran for 0s" placeholder & 0 prose yet!
       await h.advanceClock(75000);
       const prematureErr = h.emitted.find(
         (e) => e.type === "turn_error" && String(e.error || "").includes("empty response")
       );
-      return { stillRunning: Boolean(h.inFlightReqId), prematureError: prematureErr?.error || "" };
+      return {
+        stillRunning: Boolean(h.inFlightReqId),
+        prematureError: prematureErr?.error || "",
+        busyWhileDraftSwappedStopBtn,
+      };
     }
 
     if (a.op === "finishTurnHiddenTabFrozenLoader") {
@@ -561,13 +581,33 @@ export default test<Act, Record<string, never>, { dom: typeof contentHost }>({
     w.hosts.dom.send(a);
   },
   reply(_w, sent, rawReply) {
+    if (sent.action.op === "submitPrompt") {
+      const r = rawReply as { skippedBusy?: boolean; composerClearedAfterSubmit?: boolean };
+      if (!r.skippedBusy) {
+        assert(
+          Boolean(r.composerClearedAfterSubmit),
+          "submitted-prompt-never-restored-into-composer",
+          "Submitted user prompt remained in or was restored back into composer textarea!"
+        );
+      }
+    }
     if (sent.action.op === "thinkLongInMaxMode") {
-      const r = rawReply as { noop?: boolean; stillRunning?: boolean; prematureError?: string };
+      const r = rawReply as {
+        noop?: boolean;
+        stillRunning?: boolean;
+        prematureError?: string;
+        busyWhileDraftSwappedStopBtn?: boolean;
+      };
       if (!r.noop) {
         assert(
           Boolean(r.stillRunning) && !r.prematureError,
           "no-false-empty-response-during-max-thinking",
           `Prematurely aborted active Max thinking turn: ${r.prematureError}`
+        );
+        assert(
+          Boolean(r.busyWhileDraftSwappedStopBtn),
+          "page-stays-busy-when-draft-swaps-stop-to-queue-arrow",
+          "Page falsely reported idle when composer text swapped Build ⏹ Stop button to ↑ Queue button!"
         );
       }
     }

@@ -1946,6 +1946,7 @@ async function handleHubMessage(msg) {
         requestId: msg.requestId,
         text: msg.text,
         attachments: Array.isArray(msg.attachments) ? msg.attachments : [],
+        adoptInPlace: Boolean(msg.adoptInPlace),
       },
       prov
     );

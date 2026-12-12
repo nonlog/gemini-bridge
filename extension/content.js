@@ -301,7 +301,7 @@
       return;
     }
     const mode = detectMode();
-    const isBusy = Boolean(activeRun || (wsConnected && hubActiveRun) || hasStopControl(mode));
+    const isBusy = Boolean(activeRun || (wsConnected && hubActiveRun) || isNativePageGenerating(mode));
     if (isBusy) {
       showBridgeToast("当前有任务正在执行，请等本轮结束或点击 Stop 后再执行 Compact。", "warn");
       return;
@@ -963,6 +963,39 @@
     if (isButtonShowingStop(btn)) return false;
     const inner = (runHost.innerText || runHost.textContent || "").replace(/\s+/g, " ").trim();
     return /^Run(?:\s|Ctrl|Cmd|⌘|⌃|$)/i.test(inner);
+  }
+
+  // Unified page-generating detector: AI Studio Build replaces its ⏹ Stop button with an ↑ Queue-Send button
+  // whenever the composer textarea contains text during an active generation! Never rely solely on hasStopControl!
+  function isNativePageGenerating(mode = detectMode()) {
+    if (hasStopControl(mode)) return true;
+    if (mode === "chat") return !isChatRunButtonIdle();
+    if (mode === "apps") {
+      const chatRoot = document.querySelector("ms-code-assistant-chat");
+      if (!chatRoot) return false;
+      const turns = getModelTurnElements("apps");
+      if (turns.length > 0) {
+        const tailTurn = turns[turns.length - 1];
+        const hdrTxt = (tailTurn.querySelector(".turn-header")?.textContent || "").replace(/\s+/g, " ").trim();
+        if (/\bRunning\s+for\s+\d/i.test(hdrTxt)) {
+          return true;
+        }
+        const ext = extractModelTurn(tailTurn, false);
+        if (ext.stillThinking && !ext.hasCompletedAppsDuration) {
+          return true;
+        }
+      }
+      const input = findComposerInput("apps");
+      const dock =
+        input?.closest("[data-gb-composer-dock='1'], .input-container, ms-applet-generator-form") || chatRoot;
+      const hasNativeQueueBanner = Array.from(dock.querySelectorAll("div, span, p")).some((el) => {
+        if (el.children.length > 2) return false;
+        const t = (el.textContent || "").trim();
+        return /^\d+\s+queued\s+messages?$/i.test(t);
+      });
+      if (hasNativeQueueBanner) return true;
+    }
+    return false;
   }
 
   function getButtonLabelWithoutIcons(btn) {
@@ -5905,8 +5938,7 @@
           activeRun ||
           activeHubRun ||
           inMcpHandoffGrace ||
-          hasStopControl(mode) ||
-          (mode === "chat" && !isChatRunButtonIdle())
+          isNativePageGenerating(mode)
       );
       if (isGeneratingNow) {
         if (!liveTurnStartedAt) liveTurnStartedAt = activeRun?.startedAt || activeHubRun?.startedAt || Date.now();
@@ -6167,13 +6199,18 @@
     }
 
     const isCompactCmd = /^\/compact(?:\s|$)/i.test(draft);
-    const isMidRun = Boolean(activeRun || (wsConnected && hubActiveRun) || hasStopControl(mode));
+    const isMidRun = Boolean(activeRun || (wsConnected && hubActiveRun) || isNativePageGenerating(mode));
     if (isCompactCmd && isMidRun) {
       showBridgeToast("当前任务执行中，请等本轮完成后再执行 /compact。", "warn");
       return { ok: false, error: "Cannot compact while a run is active." };
     }
     nativeDispatchPending = true;
     lastNativeUserDraft = isCompactCmd || isMidRun ? "" : draft;
+    // Clear composer immediately on Enter/Send so the sent prompt NEVER stays in the box or swaps ⏹ into ↑!
+    const clearedFromComposer = Boolean(!overrideText && input);
+    if (clearedFromComposer) {
+      setComposerText(input, "");
+    }
     if (bridgeChatUi && lastNativeUserDraft) {
       syncBridgeChatStage();
     }
@@ -6181,7 +6218,7 @@
       isCompactCmd
         ? "🗜️ Compacting session history into a fresh tab…"
         : isMidRun
-          ? "⚡ 正在加入插话队列…"
+          ? "⚡ 正在加入 Steer…"
           : "⚡ Connecting to MCP Bridge…",
       "info"
     );
@@ -6203,6 +6240,9 @@
             nativeDispatchPending = false;
             if (chrome.runtime.lastError || !ack || !ack.ok) {
               lastNativeUserDraft = "";
+              if (clearedFromComposer && input && !readInputDraft(input).trim()) {
+                setComposerText(input, draft);
+              }
               if (bridgeChatUi) syncBridgeChatStage();
               const errMsg =
                 ack?.error ||
@@ -6212,7 +6252,7 @@
               resolve({ ok: false, error: errMsg });
               return;
             }
-            if ((isCompactCmd || ack.steered || ack.queued) && input) {
+            if (!clearedFromComposer && (isCompactCmd || ack.steered || ack.queued) && input) {
               setComposerText(input, "");
             }
             showBridgeToast(
@@ -6472,6 +6512,7 @@
         title: cleanStudioDocumentTitle(),
         model: detectCurrentModel("apps"),
         hasBuildWorkspace: true,
+        busy: Boolean(activeRun || isNativePageGenerating("apps")),
         turns,
       };
     }
@@ -6516,6 +6557,7 @@
       title: cleanStudioDocumentTitle(),
       model: detectCurrentModel("chat"),
       hasBuildWorkspace: false,
+      busy: Boolean(activeRun || isNativePageGenerating("chat")),
       turns,
     };
   }
@@ -6553,7 +6595,7 @@
       turnCount: turns.length,
       directIntercept,
       ready: Boolean(input),
-      busy: Boolean(activeRun || stopBtn),
+      busy: Boolean(activeRun || isNativePageGenerating(mode)),
       navNonce: window.__bridgeNavNonce || "",
     };
   }
@@ -6587,10 +6629,10 @@
   async function waitUntilIdleBeforeSend(maxMs = 8000) {
     const start = Date.now();
     while (Date.now() - start < maxMs) {
-      if (!hasStopControl()) return true;
+      if (!isNativePageGenerating()) return true;
       await sleep(220);
     }
-    return !hasStopControl();
+    return !isNativePageGenerating();
   }
 
 
@@ -6642,6 +6684,11 @@
     if (recentCompletedTurns.has(requestId)) {
       chrome.runtime.sendMessage(recentCompletedTurns.get(requestId));
       return;
+    }
+
+    // Safety guard: NEVER type "继续" into an already-generating page (prevents native "1 queued message: 继续"!)
+    if (!adoptInPlace && /^(?:继续|continue|resume)$/i.test(String(text || "").trim()) && isNativePageGenerating()) {
+      adoptInPlace = true;
     }
 
     if (activeRun && activeRun.timer) {
@@ -6720,10 +6767,19 @@
       document.documentElement?.removeAttribute("data-bridge-rpc-error");
       latestRpcError = null;
 
+      const submittedNativeDraft = String(lastNativeUserDraft || "").trim();
       const savedUserDraft = (() => {
         try {
           const cur = readInputDraft(input);
-          if (cur && cur.trim() && cur.trim() !== String(text || "").trim() && !/@@MCP-(?:CALL|RESULT)@@/i.test(cur)) {
+          const curTrim = String(cur || "").trim();
+          const outboundTrim = String(text || "").trim();
+          if (
+            curTrim &&
+            curTrim !== outboundTrim &&
+            curTrim !== submittedNativeDraft &&
+            !outboundTrim.includes(curTrim) &&
+            !/@@MCP-(?:CALL|RESULT)@@/i.test(curTrim)
+          ) {
             return cur;
           }
         } catch (_) {}
@@ -6757,7 +6813,7 @@
 
         const attemptSubmitOnce = async (targetInput) => {
           const curMode = detectMode();
-          if (hasStopControl(curMode)) {
+          if (isNativePageGenerating(curMode)) {
             return false;
           }
           if (curMode === "apps") {
@@ -6765,7 +6821,7 @@
           }
           setComposerText(targetInput, text);
           await sleep(180);
-          if (hasStopControl(curMode)) {
+          if (isNativePageGenerating(curMode)) {
             setComposerText(targetInput, savedUserDraft);
             return false;
           }
@@ -6774,7 +6830,7 @@
           const maxSendWaitMs = Array.isArray(attachments) && attachments.length > 0 ? 15000 : 3200;
           const submitStart = Date.now();
           while (Date.now() - submitStart < maxSendWaitMs) {
-            if (hasStopControl(curMode)) {
+            if (isNativePageGenerating(curMode)) {
               setComposerText(targetInput, savedUserDraft);
               return false;
             }
@@ -6787,7 +6843,7 @@
             await sleep(140);
           }
           if (!clicked) {
-            if (hasStopControl(curMode)) {
+            if (isNativePageGenerating(curMode)) {
               setComposerText(targetInput, savedUserDraft);
               return false;
             }
@@ -7251,10 +7307,11 @@
       }
 
       // Seamless adoption across Chrome Extension reloads OR Hub service restarts!
+      // Seamless adoption across Chrome Extension reloads OR Hub service restarts (even when composer text swapped ⏹ -> ↑)!
       const modeNow = detectMode();
-      const liveStop = hasStopControl(modeNow);
+      const liveGenerating = isNativePageGenerating(modeNow);
       const curTurns = getModelTurnElements(modeNow);
-      if (liveStop && !activeRun) {
+      if (liveGenerating && !activeRun) {
         executePromptTurn(reqId, "", [], true);
         sendResponse({ ok: true, status: "running", adopted: true });
         return false;
@@ -7455,7 +7512,7 @@
     }
 
     if (msg.type === "submit_prompt") {
-      executePromptTurn(msg.requestId, msg.text, msg.attachments || []);
+      executePromptTurn(msg.requestId, msg.text, msg.attachments || [], Boolean(msg.adoptInPlace));
       sendResponse({ ok: true });
       return false;
     }
@@ -7540,6 +7597,9 @@
         document.getElementById("gb-bridge-stage-styles")?.remove();
         document.getElementById("gb-toggle-build-preview-btn")?.remove();
         document.getElementById("gb-toggle-bridge-ui-btn")?.remove();
+        document.getElementById("gb-header-compact-btn")?.remove();
+        document.getElementById("gb-compact-popover")?.remove();
+        document.getElementById("gb-pending-queue-bar")?.remove();
         document
           .querySelectorAll("[data-gb-stage-mounted]")
           .forEach((el) => el.removeAttribute("data-gb-stage-mounted"));

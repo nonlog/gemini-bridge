@@ -1735,7 +1735,14 @@ export class BridgeOrchestrator {
     }
   }
 
-  _dispatchPromptAndWait(conversationId, promptText, provider = "aistudio", targetTabId = null, attachments = []) {
+  _dispatchPromptAndWait(
+    conversationId,
+    promptText,
+    provider = "aistudio",
+    targetTabId = null,
+    attachments = [],
+    options = {}
+  ) {
     const requestId = "req-" + crypto.randomUUID();
     if (this.activeRun) {
       this.activeRun.requestId = requestId;
@@ -1750,6 +1757,7 @@ export class BridgeOrchestrator {
       const effectiveProvider = provider === "gemini" ? "gemini" : "aistudio";
       const safePrompt = effectiveProvider === "gemini" ? sanitizePromptForGeminiWeb(promptText) : promptText;
       const validAtts = Array.isArray(attachments) && attachments.length > 0 ? attachments : undefined;
+      const adoptInPlace = Boolean(options?.adoptInPlace);
       const entry = {
         resolve,
         reject,
@@ -1758,6 +1766,7 @@ export class BridgeOrchestrator {
         targetTabId: targetTabId || null,
         promptText: safePrompt,
         attachments: validAtts,
+        adoptInPlace,
         dispatched: false,
         retriedAfterMissing: false,
       };
@@ -1767,6 +1776,7 @@ export class BridgeOrchestrator {
         provider: entry.provider,
         ...(targetTabId ? { targetTabId } : {}),
         ...(validAtts ? { attachments: validAtts } : {}),
+        ...(adoptInPlace ? { adoptInPlace: true } : {}),
         requestId,
         text: safePrompt,
       });
@@ -1799,6 +1809,7 @@ export class BridgeOrchestrator {
   }) {
     let promptToSend = promptText;
     let attsToSend = Array.isArray(attachments) ? attachments : [];
+    let adoptRunningTurn = false;
     const maxAttempts = 1 + this.maxAutoHealAttempts;
 
     for (let dispatchAttempt = 1; dispatchAttempt <= maxAttempts; dispatchAttempt++) {
@@ -1808,7 +1819,8 @@ export class BridgeOrchestrator {
           promptToSend,
           provider,
           targetTabId,
-          attsToSend
+          attsToSend,
+          { adoptInPlace: adoptRunningTurn }
         );
       } catch (dispatchErr) {
         const msg = dispatchErr instanceof Error ? dispatchErr.message : String(dispatchErr);
@@ -1866,6 +1878,9 @@ export class BridgeOrchestrator {
               14000
             );
             historyTimedOutOrNotReady = false;
+            if (hist?.busy || hist?.history?.busy) {
+              tabStillBusy = true;
+            }
             const domTurns = Array.isArray(hist?.history?.turns)
               ? hist.history.turns
               : Array.isArray(hist?.turns)
@@ -1964,9 +1979,14 @@ export class BridgeOrchestrator {
           return adoptedFromDom;
         }
         if (tabStillBusy) {
-          await new Promise((r) => setTimeout(r, this.autoHealDelayMs * 2));
+          // Tab is actively thinking/streaming right now! Adopt the in-flight turn in-place WITHOUT touching the composer or queueing "继续"!
+          adoptRunningTurn = true;
+          attsToSend = [];
+          await new Promise((r) => setTimeout(r, this.autoHealDelayMs));
+          continue;
         }
-        // Never double-inject a 10KB @@MCP-RESULT@@ if the user prompt is already at the tail of the DOM!
+        adoptRunningTurn = false;
+        // Never double-inject a 10KB @@MCP-RESULT@@ if the user prompt is already at the tail of an IDLE DOM!
         if (promptAlreadyInDom) {
           promptToSend = "继续";
           attsToSend = [];
