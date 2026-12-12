@@ -98,6 +98,12 @@
   const contentBootedAt = Date.now();
   let mcpHandoffGraceUntil = 0;
   let mcpHandoffGraceTimer = null;
+  let chatTurnsMutationSeq = 0;
+  let cachedAppsTurnNodes = null;
+  let cachedAppsTurnNodesChat = null;
+  let cachedAppsTurnNodesSeq = -1;
+  let cachedAppsTurnNodesAt = 0;
+  let lastUserTypingAt = 0;
 
   function serializeHubRunKey(run) {
     if (!run || typeof run !== "object") return "";
@@ -138,6 +144,7 @@
     if (prevKey !== nextKey || queueChanged) {
       updateFloatingBar();
       syncPendingQueueBar();
+      syncBridgeIsolatedComposer();
       scheduleDomMasking();
     }
   }
@@ -709,22 +716,13 @@
         return explicitAppsModelOverride;
       }
       if (curModelTurns.length > 0) {
-        const lastHdrModel = curModelTurns[curModelTurns.length - 1].querySelector?.(".turn-header .model-name");
-        const hdrCleaned = cleanModelLabel(lastHdrModel ? lastHdrModel.textContent || "" : "");
-        if (hdrCleaned) {
-          cachedAppsModel = hdrCleaned;
-          return hdrCleaned;
-        }
-      }
-      const chat = document.querySelector("ms-code-assistant-chat");
-      if (chat) {
-        const txt = chat.innerText || "";
-        const matches = Array.from(txt.matchAll(/(Gemini\s+[\w.\s-]+?)\s*(?:•\s*)?Ran for\b/gi));
-        if (matches.length > 0) {
-          const last = cleanModelLabel(matches[matches.length - 1][1]);
-          if (last) {
-            cachedAppsModel = last;
-            return last;
+        const floorIdx = Math.max(0, curModelTurns.length - 4);
+        for (let idx = curModelTurns.length - 1; idx >= floorIdx; idx--) {
+          const hdrModel = curModelTurns[idx].querySelector?.(".turn-header .model-name");
+          const hdrCleaned = cleanModelLabel(hdrModel ? hdrModel.textContent || "" : "");
+          if (hdrCleaned) {
+            cachedAppsModel = hdrCleaned;
+            return hdrCleaned;
           }
         }
       }
@@ -818,7 +816,7 @@
       ];
       for (const sel of selectors) {
         for (const el of document.querySelectorAll(sel)) {
-          if (el.closest(".monaco-editor")) continue;
+          if (el.id === "gb-bridge-user-input" || el.closest(".monaco-editor")) continue;
           return el;
         }
       }
@@ -836,11 +834,19 @@
     ];
     for (const sel of chatSelectors) {
       for (const el of document.querySelectorAll(sel)) {
-        if (el.closest(".monaco-editor")) continue;
+        if (el.id === "gb-bridge-user-input" || el.closest(".monaco-editor")) continue;
         return el;
       }
     }
     return null;
+  }
+
+  function findUserComposerInput(mode = detectMode()) {
+    const isolated = document.getElementById("gb-bridge-user-input");
+    if (isolated && isolated.isConnected && !isolated.hidden) {
+      return isolated;
+    }
+    return findComposerInput(mode);
   }
 
   function readInputDraft(input) {
@@ -1076,6 +1082,7 @@
 
     for (const sel of selectors) {
       for (const btn of primaryScope.querySelectorAll(sel)) {
+        if (btn.id === "gb-bridge-send-btn") continue;
         if (!isVisible(btn)) continue;
         if (isButtonShowingStop(btn)) continue;
         if (
@@ -1101,9 +1108,11 @@
     if (mode === "apps") {
       const composerBox = findTightAppsComposerBox(input);
       if (!composerBox) return null;
-      const inputRect = input?.getBoundingClientRect?.() || null;
+      const geomInput = document.getElementById("gb-bridge-user-input") || input;
+      const inputRect = geomInput?.getBoundingClientRect?.() || null;
       const candidates = [];
       for (const btn of composerBox.querySelectorAll("button")) {
+        if (btn.id === "gb-bridge-send-btn") continue;
         if (!isVisible(btn) || isButtonShowingStop(btn)) continue;
         if (
           btn.classList.contains("mode-selector-button") ||
@@ -1167,11 +1176,14 @@
     return null;
   }
 
-  function setComposerText(input, text) {
+  function setComposerText(input, text, options = {}) {
     const normalized = String(text ?? "").replace(/\r\n/g, "\n");
+    const preserveFocus = Boolean(options && options.preserveFocus);
 
     if (input instanceof HTMLTextAreaElement || input instanceof HTMLInputElement) {
-      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+      const proto =
+        input instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
       if (setter) setter.call(input, normalized);
       else input.value = normalized;
 
@@ -1181,7 +1193,9 @@
           : new Event("input", { bubbles: true })
       );
       input.dispatchEvent(new Event("change", { bubbles: true }));
-      input.focus();
+      if (!preserveFocus) {
+        input.focus();
+      }
       return true;
     }
 
@@ -1355,11 +1369,21 @@
 
   function collectAppsTurnNodes(chat) {
     if (!chat) return [];
+    const nowTs = Date.now();
+    if (
+      cachedAppsTurnNodes &&
+      cachedAppsTurnNodesChat === chat &&
+      cachedAppsTurnNodesSeq === chatTurnsMutationSeq &&
+      nowTs - cachedAppsTurnNodesAt < 140
+    ) {
+      return cachedAppsTurnNodes;
+    }
 
+    let result = [];
     // 1) Explicit data-turn-role elements inside Build chat
     const roleTurns = Array.from(chat.querySelectorAll("[data-turn-role]"));
     if (roleTurns.length > 0) {
-      return roleTurns
+      result = roleTurns
         .map((el) => {
           const r = (el.getAttribute("data-turn-role") || "").toLowerCase();
           return {
@@ -1368,46 +1392,49 @@
           };
         })
         .filter((item) => item.el && !isAppsComposerSubtree(item.el));
-    }
-
-    // 2) Collect all .bubble elements in exact DOM order, AND check between consecutive .bubble.user
-    //    anchors (and after the last .bubble.user) for any model response rendered without a .bubble class.
-    const allBubbles = Array.from(chat.querySelectorAll(".bubble")).filter((b) => !isAppsComposerSubtree(b));
-    if (allBubbles.length > 0) {
-      const items = [];
-      const seenModelEls = new Set();
-      for (let i = 0; i < allBubbles.length; i++) {
-        const b = allBubbles[i];
-        const isUser = b.classList.contains("user");
-        if (isUser) {
-          items.push({ role: "user", el: b });
-        } else {
-          // Promote inner assistant .bubble to enclosing div.turn so sibling .turn-header ("Ran for Xs")
-          // and <ms-expandable-turn> ("Thought for Xs") inside the same turn are included!
-          const hostTurn = b.closest(".turn:not(.input)");
-          const modelEl = hostTurn && !hostTurn.querySelector(".bubble.user") ? hostTurn : b;
-          if (!seenModelEls.has(modelEl)) {
-            seenModelEls.add(modelEl);
-            items.push({ role: "assistant", el: modelEl });
+    } else {
+      // 2) Collect all .bubble elements in exact DOM order, AND check the tail .bubble.user anchors
+      //    for any active model response rendered without a .bubble class yet.
+      const allBubbles = Array.from(chat.querySelectorAll(".bubble")).filter((b) => !isAppsComposerSubtree(b));
+      if (allBubbles.length > 0) {
+        const items = [];
+        const seenModelEls = new Set();
+        const tailCheckFloor = Math.max(0, allBubbles.length - 3);
+        for (let i = 0; i < allBubbles.length; i++) {
+          const b = allBubbles[i];
+          const isUser = b.classList.contains("user");
+          if (isUser) {
+            items.push({ role: "user", el: b });
+          } else {
+            const hostTurn = b.closest(".turn:not(.input)");
+            const modelEl = hostTurn && !hostTurn.querySelector(".bubble.user") ? hostTurn : b;
+            if (!seenModelEls.has(modelEl)) {
+              seenModelEls.add(modelEl);
+              items.push({ role: "assistant", el: modelEl });
+            }
           }
-        }
 
-        if (isUser) {
-          const nextBubble = allBubbles[i + 1] || null;
-          const nextIsModelBubble = nextBubble && !nextBubble.classList.contains("user");
-          if (!nextIsModelBubble) {
-            const unbubbled = findTrailingUnbubbledModelTurn(chat, b, nextBubble);
-            if (unbubbled && !seenModelEls.has(unbubbled)) {
-              seenModelEls.add(unbubbled);
-              items.push({ role: "assistant", el: unbubbled });
+          if (isUser && i >= tailCheckFloor) {
+            const nextBubble = allBubbles[i + 1] || null;
+            const nextIsModelBubble = nextBubble && !nextBubble.classList.contains("user");
+            if (!nextIsModelBubble) {
+              const unbubbled = findTrailingUnbubbledModelTurn(chat, b, nextBubble);
+              if (unbubbled && !seenModelEls.has(unbubbled)) {
+                seenModelEls.add(unbubbled);
+                items.push({ role: "assistant", el: unbubbled });
+              }
             }
           }
         }
+        result = items;
       }
-      return items;
     }
 
-    return [];
+    cachedAppsTurnNodes = result;
+    cachedAppsTurnNodesChat = chat;
+    cachedAppsTurnNodesSeq = chatTurnsMutationSeq;
+    cachedAppsTurnNodesAt = nowTs;
+    return result;
   }
 
   function getModelTurnElements(mode = detectMode()) {
@@ -1417,8 +1444,17 @@
       const nodes = collectAppsTurnNodes(chat)
         .filter((item) => item.role === "assistant")
         .map((item) => item.el);
-      // Deduplicate nested elements
-      return nodes.filter((el, idx) => !nodes.some((other, j) => j !== idx && other.contains(el)));
+      if (nodes.length <= 1) return nodes;
+      // O(N) parent-walk deduplication instead of O(N^2) .contains() matrix
+      const nodeSet = new Set(nodes);
+      return nodes.filter((el) => {
+        let p = el.parentElement;
+        while (p && p !== chat) {
+          if (nodeSet.has(p)) return false;
+          p = p.parentElement;
+        }
+        return true;
+      });
     }
 
     return Array.from(document.querySelectorAll("[data-turn-role]")).filter((el) => {
@@ -2775,6 +2811,110 @@
         color: #f28b82 !important;
         border-color: rgba(242, 139, 130, 0.25) !important;
       }
+      [data-gb-isolated-input-wrap="1"] {
+        position: relative !important;
+      }
+      textarea[data-gb-hidden-native-input="1"] {
+        position: absolute !important;
+        left: 0 !important;
+        bottom: 0 !important;
+        width: 1px !important;
+        height: 1px !important;
+        min-height: 0 !important;
+        max-height: 1px !important;
+        padding: 0 !important;
+        margin: 0 !important;
+        border: 0 !important;
+        opacity: 0 !important;
+        pointer-events: none !important;
+        overflow: hidden !important;
+        resize: none !important;
+        clip-path: inset(50%) !important;
+        z-index: -1 !important;
+      }
+      #gb-bridge-user-input {
+        display: block !important;
+        width: 100% !important;
+        min-height: 26px;
+        max-height: 220px;
+        margin: 0 !important;
+        border: none !important;
+        outline: none !important;
+        box-shadow: none !important;
+        background: transparent !important;
+        color: inherit !important;
+        caret-color: currentColor !important;
+        font-family: 'Google Sans Text', 'Google Sans', Roboto, system-ui, sans-serif;
+        font-size: 14px;
+        line-height: 1.5;
+        resize: none !important;
+        overflow-y: hidden;
+        box-sizing: border-box !important;
+      }
+      #gb-bridge-user-input::placeholder {
+        color: rgba(154, 160, 166, 0.78);
+      }
+      html[data-gb-theme="light"] #gb-bridge-user-input::placeholder {
+        color: rgba(95, 99, 104, 0.78);
+      }
+      button[data-gb-hide-idle-send="1"] {
+        opacity: 0 !important;
+        pointer-events: none !important;
+        position: absolute !important;
+        width: 1px !important;
+        height: 1px !important;
+        padding: 0 !important;
+        margin: 0 !important;
+        overflow: hidden !important;
+      }
+      #gb-bridge-send-btn {
+        display: inline-flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        gap: 4px !important;
+        height: 34px !important;
+        min-width: 34px !important;
+        padding: 0 !important;
+        margin: 0 2px !important;
+        border-radius: 999px !important;
+        border: none !important;
+        background: #e3e3e3 !important;
+        color: #131314 !important;
+        font-family: 'Google Sans Text', Roboto, system-ui, sans-serif !important;
+        font-size: 12px !important;
+        font-weight: 600 !important;
+        cursor: pointer !important;
+        flex-shrink: 0 !important;
+        transition: transform 0.12s ease, opacity 0.12s ease, background 0.15s ease !important;
+      }
+      #gb-bridge-send-btn[hidden] {
+        display: none !important;
+      }
+      html[data-gb-theme="light"] #gb-bridge-send-btn {
+        background: #1f1f1f !important;
+        color: #ffffff !important;
+      }
+      #gb-bridge-send-btn.is-steer {
+        padding: 0 11px !important;
+        height: 30px !important;
+        background: rgba(138, 180, 248, 0.18) !important;
+        color: #8ab4f8 !important;
+        border: 1px solid rgba(138, 180, 248, 0.4) !important;
+      }
+      html[data-gb-theme="light"] #gb-bridge-send-btn.is-steer {
+        background: rgba(26, 115, 232, 0.12) !important;
+        color: #1a73e8 !important;
+        border: 1px solid rgba(26, 115, 232, 0.35) !important;
+      }
+      #gb-bridge-send-btn:hover {
+        opacity: 0.92 !important;
+      }
+      #gb-bridge-send-btn svg {
+        width: 18px !important;
+        height: 18px !important;
+        fill: currentColor !important;
+        display: block !important;
+      }
     `;
     if (st.textContent !== cssText) st.textContent = cssText;
   }
@@ -3082,7 +3222,7 @@
   // while keeping raw Angular DOM 100% intact and unmutated underneath.
   // =========================================================================
   const GB_CHEVRON_SVG = `<span class="gb-tw-chevron"><svg viewBox="0 0 24 24"><path d="M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"/></svg></span>`;
-  const GB_GEMINI_SPINNER_SVG = `<span class="gb-gemini-spinner" aria-hidden="true"><svg viewBox="0 0 24 24"><g class="gb-gemini-spinner-ring"><path d="M12 2.4 A9.6 9.6 0 0 1 21.45 10.33" stroke="#4285f4" /><path d="M21.45 10.33 A9.6 9.6 0 0 1 17.51 19.86" stroke="#34a853" /><path d="M17.51 19.86 A9.6 9.6 0 0 1 7.2 20.31" stroke="#ea4335" /></g><path class="gb-gemini-spinner-spark" d="M12 6.5c.35 2.9 2.6 5.15 5.5 5.5-2.9.35-5.15 2.6-5.5 5.5-.35-2.9-2.6-5.15-5.5-5.5 2.9-.35 5.15-2.6 5.5-5.5z"/></svg></span>`;
+  const GB_GEMINI_SPINNER_SVG = `<span class="gb-gemini-spinner" aria-hidden="true"><svg class="gb-gemini-spinner-ring-svg" viewBox="0 0 24 24"><path d="M12 2.4 A9.6 9.6 0 0 1 21.45 10.33" stroke="#4285f4" /><path d="M21.45 10.33 A9.6 9.6 0 0 1 17.51 19.86" stroke="#34a853" /><path d="M17.51 19.86 A9.6 9.6 0 0 1 7.2 20.31" stroke="#ea4335" /></svg><svg class="gb-gemini-spinner-spark-svg" viewBox="0 0 24 24"><path class="gb-gemini-spinner-spark" d="M12 6.5c.35 2.9 2.6 5.15 5.5 5.5-2.9.35-5.15 2.6-5.5 5.5-.35-2.9-2.6-5.15-5.5-5.5 2.9-.35 5.15-2.6 5.5-5.5z"/></svg></span>`;
   const GB_STEP_CAT_SVGS = {
     bash: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 14H4V8h16v10zm-13-1.41L8.41 18l4.59-4.59L8.41 8.83 7 10.24l3.17 3.17L7 16.59zM13 15h5v2h-5v-2z"/></svg>`,
     search: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>`,
@@ -3501,24 +3641,29 @@
         user-select: none;
       }
       #gb-bridge-chat-stage .gb-gemini-spinner {
+        position: relative;
         width: 22px;
         height: 22px;
         display: inline-flex;
         align-items: center;
         justify-content: center;
         flex-shrink: 0;
+        contain: layout style;
       }
       #gb-bridge-chat-stage .gb-gemini-spinner svg {
+        position: absolute;
+        inset: 0;
         width: 22px;
         height: 22px;
         display: block;
         overflow: visible;
       }
-      #gb-bridge-chat-stage .gb-gemini-spinner-ring {
-        transform-origin: 12px 12px;
-        animation: gbGeminiArcSpin 1.15s linear infinite;
+      #gb-bridge-chat-stage .gb-gemini-spinner-ring-svg {
+        transform-origin: 50% 50%;
+        will-change: transform;
+        animation: gbGeminiArcSpin 1.05s linear infinite;
       }
-      #gb-bridge-chat-stage .gb-gemini-spinner-ring path {
+      #gb-bridge-chat-stage .gb-gemini-spinner-ring-svg path {
         fill: none;
         stroke-width: 2.2;
         stroke-linecap: round;
@@ -3527,6 +3672,7 @@
         fill: #4285f4;
       }
       @keyframes gbGeminiArcSpin {
+        from { transform: rotate(0deg); }
         to { transform: rotate(360deg); }
       }
       #gb-bridge-chat-stage .gb-live-thinking-verb {
@@ -5691,7 +5837,293 @@
         dockEl.setAttribute("data-gb-composer-dock", "1");
       }
       syncPendingQueueBar(mode, dockEl);
+      syncBridgeIsolatedComposer(mode);
     } catch (_) {}
+  }
+
+  function autoResizeIsolatedUserInput(el) {
+    if (!el) return;
+    try {
+      el.style.height = "auto";
+      const sh = Number(el.scrollHeight) || 0;
+      const nextH = Math.min(220, Math.max(26, sh));
+      el.style.height = `${nextH}px`;
+      el.style.overflowY = sh > 220 ? "auto" : "hidden";
+    } catch (_) {}
+  }
+
+  function clearIdleHiddenNativeSendButtons() {
+    document.querySelectorAll("button[data-gb-hide-idle-send]").forEach((btn) => {
+      btn.removeAttribute("data-gb-hide-idle-send");
+    });
+  }
+
+  function teardownBridgeIsolatedComposer() {
+    try {
+      const existingUser = document.getElementById("gb-bridge-user-input");
+      const mode = detectMode();
+      const nativeInput = findComposerInput(mode);
+      if (existingUser) {
+        const leftover = String(existingUser.value || "");
+        const hadFocus = document.activeElement === existingUser;
+        existingUser.remove();
+        if (nativeInput) {
+          nativeInput.removeAttribute("data-gb-hidden-native-input");
+          if (nativeInput.hasAttribute("data-gb-orig-tabindex")) {
+            const origTi = nativeInput.getAttribute("data-gb-orig-tabindex") || "";
+            nativeInput.removeAttribute("data-gb-orig-tabindex");
+            if (origTi) nativeInput.setAttribute("tabindex", origTi);
+            else nativeInput.removeAttribute("tabindex");
+          } else {
+            nativeInput.removeAttribute("tabindex");
+          }
+          if (leftover.trim() && !readInputDraft(nativeInput).trim()) {
+            setComposerText(nativeInput, leftover, { preserveFocus: !hadFocus });
+          } else if (hadFocus) {
+            nativeInput.focus();
+          }
+        }
+      }
+      document.querySelectorAll("textarea[data-gb-hidden-native-input]").forEach((el) => {
+        el.removeAttribute("data-gb-hidden-native-input");
+      });
+      document.querySelectorAll("[data-gb-isolated-input-wrap]").forEach((el) => {
+        el.removeAttribute("data-gb-isolated-input-wrap");
+      });
+      clearIdleHiddenNativeSendButtons();
+      document.getElementById("gb-bridge-send-btn")?.remove();
+    } catch (_) {}
+  }
+
+  function syncBridgeSendButtonState(mode, nativeInput, userInput) {
+    try {
+      const hasDraft = Boolean(userInput && String(userInput.value || "").trim());
+      const isBusy = Boolean(activeRun || (wsConnected && hubActiveRun) || isNativePageGenerating(mode));
+      const stopBtn = hasStopControl(mode);
+      const nativeSendBtn = stopBtn ? null : findSendButton(mode);
+      const anchorBtn = stopBtn || nativeSendBtn;
+
+      let bridgeBtn = document.getElementById("gb-bridge-send-btn");
+      if (!anchorBtn || !anchorBtn.parentElement) {
+        clearIdleHiddenNativeSendButtons();
+        if (bridgeBtn) bridgeBtn.hidden = true;
+        return;
+      }
+
+      if (!bridgeBtn) {
+        bridgeBtn = document.createElement("button");
+        bridgeBtn.id = "gb-bridge-send-btn";
+        bridgeBtn.type = "button";
+        bridgeBtn.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          triggerOnDemandMcpSubmit();
+        });
+      }
+      if (bridgeBtn.parentElement !== anchorBtn.parentElement || bridgeBtn.nextElementSibling !== anchorBtn) {
+        anchorBtn.parentElement.insertBefore(bridgeBtn, anchorBtn);
+      }
+
+      document.querySelectorAll("button[data-gb-hide-idle-send]").forEach((btn) => {
+        if (btn !== nativeSendBtn || isBusy || !hasDraft) {
+          btn.removeAttribute("data-gb-hide-idle-send");
+        }
+      });
+
+      if (!hasDraft) {
+        bridgeBtn.hidden = true;
+        return;
+      }
+
+      if (isBusy) {
+        if (bridgeBtn.getAttribute("data-gb-btn-mode") !== "steer") {
+          bridgeBtn.setAttribute("data-gb-btn-mode", "steer");
+          bridgeBtn.classList.add("is-steer");
+          bridgeBtn.setAttribute("aria-label", "Steer active run");
+          bridgeBtn.title = "当前步结束后立即注入改向指令（可在上方队列栏切换为 Queue 或立即打断）";
+          bridgeBtn.textContent = "⚡ Steer";
+        }
+        bridgeBtn.hidden = false;
+      } else {
+        if (nativeSendBtn && !isButtonShowingStop(nativeSendBtn)) {
+          nativeSendBtn.setAttribute("data-gb-hide-idle-send", "1");
+        }
+        if (bridgeBtn.getAttribute("data-gb-btn-mode") !== "send") {
+          bridgeBtn.setAttribute("data-gb-btn-mode", "send");
+          bridgeBtn.classList.remove("is-steer");
+          bridgeBtn.setAttribute("aria-label", "Send via MCP Bridge");
+          bridgeBtn.title = "通过 MCP Bridge 发送 (Enter)";
+          setStageTrustedHtml(
+            bridgeBtn,
+            `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12l1.41 1.41L11 7.83V20h2V7.83l5.58 5.59L20 12l-8-8-8 8z"/></svg>`
+          );
+        }
+        bridgeBtn.hidden = false;
+      }
+    } catch (_) {}
+  }
+
+  function syncBridgeIsolatedComposer(explicitMode = "") {
+    try {
+      const mode = explicitMode || detectMode();
+      const nativeInput = findComposerInput(mode);
+      const shouldIsolate = Boolean(
+        directIntercept &&
+          wsConnected &&
+          (mode === "apps" || mode === "chat") &&
+          nativeInput instanceof HTMLTextAreaElement &&
+          nativeInput.parentElement
+      );
+      if (!shouldIsolate) {
+        if (document.getElementById("gb-bridge-user-input") || document.getElementById("gb-bridge-send-btn")) {
+          teardownBridgeIsolatedComposer();
+        }
+        return null;
+      }
+
+      const wrap = nativeInput.parentElement;
+      if (wrap.getAttribute("data-gb-isolated-input-wrap") !== "1") {
+        wrap.setAttribute("data-gb-isolated-input-wrap", "1");
+      }
+
+      let userInput = document.getElementById("gb-bridge-user-input");
+      const isFirstMount = !userInput;
+      let copiedStyles = null;
+      if (isFirstMount && nativeInput.getAttribute("data-gb-hidden-native-input") !== "1") {
+        try {
+          const cs = window.getComputedStyle(nativeInput);
+          copiedStyles = {
+            fontFamily: cs.fontFamily || "",
+            fontSize: cs.fontSize || "",
+            lineHeight: cs.lineHeight || "",
+            paddingTop: cs.paddingTop || "",
+            paddingRight: cs.paddingRight || "",
+            paddingBottom: cs.paddingBottom || "",
+            paddingLeft: cs.paddingLeft || "",
+          };
+        } catch (_) {}
+      }
+
+      if (!userInput) {
+        userInput = document.createElement("textarea");
+        userInput.id = "gb-bridge-user-input";
+        userInput.rows = 1;
+        userInput.spellcheck = true;
+        userInput.setAttribute("autocomplete", "off");
+        if (copiedStyles) {
+          if (copiedStyles.fontFamily) userInput.style.fontFamily = copiedStyles.fontFamily;
+          if (copiedStyles.fontSize && copiedStyles.fontSize !== "0px") userInput.style.fontSize = copiedStyles.fontSize;
+          if (copiedStyles.lineHeight && copiedStyles.lineHeight !== "0px") userInput.style.lineHeight = copiedStyles.lineHeight;
+          if (copiedStyles.paddingTop) userInput.style.paddingTop = copiedStyles.paddingTop;
+          if (copiedStyles.paddingRight) userInput.style.paddingRight = copiedStyles.paddingRight;
+          if (copiedStyles.paddingBottom) userInput.style.paddingBottom = copiedStyles.paddingBottom;
+          if (copiedStyles.paddingLeft) userInput.style.paddingLeft = copiedStyles.paddingLeft;
+        }
+        const onUserEdit = () => {
+          lastUserTypingAt = Date.now();
+          autoResizeIsolatedUserInput(userInput);
+          syncBridgeSendButtonState(detectMode(), findComposerInput(), userInput);
+        };
+        userInput.addEventListener("input", onUserEdit);
+        userInput.addEventListener("compositionstart", () => {
+          lastUserTypingAt = Date.now();
+        });
+        userInput.addEventListener("compositionupdate", () => {
+          lastUserTypingAt = Date.now();
+        });
+        userInput.addEventListener("compositionend", onUserEdit);
+        userInput.addEventListener("paste", (ev) => {
+          const dt = ev.clipboardData;
+          if (!dt) return;
+          const files = [];
+          if (dt.files && dt.files.length > 0) {
+            for (const f of Array.from(dt.files)) files.push(f);
+          } else if (dt.items && dt.items.length > 0) {
+            for (const item of Array.from(dt.items)) {
+              if (item.kind === "file") {
+                const f = item.getAsFile?.();
+                if (f) files.push(f);
+              }
+            }
+          }
+          if (files.length === 0) return;
+          Promise.all(
+            files.map(
+              (file) =>
+                new Promise((resolve) => {
+                  const reader = new FileReader();
+                  reader.onload = () =>
+                    resolve({
+                      name: file.name || `pasted-${Date.now()}.png`,
+                      mimeType: file.type || "application/octet-stream",
+                      dataUrl: String(reader.result || ""),
+                    });
+                  reader.onerror = () => resolve(null);
+                  reader.readAsDataURL(file);
+                })
+            )
+          ).then((attList) => {
+            const valid = attList.filter((a) => a && a.dataUrl);
+            if (valid.length > 0) {
+              attachFilesInMainWorld(valid);
+            }
+          });
+        });
+      }
+
+      if (userInput.parentElement !== wrap || userInput.nextElementSibling !== nativeInput) {
+        wrap.insertBefore(userInput, nativeInput);
+      }
+
+      const ph =
+        nativeInput.getAttribute("placeholder") ||
+        nativeInput.getAttribute("aria-label") ||
+        "Make changes, add new features, ask for anything";
+      if (userInput.getAttribute("placeholder") !== ph) {
+        userInput.setAttribute("placeholder", ph);
+      }
+      const ariaLbl = nativeInput.getAttribute("aria-label") || ph;
+      if (userInput.getAttribute("aria-label") !== ariaLbl) {
+        userInput.setAttribute("aria-label", ariaLbl);
+      }
+
+      if (isFirstMount && !isProgrammaticSubmit && !activeRun) {
+        const preText = String(nativeInput.value || "");
+        if (preText.trim() && !BRIDGE_MARKER_RE.test(preText)) {
+          const nativeHadFocus = document.activeElement === nativeInput;
+          userInput.value = preText;
+          setComposerText(nativeInput, "", { preserveFocus: true });
+          if (nativeHadFocus) {
+            userInput.focus();
+          }
+        }
+      }
+
+      if (nativeInput.getAttribute("data-gb-hidden-native-input") !== "1") {
+        if (!nativeInput.hasAttribute("data-gb-orig-tabindex")) {
+          nativeInput.setAttribute("data-gb-orig-tabindex", nativeInput.getAttribute("tabindex") || "");
+        }
+        nativeInput.setAttribute("tabindex", "-1");
+        nativeInput.setAttribute("data-gb-hidden-native-input", "1");
+      }
+
+      if (nativeInput.getAttribute("data-gb-focus-guard") !== "1") {
+        nativeInput.setAttribute("data-gb-focus-guard", "1");
+        nativeInput.addEventListener("focus", () => {
+          if (isProgrammaticSubmit) return;
+          const ui = document.getElementById("gb-bridge-user-input");
+          if (ui && ui.isConnected && !ui.hidden) {
+            ui.focus();
+          }
+        });
+      }
+
+      autoResizeIsolatedUserInput(userInput);
+      syncBridgeSendButtonState(mode, nativeInput, userInput);
+      return userInput;
+    } catch (_) {
+      return null;
+    }
   }
 
   function sendQueueManageAction(action, item) {
@@ -5710,9 +6142,11 @@
           }
           if (action === "remove") {
             const mode = detectMode();
-            const inp = findComposerInput(mode);
+            const inp = findUserComposerInput(mode);
             if (inp && item.text && !readInputDraft(inp).trim()) {
               setComposerText(inp, item.text);
+              autoResizeIsolatedUserInput(inp);
+              syncBridgeIsolatedComposer(mode);
               inp.focus();
             }
             showBridgeToast("已撤回消息并填回输入框", "info");
@@ -5949,7 +6383,30 @@
               liveStageTickTimer = null;
               return;
             }
-            if (!document.hidden) syncBridgeChatStage();
+            if (document.hidden) return;
+            const stg = document.getElementById("gb-bridge-chat-stage");
+            if (!stg || stg.hidden) return;
+            const timers = stg.querySelectorAll(".gb-tw-live-timer");
+            const timerEl = timers.length > 0 ? timers[timers.length - 1] : null;
+            if (!timerEl) return;
+            const curMode = detectMode();
+            const curHubRun = wsConnected && hubActiveRun ? hubActiveRun : null;
+            const liveMeta = detectNativeLiveThinkingMeta(curMode);
+            const startedAt = activeRun?.startedAt || curHubRun?.startedAt || liveTurnStartedAt || Date.now();
+            const elapsedStr =
+              liveMeta?.runningText ||
+              `Running for ${fmtStageWorkDuration(Math.max(1000, Date.now() - startedAt))}`;
+            const nextTimerText = `· ${elapsedStr}`;
+            if (timerEl.textContent !== nextTimerText) {
+              timerEl.textContent = nextTimerText;
+            }
+            if (liveMeta?.statusVerb) {
+              const verbs = stg.querySelectorAll(".gb-live-thinking-verb");
+              const verbEl = verbs.length > 0 ? verbs[verbs.length - 1] : null;
+              if (verbEl && verbEl.textContent !== liveMeta.statusVerb) {
+                verbEl.textContent = liveMeta.statusVerb;
+              }
+            }
           }, 500);
         }
       } else {
@@ -5995,6 +6452,9 @@
         }
 
         if (article.getAttribute("data-turn-sig") !== sig) {
+          const prevLiveSpinner = isLiveTurn
+            ? article.querySelector(".gb-live-thinking-row .gb-gemini-spinner")
+            : null;
           const innerHtml = renderStageTurnInnerHtml(turn, idx, isLiveTurn, defaultModel, {
             isLastTurn: idx === lastTurnIdx,
             tokenCount: tok.tokenCount,
@@ -6004,6 +6464,12 @@
             hubActiveRun: activeHubRun,
           });
           setStageTrustedHtml(article, innerHtml);
+          if (prevLiveSpinner) {
+            const nextLiveSpinner = article.querySelector(".gb-live-thinking-row .gb-gemini-spinner");
+            if (nextLiveSpinner) {
+              nextLiveSpinner.replaceWith(prevLiveSpinner);
+            }
+          }
           article.setAttribute("data-turn-sig", sig);
           if (isLiveTurn) didMutateLive = true;
         } else if (isLiveTurn) {
@@ -6041,30 +6507,53 @@
     if (!node) return false;
     const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
     if (!el || typeof el.closest !== "function") return false;
-      return Boolean(
-        el.id === "gb-bridge-chat-stage" ||
-          el.id === "gb-bridge-stage-styles" ||
-          el.id === "gb-mcp-fold-styles" ||
-          el.id === "mcp-bridge-transient-toast" ||
-          el.id === "gb-toggle-build-preview-btn" ||
-          el.id === "gb-toggle-bridge-ui-btn" ||
-          el.id === "gb-header-compact-btn" ||
-          el.id === "gb-compact-popover" ||
-          el.id === "gb-pending-queue-bar" ||
-          el.closest(
-            "#gb-bridge-chat-stage, [data-mcp-bridge-mask='1'], #mcp-bridge-transient-toast, #gb-toggle-build-preview-btn, #gb-toggle-bridge-ui-btn, #gb-header-compact-btn, #gb-compact-popover, #gb-pending-queue-bar"
-          )
-      );
+    return Boolean(
+      el.id === "gb-bridge-chat-stage" ||
+        el.id === "gb-bridge-stage-styles" ||
+        el.id === "gb-mcp-fold-styles" ||
+        el.id === "mcp-bridge-transient-toast" ||
+        el.id === "gb-toggle-build-preview-btn" ||
+        el.id === "gb-toggle-bridge-ui-btn" ||
+        el.id === "gb-header-compact-btn" ||
+        el.id === "gb-compact-popover" ||
+        el.id === "gb-pending-queue-bar" ||
+        el.id === "gb-bridge-user-input" ||
+        el.id === "gb-bridge-send-btn" ||
+        el.closest(
+          "#gb-bridge-chat-stage, [data-mcp-bridge-mask='1'], #mcp-bridge-transient-toast, #gb-toggle-build-preview-btn, #gb-toggle-bridge-ui-btn, #gb-header-compact-btn, #gb-compact-popover, #gb-pending-queue-bar, #gb-bridge-user-input, #gb-bridge-send-btn"
+        )
+    );
+  }
+
+  function isIgnoredNonChatMutationTarget(node) {
+    if (!node) return false;
+    const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+    if (!el || typeof el.closest !== "function") return false;
+    return Boolean(
+      el.closest(
+        ".monaco-editor, ms-code-editor, ms-applet-preview, mat-tooltip-component, .mdc-tooltip, .mat-ripple-element, [data-gb-isolated-input-wrap='1']"
+      )
+    );
   }
 
   function isExternalDomMutation(records) {
+    let sawRelevant = false;
     for (const r of records) {
-      if (isBridgeInjectedNode(r.target)) continue;
+      if (isBridgeInjectedNode(r.target) || isIgnoredNonChatMutationTarget(r.target)) continue;
       const changed = [...Array.from(r.addedNodes || []), ...Array.from(r.removedNodes || [])];
-      if (changed.length > 0 && changed.every(isBridgeInjectedNode)) continue;
-      return true;
+      if (
+        changed.length > 0 &&
+        changed.every((n) => isBridgeInjectedNode(n) || isIgnoredNonChatMutationTarget(n))
+      ) {
+        continue;
+      }
+      sawRelevant = true;
+      break;
     }
-    return false;
+    if (sawRelevant) {
+      chatTurnsMutationSeq += 1;
+    }
+    return sawRelevant;
   }
 
   function scheduleDomMasking() {
@@ -6080,6 +6569,7 @@
         return;
       }
       ensureBuildHeaderToggleButton();
+      syncBridgeIsolatedComposer();
       if (bridgeChatUi) {
         syncBridgeChatStage();
       } else {
@@ -6093,6 +6583,7 @@
     document.getElementById("gemini-bridge-mcp-pill-host")?.remove();
     ensureBridgeMaskStyles();
     ensureBuildHeaderToggleButton();
+    syncBridgeIsolatedComposer();
     scheduleDomMasking();
     if (!foldObserver && document.body) {
       foldObserver = new MutationObserver((records) => {
@@ -6184,7 +6675,7 @@
       return { ok: false, error: "Dispatch already in progress." };
     }
     const mode = detectMode();
-    const input = findComposerInput(mode);
+    const input = findUserComposerInput(mode);
     if (!input && !overrideText) {
       showBridgeToast("No AI Studio prompt input found on this page.", "warn");
       return { ok: false, error: "No AI Studio prompt input found on this page." };
@@ -6210,6 +6701,8 @@
     const clearedFromComposer = Boolean(!overrideText && input);
     if (clearedFromComposer) {
       setComposerText(input, "");
+      autoResizeIsolatedUserInput(input);
+      syncBridgeIsolatedComposer(mode);
     }
     if (bridgeChatUi && lastNativeUserDraft) {
       syncBridgeChatStage();
@@ -6240,8 +6733,11 @@
             nativeDispatchPending = false;
             if (chrome.runtime.lastError || !ack || !ack.ok) {
               lastNativeUserDraft = "";
-              if (clearedFromComposer && input && !readInputDraft(input).trim()) {
-                setComposerText(input, draft);
+              const restoreTarget = findUserComposerInput(mode) || input;
+              if (clearedFromComposer && restoreTarget && !readInputDraft(restoreTarget).trim()) {
+                setComposerText(restoreTarget, draft);
+                autoResizeIsolatedUserInput(restoreTarget);
+                syncBridgeIsolatedComposer(mode);
               }
               if (bridgeChatUi) syncBridgeChatStage();
               const errMsg =
@@ -6286,13 +6782,15 @@
       cleanupInstance();
       return;
     }
-    if (!ev.isTrusted || isProgrammaticSubmit || ev.isComposing || ev.keyCode === 229) return;
-    if (ev.key !== "Enter") return;
+    if (!ev.isTrusted || isProgrammaticSubmit) return;
     const target = ev.target instanceof Element ? ev.target : null;
     if (!target || target.closest(".monaco-editor")) return;
     const mode = detectMode();
-    const input = findComposerInput(mode);
+    const input = findUserComposerInput(mode);
     if (!input || (target !== input && !input.contains(target))) return;
+    lastUserTypingAt = Date.now();
+    if (ev.isComposing || ev.keyCode === 229) return;
+    if (ev.key !== "Enter") return;
 
     const isAltEnter = ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey;
     const isPlainEnter = !ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey;
@@ -6320,11 +6818,11 @@
     if (!ev.isTrusted || isProgrammaticSubmit || !directIntercept || !wsConnected) return;
     if (ev.button !== 0) return;
     const target = ev.target instanceof Element ? ev.target : null;
-    if (!target) return;
+    if (!target || target.closest("#gb-bridge-send-btn")) return;
     const mode = detectMode();
     const sendBtn = findSendButton(mode);
     if (!sendBtn || (target !== sendBtn && !sendBtn.contains(target))) return;
-    const input = findComposerInput(mode);
+    const input = findUserComposerInput(mode);
     if (!input) return;
     const draft = readInputDraft(input).trim();
     if (!draft || BRIDGE_MARKER_RE.test(draft)) return;
@@ -6767,24 +7265,27 @@
       document.documentElement?.removeAttribute("data-bridge-rpc-error");
       latestRpcError = null;
 
+      const isolatedInputActive = Boolean(document.getElementById("gb-bridge-user-input")?.isConnected);
       const submittedNativeDraft = String(lastNativeUserDraft || "").trim();
-      const savedUserDraft = (() => {
-        try {
-          const cur = readInputDraft(input);
-          const curTrim = String(cur || "").trim();
-          const outboundTrim = String(text || "").trim();
-          if (
-            curTrim &&
-            curTrim !== outboundTrim &&
-            curTrim !== submittedNativeDraft &&
-            !outboundTrim.includes(curTrim) &&
-            !/@@MCP-(?:CALL|RESULT)@@/i.test(curTrim)
-          ) {
-            return cur;
-          }
-        } catch (_) {}
-        return "";
-      })();
+      const savedUserDraft = isolatedInputActive
+        ? ""
+        : (() => {
+            try {
+              const cur = readInputDraft(input);
+              const curTrim = String(cur || "").trim();
+              const outboundTrim = String(text || "").trim();
+              if (
+                curTrim &&
+                curTrim !== outboundTrim &&
+                curTrim !== submittedNativeDraft &&
+                !outboundTrim.includes(curTrim) &&
+                !/@@MCP-(?:CALL|RESULT)@@/i.test(curTrim)
+              ) {
+                return cur;
+              }
+            } catch (_) {}
+            return "";
+          })();
 
       isProgrammaticSubmit = true;
       let abortRpcErr = null;
@@ -6819,10 +7320,10 @@
           if (curMode === "apps") {
             await dismissAppsPromoDialogIfAny();
           }
-          setComposerText(targetInput, text);
+          setComposerText(targetInput, text, { preserveFocus: isolatedInputActive });
           await sleep(180);
           if (isNativePageGenerating(curMode)) {
-            setComposerText(targetInput, savedUserDraft);
+            setComposerText(targetInput, savedUserDraft, { preserveFocus: isolatedInputActive });
             return false;
           }
 
@@ -6831,7 +7332,7 @@
           const submitStart = Date.now();
           while (Date.now() - submitStart < maxSendWaitMs) {
             if (isNativePageGenerating(curMode)) {
-              setComposerText(targetInput, savedUserDraft);
+              setComposerText(targetInput, savedUserDraft, { preserveFocus: isolatedInputActive });
               return false;
             }
             const btn = findSendButton(curMode);
@@ -6844,7 +7345,7 @@
           }
           if (!clicked) {
             if (isNativePageGenerating(curMode)) {
-              setComposerText(targetInput, savedUserDraft);
+              setComposerText(targetInput, savedUserDraft, { preserveFocus: isolatedInputActive });
               return false;
             }
             triggerKeyboardSubmit(targetInput, curMode);
@@ -6899,7 +7400,9 @@
           }
           const retryInput = findComposerInput(detectMode());
           if (retryInput && readInputDraft(retryInput).trim() !== "") {
-            retryInput.focus();
+            if (!isolatedInputActive) {
+              retryInput.focus();
+            }
             await sleep(140);
             await attemptSubmitOnce(retryInput);
           } else {
@@ -6911,21 +7414,29 @@
           try {
             const liveInp = findComposerInput(detectMode()) || input;
             if (liveInp && !readInputDraft(liveInp).trim()) {
-              setComposerText(liveInp, savedUserDraft);
+              setComposerText(liveInp, savedUserDraft, { preserveFocus: isolatedInputActive });
             }
           } catch (_) {}
         }
         setTimeout(() => {
           isProgrammaticSubmit = false;
+          syncBridgeIsolatedComposer();
           scheduleDomMasking();
         }, 150);
       }
 
       if (abortRpcErr) {
         if (activeRun === runState) activeRun = null;
-        const liveInput = findComposerInput(detectMode());
-        if (lastNativeUserDraft && liveInput && BRIDGE_MARKER_RE.test(readInputDraft(liveInput))) {
-          setComposerText(liveInput, lastNativeUserDraft);
+        const curMode = detectMode();
+        const liveInput = findComposerInput(curMode);
+        if (liveInput && BRIDGE_MARKER_RE.test(readInputDraft(liveInput))) {
+          setComposerText(liveInput, "", { preserveFocus: true });
+        }
+        const restoreUserBox = findUserComposerInput(curMode);
+        if (lastNativeUserDraft && restoreUserBox && !readInputDraft(restoreUserBox).trim()) {
+          setComposerText(restoreUserBox, lastNativeUserDraft);
+          autoResizeIsolatedUserInput(restoreUserBox);
+          syncBridgeIsolatedComposer(curMode);
         }
         const errText = `AI Studio 接口返回错误 (${abortRpcErr.rpc} HTTP ${abortRpcErr.status})，未切换当前页面与模型。`;
         showBridgeToast("⚠️ " + errText, "err");
@@ -7248,14 +7759,16 @@
     if (msg.type === "bridge_tick") {
       try {
         flushDueSleeps();
-        window.dispatchEvent(new CustomEvent("__bridge_raf_tick"));
-        tickCounter += 1;
-        if (tickCounter % 2 === 0) {
-          if (detectMode() === "chat") {
-            window.dispatchEvent(new CustomEvent("__bridge_unvirtualize_turns"));
-          }
-          if (activeRun && typeof activeRun.pollStep === "function") {
-            activeRun.pollStep();
+        if (document.hidden) {
+          window.dispatchEvent(new CustomEvent("__bridge_raf_tick"));
+          tickCounter += 1;
+          if (tickCounter % 2 === 0) {
+            if (detectMode() === "chat") {
+              window.dispatchEvent(new CustomEvent("__bridge_unvirtualize_turns"));
+            }
+            if (activeRun && typeof activeRun.pollStep === "function") {
+              activeRun.pollStep();
+            }
           }
         }
       } catch (_) {}
@@ -7278,6 +7791,7 @@
       }
       updateFloatingBar();
       syncPendingQueueBar();
+      syncBridgeIsolatedComposer();
       sendResponse({ ok: true });
       return false;
     }
@@ -7358,6 +7872,7 @@
     if (msg.type === "set_direct_intercept") {
       directIntercept = Boolean(msg.enabled);
       updateFloatingBar();
+      syncBridgeIsolatedComposer();
       sendResponse(getStatusPayload());
       return false;
     }
@@ -7557,6 +8072,9 @@
       cleanupInstance();
       return;
     }
+    if (!document.hidden && Date.now() - lastUserTypingAt < 1200) {
+      return;
+    }
     if (!document.hidden) {
       ensureFloatingBar();
       scheduleDomMasking();
@@ -7600,6 +8118,7 @@
         document.getElementById("gb-header-compact-btn")?.remove();
         document.getElementById("gb-compact-popover")?.remove();
         document.getElementById("gb-pending-queue-bar")?.remove();
+        teardownBridgeIsolatedComposer();
         document
           .querySelectorAll("[data-gb-stage-mounted]")
           .forEach((el) => el.removeAttribute("data-gb-stage-mounted"));

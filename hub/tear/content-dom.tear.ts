@@ -12,6 +12,8 @@ const BRIDGE_HDR_OPEN = "[MCP Bridge " + "Instructions]";
 const BRIDGE_HDR_CLOSE = "[/MCP Bridge " + "Instructions]";
 const CALL_OPEN = "@@MCP-" + "CALL@@";
 const CALL_CLOSE = "@@END-MCP-" + "CALL@@";
+const RES_OPEN = "@@MCP-" + "RESULT@@";
+const RES_CLOSE = "@@END-MCP-" + "RESULT@@";
 
 type Act =
   | { op: "submitPrompt"; withBootstrap: boolean }
@@ -123,7 +125,7 @@ function createContentHarness(bug: string | null): ContentHarness {
         sendBtn.setAttribute("aria-disabled", "false");
         sendBtn.innerHTML = `<span class="running-spinner"></span><div class="stop-square" style="width:10px;height:10px;opacity:1"></div>`;
       } else {
-        const ta = doc.querySelector("textarea") as any;
+        const ta = doc.querySelector("textarea:not(#gb-bridge-user-input)") as any;
         const hasDraft = Boolean((ta?.value || "").trim());
         sendBtn.setAttribute("aria-disabled", hasDraft ? "false" : "true");
         sendBtn.innerHTML = `<svg><path d="M12 4l-8 8h16z"></path></svg>`;
@@ -354,14 +356,20 @@ const contentHost = host<ContentHarness, Act, unknown, ContentSnap>({
       if (h.inFlightReqId) return { skippedBusy: true };
       const reqId = `req_${h.emitted.length + 1}`;
       h.inFlightReqId = reqId;
-      const ta = doc.querySelector("textarea") as any;
-      if (a.withBootstrap && ta) {
-        // Simulate raw prompt still sitting in composer right as Hub dispatches wrapped [MCP Bridge Instructions] prompt
-        ta.value = "Run Tear audit";
+      const nativeTa = doc.querySelector("textarea:not(#gb-bridge-user-input)") as any;
+      const userTa = doc.getElementById("gb-bridge-user-input") as any;
+      const halfTypedChinese = "正在输入一半的中文 prompt 绝不能被 tool result 冲掉";
+
+      if (a.withBootstrap) {
+        if (nativeTa) nativeTa.value = "Run Tear audit";
+      } else if (userTa) {
+        // User is actively typing & focused in isolated #gb-bridge-user-input right as Hub injects @@MCP-RESULT@@!
+        userTa.value = halfTypedChinese;
+        userTa.focus?.();
       }
       const text = a.withBootstrap
         ? `${BRIDGE_HDR_OPEN}\nTools\n${BRIDGE_HDR_CLOSE}\n\nUser request:\nRun Tear audit`
-        : "继续";
+        : `${RES_OPEN}\n{"id":"c1","ok":true,"result":{"pong":true}}\n${RES_CLOSE}`;
       const ack = await h.sendToContent({
         type: "submit_prompt",
         requestId: reqId,
@@ -369,13 +377,32 @@ const contentHost = host<ContentHarness, Act, unknown, ContentSnap>({
         attachments: [],
       });
       await h.advanceClock(600);
-      const leftoverDraft = String(ta?.value || "").trim();
-      return { reqId, ackOk: Boolean(ack?.ok), composerClearedAfterSubmit: leftoverDraft === "" };
+      const leftoverNative = String(nativeTa?.value || "").trim();
+      const userBubbles = Array.from(doc.querySelectorAll(".turn-container .bubble.user")) as any[];
+      const latestSubmittedText = String(userBubbles[userBubbles.length - 1]?.textContent || "");
+      const userDraftIntact = a.withBootstrap || !userTa ? true : userTa.value === halfTypedChinese;
+      const userFocusPreserved = a.withBootstrap || !userTa ? true : doc.activeElement === userTa;
+      const toolResultUncorrupted = a.withBootstrap
+        ? true
+        : latestSubmittedText.includes(RES_OPEN) && !latestSubmittedText.includes(halfTypedChinese);
+      if (!a.withBootstrap && userTa) {
+        userTa.value = "";
+      }
+      return {
+        reqId,
+        ackOk: Boolean(ack?.ok),
+        composerClearedAfterSubmit: leftoverNative === "",
+        isolatedUserInputMounted: Boolean(userTa),
+        userDraftIntact,
+        userFocusPreserved,
+        toolResultUncorrupted,
+      };
     }
 
     if (a.op === "thinkLongInMaxMode") {
       if (!h.inFlightReqId) return { noop: true };
       let busyWhileDraftSwappedStopBtn = true;
+      let spinnerNodePreservedAcrossStream = true;
       if (h.bug === "buttonless-composer-scope") {
         // Simulate old premature 7s empty-response cutoff when Stop button in .actions-bar was missed
         h.setStopButtonActive(false);
@@ -383,13 +410,26 @@ const contentHost = host<ContentHarness, Act, unknown, ContentSnap>({
           h.currentModelTurn.innerHTML = `<div class="turn-header"><span class="duration">1s</span></div>`;
         }
       } else {
-        // Simulate AI Studio Build swapping ⏹ Stop button -> ↑ Queue button when composer has text mid-generation
-        const ta = doc.querySelector("textarea") as any;
-        if (ta) ta.value = "下一条草稿";
+        // 1) Verify persistent GPU spinner DOM element across live streaming turn re-renders
+        await h.sendToContent({ type: "set_bridge_ui", enabled: true });
+        await h.advanceClock(250);
+        const stage = doc.getElementById("gb-bridge-chat-stage");
+        const spinnerBefore = stage?.querySelector(".gb-live-thinking-row .gb-gemini-spinner") || null;
+        if (spinnerBefore && h.currentModelTurn) {
+          h.currentModelTurn.innerHTML = `<div class="turn-header"><span class="model-name">Gemini 4 Carbon</span><span>Running for 4s</span></div><div class="loading-line-container"><span class="loading-text">Editing App.tsx</span></div>`;
+          await h.sendToContent({ type: "probe_status", wsConnected: true, directIntercept: true });
+          await h.advanceClock(250);
+          const spinnerAfter = stage?.querySelector(".gb-live-thinking-row .gb-gemini-spinner") || null;
+          spinnerNodePreservedAcrossStream = Boolean(spinnerAfter && spinnerAfter === spinnerBefore);
+        }
+
+        // 2) Simulate AI Studio Build swapping ⏹ Stop button -> ↑ Queue button when native composer has text mid-generation
+        const nativeTa = doc.querySelector("textarea:not(#gb-bridge-user-input)") as any;
+        if (nativeTa) nativeTa.value = "下一条草稿";
         h.setStopButtonActive(false);
         const stMid = await h.sendToContent({ type: "probe_status", wsConnected: true, directIntercept: true });
         busyWhileDraftSwappedStopBtn = Boolean(stMid?.busy);
-        if (ta) ta.value = "";
+        if (nativeTa) nativeTa.value = "";
         h.setStopButtonActive(true);
       }
       // Model prefills 150+ turns & thinks for 75 seconds (> old 65s empty-response cutoff!) with "Ran for 0s" placeholder & 0 prose yet!
@@ -401,6 +441,7 @@ const contentHost = host<ContentHarness, Act, unknown, ContentSnap>({
         stillRunning: Boolean(h.inFlightReqId),
         prematureError: prematureErr?.error || "",
         busyWhileDraftSwappedStopBtn,
+        spinnerNodePreservedAcrossStream,
       };
     }
 
@@ -582,12 +623,29 @@ export default test<Act, Record<string, never>, { dom: typeof contentHost }>({
   },
   reply(_w, sent, rawReply) {
     if (sent.action.op === "submitPrompt") {
-      const r = rawReply as { skippedBusy?: boolean; composerClearedAfterSubmit?: boolean };
+      const r = rawReply as {
+        skippedBusy?: boolean;
+        composerClearedAfterSubmit?: boolean;
+        isolatedUserInputMounted?: boolean;
+        userDraftIntact?: boolean;
+        userFocusPreserved?: boolean;
+        toolResultUncorrupted?: boolean;
+      };
       if (!r.skippedBusy) {
         assert(
           Boolean(r.composerClearedAfterSubmit),
           "submitted-prompt-never-restored-into-composer",
           "Submitted user prompt remained in or was restored back into composer textarea!"
+        );
+        assert(
+          Boolean(r.isolatedUserInputMounted),
+          "isolated-user-composer-mounted",
+          "Dedicated #gb-bridge-user-input was not mounted when directIntercept && wsConnected!"
+        );
+        assert(
+          Boolean(r.userDraftIntact) && Boolean(r.userFocusPreserved) && Boolean(r.toolResultUncorrupted),
+          "zero-collision-between-user-typing-and-tool-result-injection",
+          `Collision detected: draftIntact=${r.userDraftIntact}, focusPreserved=${r.userFocusPreserved}, toolResultUncorrupted=${r.toolResultUncorrupted}`
         );
       }
     }
@@ -597,6 +655,7 @@ export default test<Act, Record<string, never>, { dom: typeof contentHost }>({
         stillRunning?: boolean;
         prematureError?: string;
         busyWhileDraftSwappedStopBtn?: boolean;
+        spinnerNodePreservedAcrossStream?: boolean;
       };
       if (!r.noop) {
         assert(
@@ -608,6 +667,11 @@ export default test<Act, Record<string, never>, { dom: typeof contentHost }>({
           Boolean(r.busyWhileDraftSwappedStopBtn),
           "page-stays-busy-when-draft-swaps-stop-to-queue-arrow",
           "Page falsely reported idle when composer text swapped Build ⏹ Stop button to ↑ Queue button!"
+        );
+        assert(
+          Boolean(r.spinnerNodePreservedAcrossStream),
+          "live-spinner-dom-node-never-recreated-during-streaming",
+          "Live thinking spinner DOM node was destroyed/recreated during streaming re-render!"
         );
       }
     }
