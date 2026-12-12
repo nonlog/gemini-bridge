@@ -1206,15 +1206,20 @@ export class BridgeOrchestrator {
   }
 
   getQueueSnapshot() {
-    const mapItem = (it, mode) => ({
-      id: it.id,
-      mode,
-      conversationId: it.conversationId,
-      text: it.text || "",
-      attachmentCount: Array.isArray(it.attachmentMetas) ? it.attachmentMetas.length : 0,
-      attachmentMetas: Array.isArray(it.attachmentMetas) ? it.attachmentMetas : [],
-      createdAt: it.createdAt,
-    });
+    const mapItem = (it, mode) => {
+      const conv = it.conversationId ? this.db.getConversation?.(it.conversationId) : null;
+      return {
+        id: it.id,
+        mode,
+        conversationId: it.conversationId,
+        aistudioUrl: conv?.aistudio_url || "",
+        targetTabId: typeof it.targetTabId === "number" ? it.targetTabId : null,
+        text: it.text || "",
+        attachmentCount: Array.isArray(it.attachmentMetas) ? it.attachmentMetas.length : 0,
+        attachmentMetas: Array.isArray(it.attachmentMetas) ? it.attachmentMetas : [],
+        createdAt: it.createdAt,
+      };
+    };
     return {
       steers: this.pendingSteers.map((x) => mapItem(x, "steer")),
       queued: this.pendingQueue.map((x) => mapItem(x, "queue")),
@@ -1226,6 +1231,7 @@ export class BridgeOrchestrator {
       type: "queue_updated",
       ...this.getQueueSnapshot(),
     });
+    this._syncRunStateToExtension();
   }
 
   enqueueMidRunMessage(conversationId, text, mode = "steer", options = {}) {
@@ -1233,6 +1239,8 @@ export class BridgeOrchestrator {
     const item = {
       id: `${cleanMode}-${crypto.randomUUID()}`,
       conversationId,
+      targetTabId: typeof options.targetTabId === "number" ? options.targetTabId : null,
+      fromNativeTab: Boolean(options.fromNativeTab),
       text: String(text || ""),
       attachments: Array.isArray(options.attachments) ? options.attachments : [],
       attachmentMetas: Array.isArray(options.attachmentMetas) ? options.attachmentMetas : [],
@@ -1282,6 +1290,57 @@ export class BridgeOrchestrator {
     return removed;
   }
 
+  togglePendingItemMode(itemId) {
+    const sIdx = this.pendingSteers.findIndex((x) => x.id === itemId);
+    if (sIdx !== -1) {
+      const [item] = this.pendingSteers.splice(sIdx, 1);
+      this.pendingQueue.push(item);
+      this._saveRunCheckpoint();
+      this.broadcastQueueUpdate();
+      return { id: item.id, mode: "queue" };
+    }
+    const qIdx = this.pendingQueue.findIndex((x) => x.id === itemId);
+    if (qIdx !== -1) {
+      const [item] = this.pendingQueue.splice(qIdx, 1);
+      if (this.activeRun && this.activeRun.conversationId === item.conversationId) {
+        this.pendingSteers.push(item);
+        this._saveRunCheckpoint();
+        this.broadcastQueueUpdate();
+        return { id: item.id, mode: "steer" };
+      }
+      this.pendingQueue.splice(qIdx, 0, item);
+      return { id: item.id, mode: "queue" };
+    }
+    return null;
+  }
+
+  interruptWithPendingItem(itemId) {
+    let target = null;
+    const sIdx = this.pendingSteers.findIndex((x) => x.id === itemId);
+    if (sIdx !== -1) {
+      [target] = this.pendingSteers.splice(sIdx, 1);
+    } else {
+      const qIdx = this.pendingQueue.findIndex((x) => x.id === itemId);
+      if (qIdx !== -1) {
+        [target] = this.pendingQueue.splice(qIdx, 1);
+      }
+    }
+    if (!target) return null;
+    if (!target.targetTabId && this.activeRun?.targetTabId) {
+      target.targetTabId = this.activeRun.targetTabId;
+      target.fromNativeTab = true;
+    }
+    this.pendingQueue.unshift(target);
+    if (this.activeRun) {
+      this.cancelActiveRun();
+    } else {
+      this._saveRunCheckpoint();
+      this.broadcastQueueUpdate();
+      this._drainNextQueuedRun();
+    }
+    return { id: target.id, interrupted: true };
+  }
+
   _drainNextQueuedRun() {
     if (this.activeRun || this.pendingQueue.length === 0) return;
     const ext = this.getExtensionState?.();
@@ -1301,6 +1360,9 @@ export class BridgeOrchestrator {
       this.runUserMessage(next.conversationId, next.text, {
         attachments: next.attachments,
         attachmentMetas: next.attachmentMetas,
+        ...(next.fromNativeTab || typeof next.targetTabId === "number"
+          ? { fromNativeTab: true, targetTabId: next.targetTabId }
+          : {}),
       }).catch(() => {});
     }, this.queueDrainDelayMs);
   }
@@ -1330,6 +1392,7 @@ export class BridgeOrchestrator {
       this.sendToExtension?.({
         type: "hub_run_state",
         activeRun: this.getActiveRun(),
+        queue: this.getQueueSnapshot(),
       });
     } catch (_) {}
   }
@@ -2049,6 +2112,8 @@ export class BridgeOrchestrator {
 
     const ext = this.getExtensionState();
     const provState = ext?.providers?.[convProvider] || (ext?.provider === convProvider ? ext : null);
+    const preservedModel = String(provState?.model || conv.model || "").trim();
+    const preservedSubMode = String(provState?.subMode || "").trim();
     const desiredMode =
       convProvider === "gemini"
         ? "chat"
@@ -2063,7 +2128,7 @@ export class BridgeOrchestrator {
       .trim()
       .toLowerCase();
 
-    // 1. Open a brand-new clean underlying tab session (0s wasted prefilling bloated old tab!)
+    // 1. Open a brand-new clean underlying tab session in the EXACT SAME mode (Build stays Build!)
     await this.sendControlCommand(
       {
         action: "new_session",
@@ -2077,6 +2142,28 @@ export class BridgeOrchestrator {
 
     const extAfter = this.getExtensionState();
     const provAfter = extAfter?.providers?.[convProvider] || extAfter;
+    if (preservedModel && provAfter?.model && provAfter.model !== preservedModel) {
+      await this.sendControlCommand(
+        {
+          action: "select_model",
+          provider: convProvider,
+          targetMode: desiredMode,
+          model: preservedModel,
+        },
+        12000
+      ).catch(() => {});
+    }
+    if (preservedSubMode && provAfter?.subMode && provAfter.subMode !== preservedSubMode) {
+      await this.sendControlCommand(
+        {
+          action: "select_submode",
+          provider: convProvider,
+          targetMode: desiredMode,
+          subMode: preservedSubMode,
+        },
+        12000
+      ).catch(() => {});
+    }
     if (
       hubSettings.autoDisableTemporaryChat !== false &&
       provAfter &&

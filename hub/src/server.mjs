@@ -20,7 +20,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HUB_ROOT = path.resolve(__dirname, "..");
 const PUBLIC_DIR = path.join(HUB_ROOT, "public");
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(HUB_ROOT, "data"));
-export const HUB_VERSION = "3.12.11";
+export const HUB_VERSION = "3.12.12";
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -276,6 +276,7 @@ export async function createHubServer(options = {}) {
     sendToExtension({
       type: "hub_run_state",
       activeRun: orchestrator.getActiveRun(),
+      queue: orchestrator.getQueueSnapshot(),
     });
   }
 
@@ -1075,6 +1076,29 @@ export async function createHubServer(options = {}) {
           orchestrator.onControlResult(msg);
           return;
         }
+        if (msg.type === "manage_pending_queue") {
+          const reqId = msg.requestId || "";
+          const itemId = String(msg.itemId || "");
+          let result = null;
+          if (msg.action === "remove") {
+            result = orchestrator.removePendingItem(itemId);
+          } else if (msg.action === "toggle_mode") {
+            result = orchestrator.togglePendingItemMode(itemId);
+          } else if (msg.action === "interrupt_now") {
+            result = orchestrator.interruptWithPendingItem(itemId);
+          }
+          syncRunStateToExtension();
+          broadcastBridgeState();
+          if (reqId) {
+            conn.sendJson({
+              type: "manage_pending_queue_ack",
+              requestId: reqId,
+              ok: Boolean(result),
+              result,
+            });
+          }
+          return;
+        }
         if (msg.type === "native_user_submit") {
           const text = String(msg.text || "").trim();
           const reqId = msg.requestId || "";
@@ -1088,15 +1112,25 @@ export async function createHubServer(options = {}) {
             const convForUrl = msg.url ? db.findConversationByAiStudioUrl(msg.url) : null;
             const targetConvId = convForUrl?.id || activeNow.conversationId;
             if (targetConvId && !/^\/compact(?:\s|$)/i.test(text)) {
-              const enq = orchestrator.enqueueMidRunMessage(targetConvId, text, "steer");
+              const requestedMode = msg.queueMode === "queue" ? "queue" : "steer";
+              const enq = orchestrator.enqueueMidRunMessage(targetConvId, text, requestedMode, {
+                fromNativeTab: true,
+                targetTabId: typeof msg.tabId === "number" ? msg.tabId : null,
+              });
+              if (msg.queueMode === "interrupt") {
+                orchestrator.interruptWithPendingItem(enq.id);
+              }
+              broadcastBridgeState();
               if (reqId) {
                 conn.sendJson({
                   type: "native_submit_ack",
                   requestId: reqId,
                   ok: true,
                   conversationId: targetConvId,
-                  steered: enq.mode === "steer",
+                  itemId: enq.id,
+                  steered: enq.mode === "steer" && msg.queueMode !== "interrupt",
                   queued: enq.mode === "queue",
+                  interrupted: msg.queueMode === "interrupt",
                 });
               }
               return;

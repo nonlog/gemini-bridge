@@ -93,6 +93,7 @@
   let lastNativeUserDraft = "";
   let nativeDispatchPending = false;
   let hubActiveRun = null;
+  let hubPendingItems = [];
   let hubStatusSynced = false;
   const contentBootedAt = Date.now();
   let mcpHandoffGraceUntil = 0;
@@ -106,7 +107,12 @@
     return `${run.conversationId || ""}|${run.requestId || ""}|${run.round || 0}|${run.phase || ""}|${tools}`;
   }
 
-  function applyHubActiveRunUpdate(nextRun) {
+  function serializePendingItemsKey(items) {
+    if (!Array.isArray(items) || items.length === 0) return "";
+    return items.map((it) => `${it?.id || ""}:${it?.mode || ""}:${String(it?.text || "").slice(0, 32)}`).join("|");
+  }
+
+  function applyHubActiveRunUpdate(nextRun, nextPendingItems = undefined) {
     hubStatusSynced = true;
     const normalized = nextRun && typeof nextRun === "object" ? nextRun : null;
     if (normalized) {
@@ -119,8 +125,19 @@
     const prevKey = serializeHubRunKey(hubActiveRun);
     const nextKey = serializeHubRunKey(normalized);
     hubActiveRun = normalized;
-    if (prevKey !== nextKey) {
+
+    let queueChanged = false;
+    if (nextPendingItems !== undefined) {
+      const normList = Array.isArray(nextPendingItems) ? nextPendingItems : [];
+      const prevQKey = serializePendingItemsKey(hubPendingItems);
+      const nextQKey = serializePendingItemsKey(normList);
+      hubPendingItems = normList;
+      queueChanged = prevQKey !== nextQKey;
+    }
+
+    if (prevKey !== nextKey || queueChanged) {
       updateFloatingBar();
+      syncPendingQueueBar();
       scheduleDomMasking();
     }
   }
@@ -157,6 +174,11 @@
       path.setAttribute(
         "d",
         "M12 2.5c.42 5.1 4.4 9.08 9.5 9.5-5.1.42-9.08 4.4-9.5 9.5-.42-5.1-4.4-9.08-9.5-9.5 5.1-.42 9.08-4.4 9.5-9.5z"
+      );
+    } else if (kind === "compact") {
+      path.setAttribute(
+        "d",
+        "M4 7h16v2H4V7zm3 4h10v2H7v-2zm3 4h4v2h-4v-2z"
       );
     } else {
       path.setAttribute(
@@ -268,6 +290,124 @@
     return btn;
   }
 
+  function closeCompactPopover() {
+    document.getElementById("gb-compact-popover")?.remove();
+  }
+
+  function openCompactPopover(anchorBtn) {
+    const existing = document.getElementById("gb-compact-popover");
+    if (existing) {
+      existing.remove();
+      return;
+    }
+    const mode = detectMode();
+    const isBusy = Boolean(activeRun || (wsConnected && hubActiveRun) || hasStopControl(mode));
+    if (isBusy) {
+      showBridgeToast("当前有任务正在执行，请等本轮结束或点击 Stop 后再执行 Compact。", "warn");
+      return;
+    }
+
+    const rect = anchorBtn.getBoundingClientRect();
+    const pop = document.createElement("div");
+    pop.id = "gb-compact-popover";
+    pop.className = "gb-compact-popover";
+    pop.style.top = `${Math.round(rect.bottom + 8)}px`;
+    pop.style.right = `${Math.max(12, Math.round(window.innerWidth - rect.right))}px`;
+
+    const titleEl = document.createElement("div");
+    titleEl.className = "gb-cp-title";
+    titleEl.textContent = "压缩上下文 (Compact)";
+    pop.appendChild(titleEl);
+
+    const descEl = document.createElement("div");
+    descEl.className = "gb-cp-desc";
+    descEl.textContent =
+      "后台静默自动压缩已永久关闭。请选择压缩方式（严格保持当前 Build / Playground 模式与所选模型不变）：";
+    pop.appendChild(descEl);
+
+    const focusInput = document.createElement("input");
+    focusInput.type = "text";
+    focusInput.className = "gb-cp-input";
+    focusInput.placeholder = "可选：重点保留的文件路径、结论或下一步目标";
+    pop.appendChild(focusInput);
+
+    const actionsRow = document.createElement("div");
+    actionsRow.className = "gb-cp-actions";
+
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "gb-cp-btn gb-cp-btn-ghost";
+    cancelBtn.textContent = "取消";
+    cancelBtn.addEventListener("click", () => closeCompactPopover());
+
+    const inPlaceBtn = document.createElement("button");
+    inPlaceBtn.type = "button";
+    inPlaceBtn.className = "gb-cp-btn gb-cp-btn-secondary";
+    inPlaceBtn.textContent = "仅在当前会话总结";
+    inPlaceBtn.title = "不开新会话、不跳转页面，直接在当前会话发送结构化阶段总结提示词";
+    inPlaceBtn.addEventListener("click", () => {
+      const hint = focusInput.value.trim();
+      closeCompactPopover();
+      const promptLines = [
+        "请基于我们目前为止的完整对话，输出一份精炼、准确的结构化上下文交接总结（不要调用任何工具，不要输出 @@MCP-CALL@@）：",
+        "1. 核心目标与用户约束偏好",
+        "2. 涉及的仓库路径、文件位置、版本号、命令与环境信息（原样保留）",
+        "3. 已完成的修改与验证状态",
+        "4. 已定位的根因与避坑记录",
+        "5. 待办事项与下一步衔接点",
+        hint ? `重点保留：${hint}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+      triggerOnDemandMcpSubmit(promptLines);
+    });
+
+    const freshBtn = document.createElement("button");
+    freshBtn.type = "button";
+    freshBtn.className = "gb-cp-btn gb-cp-btn-primary";
+    freshBtn.textContent = "总结并开新会话接续";
+    freshBtn.title = "提取当前历史并在同模式、同模型的新会话首轮生成交接摘要，彻底清零旧上下文 Token";
+    freshBtn.addEventListener("click", () => {
+      const hint = focusInput.value.trim();
+      closeCompactPopover();
+      triggerOnDemandMcpSubmit(hint ? `/compact ${hint}` : "/compact");
+    });
+
+    actionsRow.appendChild(cancelBtn);
+    actionsRow.appendChild(inPlaceBtn);
+    actionsRow.appendChild(freshBtn);
+    pop.appendChild(actionsRow);
+
+    document.body.appendChild(pop);
+    setTimeout(() => focusInput.focus(), 20);
+
+    const onOutsideClick = (ev) => {
+      if (!document.body.contains(pop)) {
+        document.removeEventListener("mousedown", onOutsideClick, true);
+        return;
+      }
+      if (pop.contains(ev.target) || anchorBtn.contains(ev.target)) return;
+      pop.remove();
+      document.removeEventListener("mousedown", onOutsideClick, true);
+    };
+    document.addEventListener("mousedown", onOutsideClick, true);
+  }
+
+  function createCompactHeaderBtn() {
+    const btn = document.createElement("button");
+    btn.id = "gb-header-compact-btn";
+    btn.type = "button";
+    btn.className = "gb-header-preview-toggle";
+    setHeaderBtnLabel(btn, "compact", "Compact");
+    btn.title = "手动压缩上下文（可选仅在当前会话总结，或开同模型新会话清零旧 Token）";
+    btn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      openCompactPopover(btn);
+    });
+    return btn;
+  }
+
   function ensureBuildHeaderToggleButton() {
     try {
       applyWideBuildModeDom();
@@ -281,6 +421,9 @@
         if (anchorBtn && anchorBtn.parentElement) {
           if (!document.getElementById("gb-toggle-bridge-ui-btn")) {
             anchorBtn.parentElement.insertBefore(createBridgeUiToggleBtn(), anchorBtn);
+          }
+          if (!document.getElementById("gb-header-compact-btn")) {
+            anchorBtn.parentElement.insertBefore(createCompactHeaderBtn(), anchorBtn);
           }
           if (!document.getElementById("gb-toggle-build-preview-btn")) {
             const btn = document.createElement("button");
@@ -308,7 +451,7 @@
       }
 
       const pgToolbar = document.querySelector("ms-playground-toolbar");
-      if (pgToolbar && !document.getElementById("gb-toggle-bridge-ui-btn")) {
+      if (pgToolbar) {
         const rightBox = pgToolbar.querySelector(".toolbar-right");
         const firstBtn =
           rightBox?.querySelector("button") ||
@@ -316,7 +459,12 @@
             'button[aria-label*="Make this an app" i], button[aria-label*="Share" i], button[aria-label*="New chat" i], button[aria-label*="View more" i]'
           );
         if (firstBtn && firstBtn.parentElement) {
-          firstBtn.parentElement.insertBefore(createBridgeUiToggleBtn(), firstBtn);
+          if (!document.getElementById("gb-toggle-bridge-ui-btn")) {
+            firstBtn.parentElement.insertBefore(createBridgeUiToggleBtn(), firstBtn);
+          }
+          if (!document.getElementById("gb-header-compact-btn")) {
+            firstBtn.parentElement.insertBefore(createCompactHeaderBtn(), firstBtn);
+          }
         }
       }
     } catch (_) {}
@@ -2444,6 +2592,155 @@
       }
       html[data-gb-wide-build="1"] ms-code-assistant-chat .bubble {
         max-width: 92% !important;
+      }
+      /* Explicit Compact Popover */
+      .gb-compact-popover {
+        position: fixed !important;
+        z-index: 2147483645 !important;
+        width: 390px !important;
+        max-width: calc(100vw - 24px) !important;
+        padding: 14px 16px !important;
+        border-radius: 14px !important;
+        background: #1e1f20 !important;
+        color: #e3e3e3 !important;
+        border: 1px solid rgba(255, 255, 255, 0.14) !important;
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45) !important;
+        font-family: Inter, 'Google Sans Text', Roboto, system-ui, sans-serif !important;
+        box-sizing: border-box !important;
+      }
+      .gb-compact-popover .gb-cp-title {
+        font-size: 13.5px !important;
+        font-weight: 600 !important;
+        margin-bottom: 6px !important;
+      }
+      .gb-compact-popover .gb-cp-desc {
+        font-size: 12px !important;
+        line-height: 1.45 !important;
+        color: #9aa0a6 !important;
+        margin-bottom: 10px !important;
+      }
+      .gb-compact-popover .gb-cp-input {
+        width: 100% !important;
+        padding: 7px 10px !important;
+        border-radius: 8px !important;
+        border: 1px solid rgba(255, 255, 255, 0.16) !important;
+        background: #131314 !important;
+        color: #e3e3e3 !important;
+        font-size: 12.5px !important;
+        outline: none !important;
+        box-sizing: border-box !important;
+        margin-bottom: 12px !important;
+      }
+      .gb-compact-popover .gb-cp-input:focus {
+        border-color: #8ab4f8 !important;
+      }
+      .gb-compact-popover .gb-cp-actions {
+        display: flex !important;
+        align-items: center !important;
+        justify-content: flex-end !important;
+        gap: 6px !important;
+        flex-wrap: wrap !important;
+      }
+      .gb-compact-popover .gb-cp-btn {
+        height: 29px !important;
+        padding: 0 10px !important;
+        border-radius: 8px !important;
+        font-size: 12px !important;
+        font-weight: 500 !important;
+        cursor: pointer !important;
+        border: 1px solid transparent !important;
+      }
+      .gb-compact-popover .gb-cp-btn-ghost {
+        background: transparent !important;
+        color: #9aa0a6 !important;
+      }
+      .gb-compact-popover .gb-cp-btn-secondary {
+        background: rgba(255, 255, 255, 0.08) !important;
+        border-color: rgba(255, 255, 255, 0.14) !important;
+        color: #e3e3e3 !important;
+      }
+      .gb-compact-popover .gb-cp-btn-primary {
+        background: #8ab4f8 !important;
+        color: #0b1426 !important;
+        font-weight: 600 !important;
+      }
+      /* Live Pending Steer / Queue Bar above Composer */
+      #gb-pending-queue-bar {
+        width: min(800px, calc(100% - 32px)) !important;
+        max-width: 800px !important;
+        margin: 0 auto 8px auto !important;
+        padding: 6px 8px !important;
+        border-radius: 14px !important;
+        background: #1e1f20 !important;
+        border: 1px solid rgba(138, 180, 248, 0.28) !important;
+        display: flex !important;
+        flex-direction: column !important;
+        gap: 5px !important;
+        box-sizing: border-box !important;
+        font-family: Inter, 'Google Sans Text', Roboto, system-ui, sans-serif !important;
+      }
+      html[data-gb-theme="light"] #gb-pending-queue-bar {
+        background: #f1f5f9 !important;
+        border-color: rgba(11, 87, 208, 0.24) !important;
+      }
+      #gb-pending-queue-bar .gb-pq-row {
+        display: flex !important;
+        align-items: center !important;
+        gap: 8px !important;
+        min-height: 26px !important;
+      }
+      #gb-pending-queue-bar .gb-pq-mode-btn {
+        flex-shrink: 0 !important;
+        height: 22px !important;
+        padding: 0 8px !important;
+        border-radius: 999px !important;
+        font-size: 11.5px !important;
+        font-weight: 600 !important;
+        cursor: pointer !important;
+        border: 1px solid rgba(138, 180, 248, 0.35) !important;
+        background: rgba(138, 180, 248, 0.15) !important;
+        color: #8ab4f8 !important;
+      }
+      #gb-pending-queue-bar .gb-pq-mode-btn[data-mode="queue"] {
+        border-color: rgba(255, 255, 255, 0.18) !important;
+        background: rgba(255, 255, 255, 0.06) !important;
+        color: #c4c7c5 !important;
+      }
+      html[data-gb-theme="light"] #gb-pending-queue-bar .gb-pq-mode-btn {
+        border-color: rgba(11, 87, 208, 0.3) !important;
+        background: rgba(11, 87, 208, 0.1) !important;
+        color: #0b57d0 !important;
+      }
+      #gb-pending-queue-bar .gb-pq-text {
+        flex: 1 1 auto !important;
+        min-width: 0 !important;
+        overflow: hidden !important;
+        text-overflow: ellipsis !important;
+        white-space: nowrap !important;
+        font-size: 12.5px !important;
+        color: #e3e3e3 !important;
+      }
+      html[data-gb-theme="light"] #gb-pending-queue-bar .gb-pq-text {
+        color: #1f2937 !important;
+      }
+      #gb-pending-queue-bar .gb-pq-act-btn {
+        flex-shrink: 0 !important;
+        height: 22px !important;
+        padding: 0 8px !important;
+        border-radius: 6px !important;
+        font-size: 11.5px !important;
+        font-weight: 500 !important;
+        cursor: pointer !important;
+        border: 1px solid rgba(255, 255, 255, 0.14) !important;
+        background: rgba(255, 255, 255, 0.06) !important;
+        color: #e3e3e3 !important;
+      }
+      #gb-pending-queue-bar .gb-pq-act-btn:hover {
+        background: rgba(255, 255, 255, 0.14) !important;
+      }
+      #gb-pending-queue-bar .gb-pq-cancel-btn {
+        color: #f28b82 !important;
+        border-color: rgba(242, 139, 130, 0.25) !important;
       }
     `;
     if (st.textContent !== cssText) st.textContent = cssText;
@@ -5360,6 +5657,131 @@
       if (dockEl.getAttribute("data-gb-composer-dock") !== "1") {
         dockEl.setAttribute("data-gb-composer-dock", "1");
       }
+      syncPendingQueueBar(mode, dockEl);
+    } catch (_) {}
+  }
+
+  function sendQueueManageAction(action, item) {
+    if (!item || !item.id) return;
+    try {
+      chrome.runtime.sendMessage(
+        {
+          type: "manage_pending_queue",
+          action,
+          itemId: item.id,
+        },
+        (ack) => {
+          if (chrome.runtime.lastError || !ack || !ack.ok) {
+            showBridgeToast(ack?.error || "操作队列失败", "err");
+            return;
+          }
+          if (action === "remove") {
+            const mode = detectMode();
+            const inp = findComposerInput(mode);
+            if (inp && item.text && !readInputDraft(inp).trim()) {
+              setComposerText(inp, item.text);
+              inp.focus();
+            }
+            showBridgeToast("已撤回消息并填回输入框", "info");
+          } else if (action === "interrupt_now") {
+            showBridgeToast("⚡ 已打断当前生成，立即发送新指令…", "info");
+          }
+        }
+      );
+    } catch (_) {}
+  }
+
+  function syncPendingQueueBar(explicitMode = "", explicitDock = null) {
+    try {
+      const existing = document.getElementById("gb-pending-queue-bar");
+      if (!wsConnected || !Array.isArray(hubPendingItems) || hubPendingItems.length === 0) {
+        if (existing) existing.remove();
+        return;
+      }
+      const mode = explicitMode || detectMode();
+      let dockEl = explicitDock || document.querySelector('[data-gb-composer-dock="1"]');
+      if (!dockEl) {
+        const input = findComposerInput(mode);
+        const host = findStageHostContainer(mode);
+        const boundary =
+          mode === "apps"
+            ? document.querySelector("ms-code-assistant-chat") || document.body
+            : document.querySelector("ms-playground, main") || document.body;
+        let cur = input?.parentElement || null;
+        while (cur && cur !== boundary && cur !== document.body && cur !== document.documentElement) {
+          if (host && (cur === host || cur.contains(host))) break;
+          dockEl = cur;
+          cur = cur.parentElement;
+        }
+      }
+      if (!dockEl || !dockEl.parentElement) return;
+
+      let bar = existing;
+      if (!bar) {
+        bar = document.createElement("div");
+        bar.id = "gb-pending-queue-bar";
+      }
+      if (bar.nextElementSibling !== dockEl) {
+        dockEl.parentElement.insertBefore(bar, dockEl);
+      }
+
+      const renderSig = serializePendingItemsKey(hubPendingItems);
+      if (bar.getAttribute("data-pq-sig") === renderSig) return;
+      bar.setAttribute("data-pq-sig", renderSig);
+
+      while (bar.firstChild) bar.removeChild(bar.firstChild);
+      for (const item of hubPendingItems) {
+        const row = document.createElement("div");
+        row.className = "gb-pq-row";
+
+        const modeBtn = document.createElement("button");
+        modeBtn.type = "button";
+        modeBtn.className = "gb-pq-mode-btn";
+        const isSteer = item.mode !== "queue";
+        modeBtn.setAttribute("data-mode", isSteer ? "steer" : "queue");
+        modeBtn.textContent = isSteer ? "⚡ Steer · 下一步注入" : "🕒 Queue · 结束后发送";
+        modeBtn.title = isSteer
+          ? "当前为 Steer（当前这一小步结束立即注入改向）；点击切换为 Queue"
+          : "当前为 Queue（等整轮任务结束后再发）；点击切换为 Steer";
+        modeBtn.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          sendQueueManageAction("toggle_mode", item);
+        });
+
+        const textSpan = document.createElement("span");
+        textSpan.className = "gb-pq-text";
+        textSpan.textContent = String(item.text || "").replace(/\s+/g, " ").trim();
+        textSpan.title = String(item.text || "");
+
+        const interruptBtn = document.createElement("button");
+        interruptBtn.type = "button";
+        interruptBtn.className = "gb-pq-act-btn";
+        interruptBtn.textContent = "立即打断";
+        interruptBtn.title = "立即停止当前生成，马上按这条消息开始新轮次";
+        interruptBtn.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          sendQueueManageAction("interrupt_now", item);
+        });
+
+        const cancelBtn = document.createElement("button");
+        cancelBtn.type = "button";
+        cancelBtn.className = "gb-pq-act-btn gb-pq-cancel-btn";
+        cancelBtn.textContent = "✕ 取消";
+        cancelBtn.title = "取消发送并将文字退回输入框";
+        cancelBtn.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          sendQueueManageAction("remove", item);
+        });
+
+        row.appendChild(modeBtn);
+        row.appendChild(textSpan);
+        row.appendChild(interruptBtn);
+        row.appendChild(cancelBtn);
+        bar.appendChild(row);
+      }
     } catch (_) {}
   }
 
@@ -5587,17 +6009,20 @@
     if (!node) return false;
     const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
     if (!el || typeof el.closest !== "function") return false;
-    return Boolean(
-      el.id === "gb-bridge-chat-stage" ||
-        el.id === "gb-bridge-stage-styles" ||
-        el.id === "gb-mcp-fold-styles" ||
-        el.id === "mcp-bridge-transient-toast" ||
-        el.id === "gb-toggle-build-preview-btn" ||
-        el.id === "gb-toggle-bridge-ui-btn" ||
-        el.closest(
-          "#gb-bridge-chat-stage, [data-mcp-bridge-mask='1'], #mcp-bridge-transient-toast, #gb-toggle-build-preview-btn, #gb-toggle-bridge-ui-btn"
-        )
-    );
+      return Boolean(
+        el.id === "gb-bridge-chat-stage" ||
+          el.id === "gb-bridge-stage-styles" ||
+          el.id === "gb-mcp-fold-styles" ||
+          el.id === "mcp-bridge-transient-toast" ||
+          el.id === "gb-toggle-build-preview-btn" ||
+          el.id === "gb-toggle-bridge-ui-btn" ||
+          el.id === "gb-header-compact-btn" ||
+          el.id === "gb-compact-popover" ||
+          el.id === "gb-pending-queue-bar" ||
+          el.closest(
+            "#gb-bridge-chat-stage, [data-mcp-bridge-mask='1'], #mcp-bridge-transient-toast, #gb-toggle-build-preview-btn, #gb-toggle-bridge-ui-btn, #gb-header-compact-btn, #gb-compact-popover, #gb-pending-queue-bar"
+          )
+      );
   }
 
   function isExternalDomMutation(records) {
@@ -5628,6 +6053,7 @@
       } else {
         applyVisualMcpFolding();
       }
+      syncPendingQueueBar();
     }, 180);
   }
 
@@ -5733,7 +6159,7 @@
     }
     const draft = String(overrideText || (input ? readInputDraft(input) : "")).trim();
     if (!draft) {
-      showBridgeToast("Type a prompt first (or /compact to compact history).", "warn");
+      showBridgeToast("请先输入消息内容。", "warn");
       return { ok: false, error: "Composer input is empty." };
     }
     if (BRIDGE_MARKER_RE.test(draft)) {
@@ -5791,12 +6217,14 @@
             }
             showBridgeToast(
               isCompactCmd
-                ? "🗜️ Synthesizing compacted context summary…"
-                : ack.steered
-                  ? "✅ 已加入插话队列（本轮工具完成后自动发送）"
-                  : ack.queued
-                    ? "✅ 已加入排队（当前任务完成后自动发送）"
-                    : "⚡ Running with MCP Bridge",
+                ? "🗜️ 正在新会话生成压缩上下文交接摘要…"
+                : ack.interrupted
+                  ? "⚡ 已打断当前生成，正在发送新指令…"
+                  : ack.steered
+                    ? "⚡ 已加入 Steer（当前步结束立即注入改向，可在输入框上方切换或取消）"
+                    : ack.queued
+                      ? "🕒 已加入 Queue（当前任务结束后发送，可在输入框上方切换或取消）"
+                      : "⚡ Running with MCP Bridge",
               "info"
             );
             resolve({ ok: true, conversationId: ack.conversationId, steered: Boolean(ack.steered), queued: Boolean(ack.queued) });
@@ -6144,8 +6572,8 @@
             if (typeof res.directIntercept === "boolean") {
               directIntercept = res.directIntercept;
             }
-            if ("hubActiveRun" in res) {
-              applyHubActiveRunUpdate(res.hubActiveRun || null);
+            if ("hubActiveRun" in res || "hubPendingItems" in res) {
+              applyHubActiveRunUpdate(res.hubActiveRun || null, res.hubPendingItems);
             } else {
               hubStatusSynced = true;
             }
@@ -6370,18 +6798,17 @@
 
         await attemptSubmitOnce(input);
 
-        const confirmWindowMs = startedOnAppsLanding ? 4500 : 2600;
-        const maxRetries = startedOnAppsLanding ? 1 : 2;
+        const confirmWindowMs = startedOnAppsLanding ? 15000 : 2600;
+        const maxRetries = startedOnAppsLanding ? 2 : 2;
         for (let retryIdx = 0; retryIdx < maxRetries; retryIdx++) {
           const confirmStart = Date.now();
           let confirmed = false;
           while (Date.now() - confirmStart < confirmWindowMs) {
             const rpcErr = consumeRecentRpcError(runOpenedAt - 200);
-            if (rpcErr && (rpcErr.status === 429 || rpcErr.status === 403 || rpcErr.rpc === "CreateApplet")) {
+            if (rpcErr && (rpcErr.status === 429 || rpcErr.status === 403)) {
               abortRpcErr = rpcErr;
               break;
             }
-            // Note: CreateApplet 429 appends ?showPreview=true while staying on /apps! Require concrete /apps/<id> pathname!
             if (startedOnAppsLanding ? APPS_CONCRETE_RE.test(location.pathname) : location.pathname !== startPathname) {
               confirmed = true;
               runState.userTurnAccepted = true;
@@ -6389,10 +6816,9 @@
             }
             const curMode = detectMode();
             if (
-              !startedOnAppsLanding &&
-              (hasStopControl(curMode) ||
-                getModelTurnElements(curMode).length > baselineCount ||
-                getUserTurnCount(curMode) > baselineUserCount)
+              hasStopControl(curMode) ||
+              getModelTurnElements(curMode).length > baselineCount ||
+              (!startedOnAppsLanding && getUserTurnCount(curMode) > baselineUserCount)
             ) {
               confirmed = true;
               runState.userTurnAccepted = true;
@@ -6405,18 +6831,6 @@
               runState.userTurnAccepted = true;
               break;
             }
-            if (
-              startedOnAppsLanding &&
-              Date.now() - confirmStart >= 2400 &&
-              !APPS_CONCRETE_RE.test(location.pathname) &&
-              curDraft.length > 0
-            ) {
-              const liveSendBtn = findSendButton("apps");
-              if (liveSendBtn && isButtonEnabled(liveSendBtn) && !isButtonShowingStop(liveSendBtn)) {
-                abortRpcErr = { status: 429, rpc: "CreateApplet" };
-                break;
-              }
-            }
             await sleep(160);
           }
           if (
@@ -6425,10 +6839,6 @@
             runState.cancelled ||
             (startedOnAppsLanding ? APPS_CONCRETE_RE.test(location.pathname) : location.pathname !== startPathname)
           ) {
-            break;
-          }
-          if (startedOnAppsLanding) {
-            abortRpcErr = { status: 429, rpc: "CreateApplet" };
             break;
           }
           const retryInput = findComposerInput(detectMode());
@@ -6458,38 +6868,10 @@
       if (abortRpcErr) {
         if (activeRun === runState) activeRun = null;
         const liveInput = findComposerInput(detectMode());
-
-        // Seamless auto-fallback when Build landing page hits Google's CreateApplet 429 quota:
-        // Clear localStorage draft on /apps and jump directly to Playground (/prompts/new_chat) to finish the user's turn!
-        if (startedOnAppsLanding && abortRpcErr.rpc === "CreateApplet") {
-          if (liveInput) setComposerText(liveInput, "");
-          lastNativeUserDraft = "";
-          showBridgeToast("⚡ Build 新建应用触发 Google 429 限流，自动切至 Playground 继续执行 MCP…", "warn");
-          chrome.runtime.sendMessage(
-            {
-              type: "fallback_apps_429_to_playground",
-              requestId,
-              accountPrefix: getAccountPrefix(),
-            },
-            (res) => {
-              if (chrome.runtime.lastError || !res || !res.ok) {
-                const errPayload = {
-                  type: "turn_error",
-                  requestId,
-                  error: "AI Studio Build 新建应用触发 Google 429 限流 (CreateApplet)，请切到左侧 Playground 使用。",
-                };
-                rememberCompletedTurn(requestId, errPayload);
-                chrome.runtime.sendMessage(errPayload);
-              }
-            }
-          );
-          return;
-        }
-
         if (lastNativeUserDraft && liveInput && BRIDGE_MARKER_RE.test(readInputDraft(liveInput))) {
           setComposerText(liveInput, lastNativeUserDraft);
         }
-        const errText = `AI Studio API rejected request (${abortRpcErr.rpc} HTTP ${abortRpcErr.status}).`;
+        const errText = `AI Studio 接口返回错误 (${abortRpcErr.rpc} HTTP ${abortRpcErr.status})，未切换当前页面与模型。`;
         showBridgeToast("⚠️ " + errText, "err");
         lastNativeUserDraft = "";
         const errPayload = {
@@ -6735,10 +7117,7 @@
         if (lateRpcErr && (lateRpcErr.status === 429 || lateRpcErr.status === 403)) {
           clearInterval(runState.timer);
           if (activeRun === runState) activeRun = null;
-          const errText =
-            lateRpcErr.rpc === "CreateApplet" && lateRpcErr.status === 429
-              ? "AI Studio Build 新建应用触发 Google 429 频率限制 (CreateApplet) — 请点左侧 Playground 或打开已有 Build 应用使用 MCP。"
-              : `AI Studio API rejected request (${lateRpcErr.rpc} HTTP ${lateRpcErr.status}).`;
+          const errText = `AI Studio 接口返回错误 (${lateRpcErr.rpc} HTTP ${lateRpcErr.status})，未切换当前页面与模型。`;
           showBridgeToast("⚠️ " + errText, "err");
           const errPayload = {
             type: "turn_error",
@@ -6832,16 +7211,17 @@
     if (typeof msg.directIntercept === "boolean") directIntercept = msg.directIntercept;
 
     if (msg.type === "hub_run_state") {
-      applyHubActiveRunUpdate(msg.hubActiveRun || null);
+      applyHubActiveRunUpdate(msg.hubActiveRun || null, msg.hubPendingItems);
       sendResponse({ ok: true });
       return false;
     }
 
     if (msg.type === "hub_connection_changed") {
-      if ("hubActiveRun" in msg) {
-        applyHubActiveRunUpdate(msg.hubActiveRun || null);
+      if ("hubActiveRun" in msg || "hubPendingItems" in msg) {
+        applyHubActiveRunUpdate(msg.hubActiveRun || null, msg.hubPendingItems);
       }
       updateFloatingBar();
+      syncPendingQueueBar();
       sendResponse({ ok: true });
       return false;
     }

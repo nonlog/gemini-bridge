@@ -390,7 +390,11 @@ export class BridgeDb {
     const rawFold = this.getSetting("foldFinishedWork", true);
     const rawAutoTemp = this.getSetting("autoDisableTemporaryChat", true);
     const rawHaptics = this.getSetting("hapticsEnabled", true);
-    const rawAutoCompact = this.getSetting("autoCompactEnabled", true);
+    if (!this.getSetting("autoCompactDefaultOff_v31212", false)) {
+      this.setSetting("autoCompactEnabled", false);
+      this.setSetting("autoCompactDefaultOff_v31212", true);
+    }
+    const rawAutoCompact = this.getSetting("autoCompactEnabled", false);
     const rawAutoCompactTokens = this.getSetting("autoCompactTokens", DEFAULT_AUTO_COMPACT_TOKENS);
     const rawDefaultByProv = this.getSetting("defaultAccountByProvider", {});
     return {
@@ -403,7 +407,7 @@ export class BridgeDb {
       foldFinishedWork: rawFold !== false,
       autoDisableTemporaryChat: rawAutoTemp !== false,
       hapticsEnabled: rawHaptics !== false,
-      autoCompactEnabled: rawAutoCompact !== false,
+      autoCompactEnabled: Boolean(rawAutoCompact),
       autoCompactTokens: clampAutoCompactTokens(rawAutoCompactTokens),
       defaultAccountEmail: String(this.getSetting("defaultAccountEmail", "") || ""),
       defaultAccountByProvider:

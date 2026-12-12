@@ -118,8 +118,11 @@ const tabStates = new Map();
 const pendingTurnOutbox = [];
 // Map<requestId, { resolve, timer }> for native_user_submit -> native_submit_ack handshake
 const pendingNativeSubmits = new Map();
-// Latest active run reported by Hub over /ws/extension so Bridge UI never false-alarms while tools execute
+// Map<requestId, { resolve, timer }> for manage_pending_queue -> manage_pending_queue_ack handshake
+const pendingQueueActions = new Map();
+// Latest active run & pending Steer/Queue items reported by Hub over /ws/extension
 let hubActiveRun = null;
+let hubQueueSnapshot = { steers: [], queued: [] };
 
 function hubRunForTab(run, tabId, tabUrl) {
   if (!run || typeof run !== "object") return null;
@@ -140,6 +143,31 @@ function hubRunForTab(run, tabId, tabUrl) {
   return null;
 }
 
+function hubPendingItemsForTab(queue, tabId, tabUrl) {
+  if (!queue || typeof queue !== "object") return [];
+  const all = [
+    ...(Array.isArray(queue.steers) ? queue.steers : []),
+    ...(Array.isArray(queue.queued) ? queue.queued : []),
+  ];
+  if (all.length === 0) return [];
+  const tabKey = canonicalSessionKeyBg(tabUrl || "");
+  const matchedRun = hubRunForTab(hubActiveRun, tabId, tabUrl);
+  return all.filter((it) => {
+    if (!it || typeof it !== "object") return false;
+    if (typeof it.targetTabId === "number" && typeof tabId === "number" && it.targetTabId === tabId) {
+      return true;
+    }
+    const itemKey = canonicalSessionKeyBg(it.aistudioUrl || "");
+    if (itemKey && tabKey && itemKey === tabKey) {
+      return true;
+    }
+    if (matchedRun && it.conversationId && matchedRun.conversationId === it.conversationId) {
+      return true;
+    }
+    return false;
+  });
+}
+
 function notifyTabsHubRunState() {
   chrome.tabs
     .query({ url: ALL_PROVIDER_MATCHES })
@@ -151,6 +179,7 @@ function notifyTabsHubRunState() {
               type: "hub_run_state",
               wsConnected,
               hubActiveRun: hubRunForTab(hubActiveRun, t.id, t.url || ""),
+              hubPendingItems: hubPendingItemsForTab(hubQueueSnapshot, t.id, t.url || ""),
             })
             .catch(() => {});
         }
@@ -1430,7 +1459,6 @@ async function handleReconcileRequest(reqOrMsg) {
             text: activeTurnPayload?.text || "",
             attachments: Array.isArray(activeTurnPayload?.attachments) ? activeTurnPayload.attachments : [],
             provider: resolvedProv,
-            fallbackUsed: Boolean(activeTurnPayload?.fallbackUsed),
           };
         }
       }
@@ -1801,8 +1829,23 @@ async function handleHubMessage(msg) {
         ok: Boolean(msg.ok),
         error: msg.error || "",
         conversationId: msg.conversationId || "",
+        itemId: msg.itemId || "",
         steered: Boolean(msg.steered),
         queued: Boolean(msg.queued),
+        interrupted: Boolean(msg.interrupted),
+      });
+    }
+    return;
+  }
+
+  if (msg.type === "manage_pending_queue_ack") {
+    const pending = pendingQueueActions.get(msg.requestId);
+    if (pending) {
+      clearTimeout(pending.timer);
+      pendingQueueActions.delete(msg.requestId);
+      pending.resolve({
+        ok: Boolean(msg.ok),
+        result: msg.result || null,
       });
     }
     return;
@@ -1810,6 +1853,12 @@ async function handleHubMessage(msg) {
 
   if (msg.type === "hub_run_state") {
     hubActiveRun = msg.activeRun && typeof msg.activeRun === "object" ? msg.activeRun : null;
+    if (msg.queue && typeof msg.queue === "object") {
+      hubQueueSnapshot = {
+        steers: Array.isArray(msg.queue.steers) ? msg.queue.steers : [],
+        queued: Array.isArray(msg.queue.queued) ? msg.queue.queued : [],
+      };
+    }
     notifyTabsHubRunState();
     return;
   }
@@ -1889,7 +1938,6 @@ async function handleHubMessage(msg) {
       text: msg.text,
       attachments: Array.isArray(msg.attachments) ? msg.attachments : [],
       provider: prov,
-      fallbackUsed: false,
     };
     let ack = await sendToTabWithAutoInject(
       tabId,
@@ -2018,6 +2066,7 @@ function notifyTabsConnectionState() {
               wsConnected,
               directIntercept: settings.directIntercept,
               hubActiveRun: hubRunForTab(hubActiveRun, t.id, t.url || ""),
+              hubPendingItems: hubPendingItemsForTab(hubQueueSnapshot, t.id, t.url || ""),
             })
             .catch(() => {});
         }
@@ -2048,6 +2097,7 @@ async function connectHub() {
     }
     wsConnected = false;
     hubActiveRun = null;
+    hubQueueSnapshot = { steers: [], queued: [] };
     updateBadge();
     notifyTabsConnectionState();
     return;
@@ -2135,6 +2185,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       wsConnected,
       directIntercept: settings.directIntercept,
       hubActiveRun: hubRunForTab(hubActiveRun, sender.tab.id, msg.url || sender.tab.url || ""),
+      hubPendingItems: hubPendingItemsForTab(hubQueueSnapshot, sender.tab.id, msg.url || sender.tab.url || ""),
     });
     return false;
   }
@@ -2260,6 +2311,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       tabId,
       provider: prov,
       text: msg.text,
+      queueMode: msg.queueMode || "steer",
       title: msg.title || sender.tab?.title || "",
       url: msg.url || sender.tab?.url || "",
       mode: prov === "gemini" ? "chat" : msg.mode || "apps",
@@ -2269,6 +2321,38 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       clearTimeout(timer);
       pendingNativeSubmits.delete(requestId);
       sendResponse({ ok: false, error: "Failed to dispatch prompt to MCP Bridge Hub." });
+      return false;
+    }
+    return true;
+  }
+
+  if (msg.type === "manage_pending_queue") {
+    if (!wsConnected) {
+      sendResponse({ ok: false, error: "MCP Bridge Hub is disconnected." });
+      return false;
+    }
+    const requestId = "qact-" + Date.now() + "-" + Math.random().toString(36).slice(2, 7);
+    const timer = setTimeout(() => {
+      const p = pendingQueueActions.get(requestId);
+      if (p) {
+        pendingQueueActions.delete(requestId);
+        p.resolve({ ok: false, error: "Timed out waiting for Hub queue update." });
+      }
+    }, 4000);
+    pendingQueueActions.set(requestId, {
+      timer,
+      resolve: (ack) => sendResponse(ack),
+    });
+    const sent = sendToHub({
+      type: "manage_pending_queue",
+      requestId,
+      action: msg.action,
+      itemId: msg.itemId,
+    });
+    if (!sent) {
+      clearTimeout(timer);
+      pendingQueueActions.delete(requestId);
+      sendResponse({ ok: false, error: "Failed to reach MCP Bridge Hub." });
       return false;
     }
     return true;
@@ -2301,67 +2385,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     enqueueOrSendTurnEvent(msg);
     reportActiveBridgeStatus();
     sendResponse({ ok: true });
-    return false;
-  }
-
-  if (msg.type === "fallback_apps_429_to_playground" && sender.tab?.id) {
-    const tabId = sender.tab.id;
-    const saved = activeTurnPayload;
-    if (!saved || saved.requestId !== msg.requestId || saved.fallbackUsed) {
-      sendResponse({ ok: false });
-      return false;
-    }
-    saved.fallbackUsed = true;
-    const prefix = msg.accountPrefix && /^\/u\/\d+$/.test(msg.accountPrefix)
-      ? msg.accountPrefix
-      : resolveAccountPrefix("aistudio");
-    const playgroundUrl = `${AISTUDIO_ORIGIN}${prefix}/prompts/new_chat`;
-    sendResponse({ ok: true });
-
-    (async () => {
-      try {
-        await chrome.tabs.update(tabId, { url: playgroundUrl });
-        await waitTabLoadComplete(tabId, 12000);
-        const waitStart = Date.now();
-        let ready = false;
-        while (Date.now() - waitStart < 10000) {
-          const st = await sendToTabWithAutoInject(
-            tabId,
-            { type: "probe_status", wsConnected, directIntercept: settings.directIntercept },
-            "aistudio"
-          );
-          if (st && st.ok && st.ready && st.mode === "chat") {
-            ready = true;
-            break;
-          }
-          await new Promise((r) => setTimeout(r, 300));
-        }
-        if (!ready) {
-          throw new Error("Playground composer did not become ready in time after CreateApplet 429 fallback.");
-        }
-        const ack = await sendToTabWithAutoInject(
-          tabId,
-          {
-            type: "submit_prompt",
-            requestId: saved.requestId,
-            text: saved.text,
-            attachments: saved.attachments,
-          },
-          "aistudio"
-        );
-        if (!ack || !ack.ok) {
-          throw new Error((ack && ack.error) || "Failed to submit prompt in Playground fallback.");
-        }
-      } catch (err) {
-        stopActiveTurnTicker();
-        enqueueOrSendTurnEvent({
-          type: "turn_error",
-          provider: "aistudio",
-          requestId: saved.requestId,
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }
-    })();
     return false;
   }
 

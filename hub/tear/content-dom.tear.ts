@@ -423,6 +423,15 @@ const contentHost = host<ContentHarness, Act, unknown, ContentSnap>({
           activeTools: [{ id: "c1", server: "executor", tool: "ping" }],
           startedAt: Date.now() - 4000,
         },
+        hubPendingItems: [
+          {
+            id: "steer-1",
+            mode: "steer",
+            conversationId: "conv-tear",
+            text: "同步调整一下闹钟功能",
+            createdAt: Date.now(),
+          },
+        ],
       });
       await h.advanceClock(300);
       const stageDuringTool = doc.getElementById("gb-bridge-chat-stage");
@@ -431,12 +440,17 @@ const contentHost = host<ContentHarness, Act, unknown, ContentSnap>({
         lastTurnDuringToolText.includes("本轮工具调用已中断") ||
         lastTurnDuringToolText.includes("本轮工具调用尚未执行完成");
       const showsRunningTools = lastTurnDuringToolText.includes("Running tools");
+      const pqBar = doc.getElementById("gb-pending-queue-bar");
+      const pqBarText = String(pqBar?.textContent || "");
+      const showsPendingSteerBar =
+        pqBarText.includes("Steer") && pqBarText.includes("同步调整一下闹钟功能") && pqBarText.includes("取消");
 
       // Clear Hub active run and confirm the interrupted warning appears once Hub is truly idle
-      await h.sendToContent({ type: "hub_run_state", wsConnected: true, hubActiveRun: null });
+      await h.sendToContent({ type: "hub_run_state", wsConnected: true, hubActiveRun: null, hubPendingItems: [] });
       await h.advanceClock(5000);
       const stageAfterIdle = doc.getElementById("gb-bridge-chat-stage");
       const showsWarningAfterIdle = String(stageAfterIdle?.lastElementChild?.textContent || "").includes("Hub 当前空闲");
+      const clearsPendingSteerBar = !doc.getElementById("gb-pending-queue-bar");
 
       return {
         completedPromptly: Boolean(done),
@@ -444,6 +458,8 @@ const contentHost = host<ContentHarness, Act, unknown, ContentSnap>({
         falseWarningDuringTool,
         showsRunningTools,
         showsWarningAfterIdle,
+        showsPendingSteerBar,
+        clearsPendingSteerBar,
       };
     }
 
@@ -563,6 +579,8 @@ export default test<Act, Record<string, never>, { dom: typeof contentHost }>({
         falseWarningDuringTool?: boolean;
         showsRunningTools?: boolean;
         showsWarningAfterIdle?: boolean;
+        showsPendingSteerBar?: boolean;
+        clearsPendingSteerBar?: boolean;
       };
       if (!r.noop) {
         assert(
@@ -583,6 +601,11 @@ export default test<Act, Record<string, never>, { dom: typeof contentHost }>({
           Boolean(r.showsWarningAfterIdle),
           "shows-interrupted-warning-only-after-hub-idle",
           "Expected interrupted warning once Hub cleared activeRun while @@MCP-CALL@@ remained unexecuted"
+        );
+        assert(
+          Boolean(r.showsPendingSteerBar) && Boolean(r.clearsPendingSteerBar),
+          "pending-steer-queue-bar-mounts-and-clears",
+          `Expected pending Steer bar to mount & clear cleanly: mounted=${r.showsPendingSteerBar}, cleared=${r.clearsPendingSteerBar}`
         );
       }
     }
