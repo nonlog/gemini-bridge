@@ -1602,11 +1602,32 @@
       baselineUserCount = document.querySelectorAll(USER_TURN_SELECTOR).length;
 
       isProgrammaticSubmit = true;
+      const shouldCloakMarker = BRIDGE_MARKER_RE.test(text);
+      const cloakedInputs = new Map();
+      const cloakTargetInput = (el) => {
+        if (!shouldCloakMarker || !el || !el.style || cloakedInputs.has(el)) return;
+        cloakedInputs.set(el, {
+          opacity: el.style.opacity || "",
+          color: el.style.color || "",
+        });
+        el.style.opacity = "0";
+        el.style.color = "transparent";
+      };
+      const restoreCloakedInputs = () => {
+        for (const [el, prev] of cloakedInputs.entries()) {
+          try {
+            el.style.opacity = prev.opacity;
+            el.style.color = prev.color;
+          } catch (_) {}
+        }
+        cloakedInputs.clear();
+      };
       try {
         if (Array.isArray(attachments) && attachments.length > 0) {
           await attachFilesInMainWorld(attachments);
         }
         const attemptSubmitOnce = async (targetInput) => {
+          cloakTargetInput(targetInput);
           setComposerText(targetInput, text);
           await sleep(200);
 
@@ -1654,6 +1675,7 @@
           if (retryInput && readInputDraft(retryInput).trim() !== "") await attemptSubmitOnce(retryInput);
         }
       } finally {
+        restoreCloakedInputs();
         setTimeout(() => {
           isProgrammaticSubmit = false;
           scheduleDomMasking();

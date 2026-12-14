@@ -1500,6 +1500,70 @@ async function run() {
         "Composer model/submode chips must render completely when ext.url is empty after reboot"
       );
       console.log("[self-test] 12. Post-reboot cold-boot UI smoke test (ext.url === '') & gzip JSON API verified");
+
+      // 13. Native Extension Popup / In-Page Header MCP Admin WS RPC (zero-CORS /ws/extension management)
+      const sendMcpAdminWs = (action, payload = {}) =>
+        new Promise((resolve, reject) => {
+          const reqId = `madm_test_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+          const timeout = setTimeout(() => reject(new Error(`mcp_admin ${action} timed out`)), 6000);
+          const onMsg = (ev) => {
+            try {
+              const data = JSON.parse(String(ev.data));
+              if (data.type === "mcp_admin_ack" && data.requestId === reqId) {
+                clearTimeout(timeout);
+                extWs.removeEventListener("message", onMsg);
+                resolve(data);
+              }
+            } catch (_) {}
+          };
+          extWs.addEventListener("message", onMsg);
+          extWs.send(JSON.stringify({ type: "mcp_admin", requestId: reqId, action, payload }));
+        });
+
+      const stAck = await sendMcpAdminWs("get_state");
+      assert.equal(stAck.ok, true, "mcp_admin get_state must succeed");
+      assert.ok(Array.isArray(stAck.mcpServers) && stAck.mcpServers.length >= 1, "mcp_admin get_state must return mcpServers with full tool schemas");
+
+      const toggleAck = await sendMcpAdminWs("update_settings", {
+        disabledMcpTools: ["executor:execute"],
+        maxToolRounds: 42,
+      });
+      assert.equal(toggleAck.ok, true, "mcp_admin update_settings must succeed");
+      assert.deepEqual(toggleAck.hubSettings.disabledMcpTools, ["executor:execute"]);
+      assert.equal(toggleAck.hubSettings.maxToolRounds, 42);
+
+      // Reset disabledMcpTools back to []
+      await sendMcpAdminWs("update_settings", { disabledMcpTools: [], maxToolRounds: 30 });
+
+      const createAck = await sendMcpAdminWs("create_server", {
+        name: "ext-panel-mcp",
+        url: `${httpProto}${loopback}:${mockPort}/mcp`,
+        authType: "bearer",
+        bearerToken: "live-oauth-token-xyz",
+      });
+      assert.equal(createAck.ok, true, "mcp_admin create_server must connect & register new MCP server");
+      assert.ok(
+        createAck.mcpServers.some((s) => s.name === "ext-panel-mcp" && s.connected),
+        "newly created MCP server must appear connected in mcpServers snapshot"
+      );
+
+      const oauthAck = await sendMcpAdminWs("start_oauth", {
+        name: "ext-panel-mcp",
+        callbackUrl: `${baseHttp}/api/mcp/oauth/callback`,
+      });
+      assert.equal(oauthAck.ok, true, "mcp_admin start_oauth must issue PKCE authorizationUrl");
+      assert.ok(String(oauthAck.authorizationUrl || "").includes("client_id=dyn-client-001"));
+
+      const reloadSrvAck = await sendMcpAdminWs("reload_server", { name: "ext-panel-mcp" });
+      assert.equal(reloadSrvAck.ok, true, "mcp_admin reload_server must succeed");
+
+      const delAck = await sendMcpAdminWs("delete_server", { name: "ext-panel-mcp" });
+      assert.equal(delAck.ok, true, "mcp_admin delete_server must remove MCP server");
+      assert.ok(
+        !delAck.mcpServers.some((s) => s.name === "ext-panel-mcp"),
+        "deleted MCP server must be removed from mcpServers snapshot"
+      );
+      console.log("[self-test] 13. Extension native MCP Admin WS RPC (CRUD + per-tool switches + reload) verified");
     } finally {
       await new Promise((r) => mockMcp.close(r));
     }

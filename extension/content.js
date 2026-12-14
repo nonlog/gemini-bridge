@@ -91,7 +91,24 @@
   let domMaskTimer = null;
   let foldObserver = null;
   let lastNativeUserDraft = "";
+  let nativeDraftSafetyTimer = null;
   let nativeDispatchPending = false;
+  function setOptimisticNativeUserDraft(text) {
+    if (nativeDraftSafetyTimer) {
+      clearTimeout(nativeDraftSafetyTimer);
+      nativeDraftSafetyTimer = null;
+    }
+    lastNativeUserDraft = String(text || "");
+    if (lastNativeUserDraft) {
+      nativeDraftSafetyTimer = setTimeout(() => {
+        nativeDraftSafetyTimer = null;
+        if (lastNativeUserDraft) {
+          lastNativeUserDraft = "";
+          if (bridgeChatUi) scheduleDomMasking();
+        }
+      }, 12000);
+    }
+  }
   let hubActiveRun = null;
   let hubPendingItems = [];
   let hubStatusSynced = false;
@@ -186,6 +203,11 @@
       path.setAttribute(
         "d",
         "M4 7h16v2H4V7zm3 4h10v2H7v-2zm3 4h4v2h-4v-2z"
+      );
+    } else if (kind === "mcp") {
+      path.setAttribute(
+        "d",
+        "M7 3v4H5v4a5 5 0 0 0 4 4.9V21h6v-5.1A5 5 0 0 0 19 11V7h-2V3h-2v4H9V3H7zm0 6h10v2a3 3 0 0 1-3 3h-4a3 3 0 0 1-3-3V9z"
       );
     } else {
       path.setAttribute(
@@ -301,7 +323,12 @@
     document.getElementById("gb-compact-popover")?.remove();
   }
 
+  function closeMcpPopover() {
+    document.getElementById("gb-mcp-popover")?.remove();
+  }
+
   function openCompactPopover(anchorBtn) {
+    closeMcpPopover();
     const existing = document.getElementById("gb-compact-popover");
     if (existing) {
       existing.remove();
@@ -415,6 +442,628 @@
     return btn;
   }
 
+  let mcpPopoverState = {
+    servers: [],
+    hubSettings: { disabledMcpServers: [], disabledMcpTools: [], maxToolRounds: 30 },
+    searchQuery: "",
+    expandedServers: new Set(),
+    pendingDeleteTimers: new Map(),
+    editingServer: null,
+    editorOpen: false,
+  };
+  let refreshOpenMcpPopoverFn = null;
+
+  function sendMcpAdminFromContent(action, payload = {}, openTab = true) {
+    return new Promise((resolve) => {
+      try {
+        chrome.runtime.sendMessage(
+          {
+            type: "mcp_admin_request",
+            action,
+            payload,
+            openTab,
+          },
+          (res) => {
+            if (chrome.runtime.lastError) {
+              resolve({ ok: false, error: chrome.runtime.lastError.message });
+              return;
+            }
+            resolve(res || { ok: false, error: "未收到扩展后台响应。" });
+          }
+        );
+      } catch (err) {
+        resolve({ ok: false, error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+  }
+
+  function openMcpPopover(anchorBtn) {
+    closeCompactPopover();
+    const existing = document.getElementById("gb-mcp-popover");
+    if (existing) {
+      existing.remove();
+      refreshOpenMcpPopoverFn = null;
+      return;
+    }
+
+    const rect = anchorBtn.getBoundingClientRect();
+    const pop = document.createElement("div");
+    pop.id = "gb-mcp-popover";
+    pop.className = "gb-mcp-popover";
+    pop.style.top = `${Math.round(rect.bottom + 8)}px`;
+    pop.style.right = `${Math.max(12, Math.round(window.innerWidth - rect.right))}px`;
+
+    // Header row
+    const head = document.createElement("div");
+    head.className = "gb-mp-head";
+
+    const titleWrap = document.createElement("div");
+    titleWrap.className = "gb-mp-title-wrap";
+    const titleEl = document.createElement("span");
+    titleEl.className = "gb-mp-title";
+    titleEl.textContent = "MCP 服务与工具管理";
+    const summaryBadge = document.createElement("span");
+    summaryBadge.className = "gb-mp-badge";
+    summaryBadge.textContent = "读取中…";
+    titleWrap.appendChild(titleEl);
+    titleWrap.appendChild(summaryBadge);
+    head.appendChild(titleWrap);
+
+    const headBtns = document.createElement("div");
+    headBtns.className = "gb-mp-head-btns";
+    const reloadAllBtn = document.createElement("button");
+    reloadAllBtn.type = "button";
+    reloadAllBtn.className = "gb-mp-btn";
+    reloadAllBtn.textContent = "↻ 刷新";
+    const addSrvBtn = document.createElement("button");
+    addSrvBtn.type = "button";
+    addSrvBtn.className = "gb-mp-btn gb-mp-btn-primary";
+    addSrvBtn.textContent = "＋ 新增";
+    headBtns.appendChild(reloadAllBtn);
+    headBtns.appendChild(addSrvBtn);
+    head.appendChild(headBtns);
+    pop.appendChild(head);
+
+    // Search row
+    const searchInput = document.createElement("input");
+    searchInput.type = "text";
+    searchInput.className = "gb-mp-input";
+    searchInput.placeholder = "搜索 MCP 服务、工具名或描述…";
+    searchInput.value = mcpPopoverState.searchQuery || "";
+    pop.appendChild(searchInput);
+
+    // Feedback bar
+    const feedbackEl = document.createElement("div");
+    feedbackEl.className = "gb-mp-feedback";
+    feedbackEl.hidden = true;
+    pop.appendChild(feedbackEl);
+
+    function setFeedback(msg, tone = "info") {
+      if (!msg) {
+        feedbackEl.hidden = true;
+        feedbackEl.textContent = "";
+        return;
+      }
+      feedbackEl.hidden = false;
+      feedbackEl.className = "gb-mp-feedback" + (tone === "err" ? " err" : tone === "ok" ? " ok" : "");
+      feedbackEl.textContent = String(msg);
+    }
+
+    // Inline Add/Edit drawer
+    const editorBox = document.createElement("div");
+    editorBox.className = "gb-mp-editor";
+    editorBox.hidden = true;
+
+    const edTitle = document.createElement("div");
+    edTitle.className = "gb-mp-ed-title";
+    edTitle.textContent = "新增远程 MCP 服务";
+    editorBox.appendChild(edTitle);
+
+    const edName = document.createElement("input");
+    edName.type = "text";
+    edName.className = "gb-mp-input";
+    edName.placeholder = "服务名称（如 executor、github）";
+    editorBox.appendChild(edName);
+
+    const edUrl = document.createElement("input");
+    edUrl.type = "url";
+    edUrl.className = "gb-mp-input";
+    edUrl.placeholder = "远程 MCP URL（https://example.com/mcp）";
+    editorBox.appendChild(edUrl);
+
+    const edAuth = document.createElement("select");
+    edAuth.className = "gb-mp-input";
+    for (const [val, label] of [
+      ["auto", "认证：自动探测 (OAuth 2.1 / Bearer)"],
+      ["oauth2", "认证：OAuth 2.1 网页登录 (PKCE)"],
+      ["bearer", "认证：静态 Bearer Token"],
+      ["headers", "认证：自定义 HTTP Headers (JSON)"],
+      ["none", "认证：公开接口 (无认证)"],
+    ]) {
+      const opt = document.createElement("option");
+      opt.value = val;
+      opt.textContent = label;
+      edAuth.appendChild(opt);
+    }
+    editorBox.appendChild(edAuth);
+
+    const edBearer = document.createElement("input");
+    edBearer.type = "password";
+    edBearer.className = "gb-mp-input";
+    edBearer.placeholder = "可选静态 Bearer Token（留空保持原值）";
+    editorBox.appendChild(edBearer);
+
+    const edScopes = document.createElement("input");
+    edScopes.type = "text";
+    edScopes.className = "gb-mp-input";
+    edScopes.placeholder = "可选 OAuth Scopes（留空自动发现）";
+    editorBox.appendChild(edScopes);
+
+    const edHeaders = document.createElement("textarea");
+    edHeaders.className = "gb-mp-input gb-mp-textarea";
+    edHeaders.placeholder = '{"X-API-Key": "..."}';
+    edHeaders.hidden = true;
+    editorBox.appendChild(edHeaders);
+
+    function syncEdAuthVisibility() {
+      const m = edAuth.value || "auto";
+      edBearer.hidden = !(m === "auto" || m === "bearer");
+      edScopes.hidden = !(m === "auto" || m === "oauth2");
+      edHeaders.hidden = m !== "headers";
+    }
+    edAuth.addEventListener("change", syncEdAuthVisibility);
+
+    const edActions = document.createElement("div");
+    edActions.className = "gb-mp-ed-actions";
+    const edCancelBtn = document.createElement("button");
+    edCancelBtn.type = "button";
+    edCancelBtn.className = "gb-mp-btn";
+    edCancelBtn.textContent = "取消";
+    const edSaveBtn = document.createElement("button");
+    edSaveBtn.type = "button";
+    edSaveBtn.className = "gb-mp-btn gb-mp-btn-primary";
+    edSaveBtn.textContent = "保存并连接";
+    edActions.appendChild(edCancelBtn);
+    edActions.appendChild(edSaveBtn);
+    editorBox.appendChild(edActions);
+    pop.appendChild(editorBox);
+
+    function openEditor(srv = null) {
+      mcpPopoverState.editingServer = srv ? srv.name : "";
+      mcpPopoverState.editorOpen = true;
+      edTitle.textContent = srv ? `编辑 MCP 服务: ${srv.name}` : "新增远程 MCP 服务";
+      edName.value = srv ? srv.name : "";
+      edUrl.value = srv ? srv.url || "" : "";
+      edAuth.value = srv ? srv.authType || "auto" : "auto";
+      edBearer.value = "";
+      edScopes.value = srv ? srv.oauthScopes || "" : "";
+      edHeaders.value =
+        srv && srv.headers && Object.keys(srv.headers).length > 0 ? JSON.stringify(srv.headers, null, 2) : "";
+      syncEdAuthVisibility();
+      editorBox.hidden = false;
+      edName.focus();
+    }
+
+    function closeEditor() {
+      mcpPopoverState.editorOpen = false;
+      mcpPopoverState.editingServer = "";
+      editorBox.hidden = true;
+    }
+
+    addSrvBtn.addEventListener("click", () => {
+      if (!editorBox.hidden && !mcpPopoverState.editingServer) closeEditor();
+      else openEditor(null);
+    });
+    edCancelBtn.addEventListener("click", () => closeEditor());
+
+    // List container
+    const listBox = document.createElement("div");
+    listBox.className = "gb-mp-list";
+    pop.appendChild(listBox);
+
+    function applyAckAndRender(ack) {
+      if (ack && Array.isArray(ack.mcpServers)) {
+        mcpPopoverState.servers = ack.mcpServers;
+      }
+      if (ack && ack.hubSettings && typeof ack.hubSettings === "object") {
+        mcpPopoverState.hubSettings = {
+          ...mcpPopoverState.hubSettings,
+          ...ack.hubSettings,
+          disabledMcpServers: Array.isArray(ack.hubSettings.disabledMcpServers)
+            ? ack.hubSettings.disabledMcpServers
+            : [],
+          disabledMcpTools: Array.isArray(ack.hubSettings.disabledMcpTools)
+            ? ack.hubSettings.disabledMcpTools
+            : [],
+        };
+      }
+      renderList();
+    }
+
+    function renderList() {
+      while (listBox.firstChild) listBox.removeChild(listBox.firstChild);
+      const disabledServers = new Set(mcpPopoverState.hubSettings.disabledMcpServers || []);
+      const disabledTools = new Set(mcpPopoverState.hubSettings.disabledMcpTools || []);
+      const q = (mcpPopoverState.searchQuery || "").trim().toLowerCase();
+
+      let enabledSrvCount = 0;
+      let enabledToolTotal = 0;
+      let allToolTotal = 0;
+      for (const s of mcpPopoverState.servers) {
+        const sOn = !disabledServers.has(s.name);
+        if (sOn && s.connected) enabledSrvCount += 1;
+        const ts = Array.isArray(s.tools) ? s.tools : [];
+        for (const t of ts) {
+          const tn = typeof t === "string" ? t : t?.name || "";
+          if (!tn) continue;
+          allToolTotal += 1;
+          if (sOn && !disabledTools.has(`${s.name}:${tn}`)) enabledToolTotal += 1;
+        }
+      }
+      summaryBadge.textContent = `${enabledSrvCount}/${mcpPopoverState.servers.length} 服务 · ${enabledToolTotal}/${allToolTotal} 工具`;
+
+      if (mcpPopoverState.servers.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "gb-mp-empty";
+        empty.textContent = "暂无已配置 MCP 服务，点击右上角「＋ 新增」即可直接添加。";
+        listBox.appendChild(empty);
+        return;
+      }
+
+      let rendered = 0;
+      for (const srv of mcpPopoverState.servers) {
+        const normTools = (Array.isArray(srv.tools) ? srv.tools : [])
+          .map((t) => (typeof t === "string" ? { name: t, description: "" } : { name: t?.name || "", description: t?.description || "" }))
+          .filter((t) => t.name);
+
+        const srvMatch = !q || srv.name.toLowerCase().includes(q) || String(srv.url || "").toLowerCase().includes(q);
+        const toolMatches = q
+          ? normTools.filter((t) => t.name.toLowerCase().includes(q) || t.description.toLowerCase().includes(q))
+          : normTools;
+
+        if (q && !srvMatch && toolMatches.length === 0) continue;
+        rendered += 1;
+
+        const srvEnabled = !disabledServers.has(srv.name);
+        const enabledToolsHere = normTools.filter((t) => !disabledTools.has(`${srv.name}:${t.name}`)).length;
+
+        const card = document.createElement("div");
+        card.className = "gb-mp-card" + (srvEnabled ? "" : " is-disabled");
+
+        const topRow = document.createElement("div");
+        topRow.className = "gb-mp-card-top";
+
+        const leftInfo = document.createElement("div");
+        leftInfo.className = "gb-mp-srv-left";
+        const dot = document.createElement("span");
+        dot.className = "gb-mp-dot " + (srv.connected ? "ok" : srv.authRequired ? "warn" : "err");
+        leftInfo.appendChild(dot);
+
+        const nm = document.createElement("span");
+        nm.className = "gb-mp-srv-name";
+        nm.textContent = srv.name;
+        leftInfo.appendChild(nm);
+
+        const cnt = document.createElement("span");
+        cnt.className = "gb-mp-chip";
+        cnt.textContent = `${enabledToolsHere}/${normTools.length}`;
+        leftInfo.appendChild(cnt);
+        topRow.appendChild(leftInfo);
+
+        const sw = document.createElement("input");
+        sw.type = "checkbox";
+        sw.checked = srvEnabled;
+        sw.title = srvEnabled ? "点击停用此 MCP 服务" : "点击启用此 MCP 服务";
+        sw.addEventListener("change", async () => {
+          const next = new Set(mcpPopoverState.hubSettings.disabledMcpServers || []);
+          if (sw.checked) next.delete(srv.name);
+          else next.add(srv.name);
+          mcpPopoverState.hubSettings.disabledMcpServers = Array.from(next);
+          renderList();
+          const ack = await sendMcpAdminFromContent("update_settings", {
+            disabledMcpServers: mcpPopoverState.hubSettings.disabledMcpServers,
+          });
+          if (ack && ack.ok) applyAckAndRender(ack);
+          else setFeedback(ack?.error || "更新服务开关失败", "err");
+        });
+        topRow.appendChild(sw);
+        card.appendChild(topRow);
+
+        if (srv.error && !srv.connected) {
+          const errEl = document.createElement("div");
+          errEl.className = "gb-mp-err";
+          errEl.textContent = srv.authRequired ? "🔒 需要 OAuth 2.1 授权登录" : `⚠️ ${srv.error}`;
+          card.appendChild(errEl);
+        }
+
+        const actRow = document.createElement("div");
+        actRow.className = "gb-mp-card-acts";
+
+        const expanded = mcpPopoverState.expandedServers.has(srv.name) || (Boolean(q) && toolMatches.length > 0);
+        if (normTools.length > 0) {
+          const expBtn = document.createElement("button");
+          expBtn.type = "button";
+          expBtn.className = "gb-mp-mini-btn";
+          expBtn.textContent = `${expanded ? "▾" : "▸"} 工具 (${enabledToolsHere}/${normTools.length})`;
+          expBtn.addEventListener("click", () => {
+            if (mcpPopoverState.expandedServers.has(srv.name)) mcpPopoverState.expandedServers.delete(srv.name);
+            else mcpPopoverState.expandedServers.add(srv.name);
+            renderList();
+          });
+          actRow.appendChild(expBtn);
+        }
+
+        if (srv.authRequired || srv.authType === "oauth2" || srv.hasOAuthToken || srv.authType === "auto") {
+          const oaBtn = document.createElement("button");
+          oaBtn.type = "button";
+          oaBtn.className = "gb-mp-mini-btn" + (srv.authRequired ? " warn" : "");
+          oaBtn.textContent = srv.authRequired ? "🔑 立即授权" : "🔑 授权";
+          oaBtn.addEventListener("click", async () => {
+            oaBtn.disabled = true;
+            const ack = await sendMcpAdminFromContent("start_oauth", { name: srv.name }, true);
+            oaBtn.disabled = false;
+            if (ack && ack.ok) setFeedback(`已打开 "${srv.name}" OAuth 授权标签页。`, "ok");
+            else setFeedback(ack?.error || "启动 OAuth 失败", "err");
+          });
+          actRow.appendChild(oaBtn);
+        }
+
+        const rlBtn = document.createElement("button");
+        rlBtn.type = "button";
+        rlBtn.className = "gb-mp-mini-btn";
+        rlBtn.textContent = "↻ 重连";
+        rlBtn.addEventListener("click", async () => {
+          rlBtn.disabled = true;
+          rlBtn.textContent = "重连…";
+          const ack = await sendMcpAdminFromContent("reload_server", { name: srv.name });
+          rlBtn.disabled = false;
+          rlBtn.textContent = "↻ 重连";
+          if (ack && ack.ok) {
+            applyAckAndRender(ack);
+            setFeedback(`✓ "${srv.name}" 已刷新`, "ok");
+          } else {
+            setFeedback(ack?.error || "重连失败", "err");
+          }
+        });
+        actRow.appendChild(rlBtn);
+
+        const editBtn = document.createElement("button");
+        editBtn.type = "button";
+        editBtn.className = "gb-mp-mini-btn";
+        editBtn.textContent = "✎ 编辑";
+        editBtn.addEventListener("click", () => openEditor(srv));
+        actRow.appendChild(editBtn);
+
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        const confirming = mcpPopoverState.pendingDeleteTimers.has(srv.name);
+        delBtn.className = "gb-mp-mini-btn" + (confirming ? " danger" : "");
+        delBtn.textContent = confirming ? "确认删除?" : "🗑";
+        delBtn.addEventListener("click", async () => {
+          if (!mcpPopoverState.pendingDeleteTimers.has(srv.name)) {
+            const t = setTimeout(() => {
+              mcpPopoverState.pendingDeleteTimers.delete(srv.name);
+              renderList();
+            }, 3500);
+            mcpPopoverState.pendingDeleteTimers.set(srv.name, t);
+            renderList();
+            return;
+          }
+          clearTimeout(mcpPopoverState.pendingDeleteTimers.get(srv.name));
+          mcpPopoverState.pendingDeleteTimers.delete(srv.name);
+          delBtn.disabled = true;
+          const ack = await sendMcpAdminFromContent("delete_server", { name: srv.name });
+          if (ack && ack.ok) {
+            mcpPopoverState.expandedServers.delete(srv.name);
+            applyAckAndRender(ack);
+            setFeedback(`已删除 "${srv.name}"`, "ok");
+          } else {
+            setFeedback(ack?.error || "删除失败", "err");
+            renderList();
+          }
+        });
+        actRow.appendChild(delBtn);
+        card.appendChild(actRow);
+
+        if (expanded && normTools.length > 0) {
+          const drawer = document.createElement("div");
+          drawer.className = "gb-mp-tools";
+
+          const batchRow = document.createElement("div");
+          batchRow.className = "gb-mp-tools-head";
+          const batchLbl = document.createElement("span");
+          batchLbl.textContent = `工具开关 (${enabledToolsHere}/${normTools.length})`;
+          batchRow.appendChild(batchLbl);
+
+          const bBtns = document.createElement("div");
+          bBtns.style.display = "flex";
+          bBtns.style.gap = "4px";
+          for (const [enableAll, txt] of [
+            [true, "全开"],
+            [false, "全关"],
+          ]) {
+            const bb = document.createElement("button");
+            bb.type = "button";
+            bb.className = "gb-mp-mini-btn";
+            bb.textContent = txt;
+            bb.addEventListener("click", async () => {
+              const set = new Set(mcpPopoverState.hubSettings.disabledMcpTools || []);
+              for (const tool of normTools) {
+                const k = `${srv.name}:${tool.name}`;
+                if (enableAll) set.delete(k);
+                else set.add(k);
+              }
+              mcpPopoverState.hubSettings.disabledMcpTools = Array.from(set);
+              renderList();
+              const ack = await sendMcpAdminFromContent("update_settings", {
+                disabledMcpTools: mcpPopoverState.hubSettings.disabledMcpTools,
+              });
+              if (ack && ack.ok) applyAckAndRender(ack);
+            });
+            bBtns.appendChild(bb);
+          }
+          batchRow.appendChild(bBtns);
+          drawer.appendChild(batchRow);
+
+          const showTools = q && toolMatches.length > 0 ? toolMatches : normTools;
+          for (const tool of showTools) {
+            const tRow = document.createElement("div");
+            tRow.className = "gb-mp-tool-row";
+            tRow.title = tool.description ? `${tool.name}\n${tool.description}` : tool.name;
+
+            const tTxt = document.createElement("div");
+            tTxt.className = "gb-mp-tool-txt";
+            const tNm = document.createElement("div");
+            tNm.className = "gb-mp-tool-name";
+            tNm.textContent = tool.name;
+            tTxt.appendChild(tNm);
+            if (tool.description) {
+              const tDs = document.createElement("div");
+              tDs.className = "gb-mp-tool-desc";
+              tDs.textContent = tool.description;
+              tTxt.appendChild(tDs);
+            }
+            tRow.appendChild(tTxt);
+
+            const tSw = document.createElement("input");
+            tSw.type = "checkbox";
+            tSw.checked = !disabledTools.has(`${srv.name}:${tool.name}`);
+            tSw.addEventListener("change", async () => {
+              const set = new Set(mcpPopoverState.hubSettings.disabledMcpTools || []);
+              const k = `${srv.name}:${tool.name}`;
+              if (tSw.checked) set.delete(k);
+              else set.add(k);
+              mcpPopoverState.hubSettings.disabledMcpTools = Array.from(set);
+              renderList();
+              const ack = await sendMcpAdminFromContent("update_settings", {
+                disabledMcpTools: mcpPopoverState.hubSettings.disabledMcpTools,
+              });
+              if (ack && ack.ok) applyAckAndRender(ack);
+            });
+            tRow.appendChild(tSw);
+            drawer.appendChild(tRow);
+          }
+          card.appendChild(drawer);
+        }
+
+        listBox.appendChild(card);
+      }
+
+      if (rendered === 0) {
+        const empty = document.createElement("div");
+        empty.className = "gb-mp-empty";
+        empty.textContent = `未找到匹配 "${q}" 的 MCP 服务或工具。`;
+        listBox.appendChild(empty);
+      }
+    }
+
+    searchInput.addEventListener("input", () => {
+      mcpPopoverState.searchQuery = searchInput.value || "";
+      renderList();
+    });
+
+    reloadAllBtn.addEventListener("click", async () => {
+      reloadAllBtn.disabled = true;
+      reloadAllBtn.textContent = "刷新中…";
+      setFeedback("");
+      const ack = await sendMcpAdminFromContent("reload_all");
+      reloadAllBtn.disabled = false;
+      reloadAllBtn.textContent = "↻ 刷新";
+      if (ack && ack.ok) {
+        applyAckAndRender(ack);
+        setFeedback("✓ 已刷新全部 MCP 服务与工具。", "ok");
+      } else {
+        setFeedback(ack?.error || "刷新失败", "err");
+      }
+    });
+
+    edSaveBtn.addEventListener("click", async () => {
+      const name = (edName.value || "").trim();
+      const url = (edUrl.value || "").trim();
+      const authType = edAuth.value || "auto";
+      const bearerToken = (edBearer.value || "").trim();
+      const oauthScopes = (edScopes.value || "").trim();
+      let headers = {};
+      if (!name || !url) {
+        setFeedback("请填写服务名称与 URL。", "err");
+        return;
+      }
+      if (authType === "headers" && (edHeaders.value || "").trim()) {
+        try {
+          headers = JSON.parse(edHeaders.value.trim());
+        } catch (_) {
+          setFeedback("Headers 必须是合法 JSON 对象。", "err");
+          return;
+        }
+      }
+      edSaveBtn.disabled = true;
+      edSaveBtn.textContent = "连接中…";
+      const act = mcpPopoverState.editingServer ? "update_server" : "create_server";
+      const ack = await sendMcpAdminFromContent(act, {
+        existingName: mcpPopoverState.editingServer || undefined,
+        name,
+        url,
+        authType,
+        bearerToken,
+        headers,
+        oauthScopes,
+      });
+      edSaveBtn.disabled = false;
+      edSaveBtn.textContent = "保存并连接";
+      if (ack && ack.ok) {
+        closeEditor();
+        applyAckAndRender(ack);
+        setFeedback(`✓ 已保存 "${name}"`, "ok");
+      } else {
+        setFeedback(ack?.error || "保存失败", "err");
+      }
+    });
+
+    refreshOpenMcpPopoverFn = applyAckAndRender;
+    document.body.appendChild(pop);
+
+    if (mcpPopoverState.servers.length > 0) {
+      renderList();
+    }
+    sendMcpAdminFromContent("get_state").then((ack) => {
+      if (!document.body.contains(pop)) return;
+      if (ack && ack.ok) {
+        applyAckAndRender(ack);
+      } else {
+        summaryBadge.textContent = "未连接";
+        setFeedback(ack?.error || "无法从 Hub 获取 MCP 列表", "err");
+      }
+    });
+
+    const onOutsideClick = (ev) => {
+      if (!document.body.contains(pop)) {
+        refreshOpenMcpPopoverFn = null;
+        document.removeEventListener("mousedown", onOutsideClick, true);
+        return;
+      }
+      if (pop.contains(ev.target) || anchorBtn.contains(ev.target)) return;
+      pop.remove();
+      refreshOpenMcpPopoverFn = null;
+      document.removeEventListener("mousedown", onOutsideClick, true);
+    };
+    document.addEventListener("mousedown", onOutsideClick, true);
+  }
+
+  function createMcpHeaderBtn() {
+    const btn = document.createElement("button");
+    btn.id = "gb-header-mcp-btn";
+    btn.type = "button";
+    btn.className = "gb-header-preview-toggle";
+    setHeaderBtnLabel(btn, "mcp", "MCP");
+    btn.title = "直接管理远程 MCP 服务、OAuth 授权与单个工具开关（无需打开网页端）";
+    btn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      openMcpPopover(btn);
+    });
+    return btn;
+  }
+
   function ensureBuildHeaderToggleButton() {
     try {
       applyWideBuildModeDom();
@@ -428,6 +1077,9 @@
         if (anchorBtn && anchorBtn.parentElement) {
           if (!document.getElementById("gb-toggle-bridge-ui-btn")) {
             anchorBtn.parentElement.insertBefore(createBridgeUiToggleBtn(), anchorBtn);
+          }
+          if (!document.getElementById("gb-header-mcp-btn")) {
+            anchorBtn.parentElement.insertBefore(createMcpHeaderBtn(), anchorBtn);
           }
           if (!document.getElementById("gb-header-compact-btn")) {
             anchorBtn.parentElement.insertBefore(createCompactHeaderBtn(), anchorBtn);
@@ -468,6 +1120,9 @@
         if (firstBtn && firstBtn.parentElement) {
           if (!document.getElementById("gb-toggle-bridge-ui-btn")) {
             firstBtn.parentElement.insertBefore(createBridgeUiToggleBtn(), firstBtn);
+          }
+          if (!document.getElementById("gb-header-mcp-btn")) {
+            firstBtn.parentElement.insertBefore(createMcpHeaderBtn(), firstBtn);
           }
           if (!document.getElementById("gb-header-compact-btn")) {
             firstBtn.parentElement.insertBefore(createCompactHeaderBtn(), firstBtn);
@@ -2733,6 +3388,256 @@
         color: #0b1426 !important;
         font-weight: 600 !important;
       }
+      /* In-Page MCP Management Popover */
+      .gb-mcp-popover {
+        position: fixed !important;
+        z-index: 2147483645 !important;
+        width: 410px !important;
+        max-width: calc(100vw - 24px) !important;
+        max-height: min(560px, calc(100vh - 80px)) !important;
+        display: flex !important;
+        flex-direction: column !important;
+        padding: 13px 14px !important;
+        border-radius: 14px !important;
+        background: #1e1f20 !important;
+        color: #e3e3e3 !important;
+        border: 1px solid rgba(255, 255, 255, 0.14) !important;
+        box-shadow: 0 14px 36px rgba(0, 0, 0, 0.5) !important;
+        font-family: Inter, 'Google Sans Text', Roboto, system-ui, sans-serif !important;
+        box-sizing: border-box !important;
+      }
+      .gb-mcp-popover .gb-mp-head {
+        display: flex !important;
+        align-items: center !important;
+        justify-content: space-between !important;
+        gap: 8px !important;
+        margin-bottom: 9px !important;
+      }
+      .gb-mcp-popover .gb-mp-title-wrap {
+        display: flex !important;
+        align-items: center !important;
+        gap: 6px !important;
+        min-width: 0 !important;
+      }
+      .gb-mcp-popover .gb-mp-title {
+        font-size: 13px !important;
+        font-weight: 600 !important;
+        white-space: nowrap !important;
+      }
+      .gb-mcp-popover .gb-mp-badge {
+        padding: 1px 7px !important;
+        border-radius: 999px !important;
+        font-size: 10.5px !important;
+        font-weight: 600 !important;
+        background: rgba(138, 180, 248, 0.14) !important;
+        color: #8ab4f8 !important;
+        white-space: nowrap !important;
+      }
+      .gb-mcp-popover .gb-mp-head-btns {
+        display: flex !important;
+        gap: 5px !important;
+      }
+      .gb-mcp-popover .gb-mp-btn,
+      .gb-mcp-popover .gb-mp-mini-btn {
+        height: 26px !important;
+        padding: 0 9px !important;
+        border-radius: 7px !important;
+        border: 1px solid rgba(255, 255, 255, 0.14) !important;
+        background: rgba(255, 255, 255, 0.06) !important;
+        color: #e3e3e3 !important;
+        font-size: 11.5px !important;
+        font-weight: 500 !important;
+        cursor: pointer !important;
+        white-space: nowrap !important;
+      }
+      .gb-mcp-popover .gb-mp-mini-btn {
+        height: 23px !important;
+        padding: 0 7px !important;
+        font-size: 11px !important;
+      }
+      .gb-mcp-popover .gb-mp-btn-primary {
+        background: #8ab4f8 !important;
+        color: #0b1426 !important;
+        border-color: #8ab4f8 !important;
+        font-weight: 600 !important;
+      }
+      .gb-mcp-popover .gb-mp-mini-btn.warn {
+        background: rgba(245, 158, 11, 0.16) !important;
+        color: #fbbf24 !important;
+        border-color: rgba(245, 158, 11, 0.38) !important;
+      }
+      .gb-mcp-popover .gb-mp-mini-btn.danger {
+        background: rgba(239, 68, 68, 0.18) !important;
+        color: #f87171 !important;
+        border-color: rgba(239, 68, 68, 0.42) !important;
+      }
+      .gb-mcp-popover .gb-mp-input {
+        width: 100% !important;
+        padding: 6px 9px !important;
+        border-radius: 8px !important;
+        border: 1px solid rgba(255, 255, 255, 0.15) !important;
+        background: #131314 !important;
+        color: #e3e3e3 !important;
+        font-size: 12px !important;
+        box-sizing: border-box !important;
+        margin-bottom: 7px !important;
+        outline: none !important;
+      }
+      .gb-mcp-popover .gb-mp-input:focus {
+        border-color: #8ab4f8 !important;
+      }
+      .gb-mcp-popover .gb-mp-textarea {
+        min-height: 48px !important;
+        font-family: ui-monospace, SFMono-Regular, Consolas, monospace !important;
+        font-size: 11px !important;
+      }
+      .gb-mcp-popover .gb-mp-feedback {
+        padding: 6px 9px !important;
+        border-radius: 7px !important;
+        font-size: 11.5px !important;
+        margin-bottom: 7px !important;
+        background: rgba(255, 255, 255, 0.06) !important;
+      }
+      .gb-mcp-popover .gb-mp-feedback.err {
+        color: #f87171 !important;
+        background: rgba(239, 68, 68, 0.12) !important;
+      }
+      .gb-mcp-popover .gb-mp-feedback.ok {
+        color: #4ade80 !important;
+        background: rgba(34, 197, 94, 0.12) !important;
+      }
+      .gb-mcp-popover .gb-mp-editor {
+        padding: 9px 10px !important;
+        border-radius: 10px !important;
+        border: 1px solid rgba(138, 180, 248, 0.45) !important;
+        background: #17181a !important;
+        margin-bottom: 8px !important;
+      }
+      .gb-mcp-popover .gb-mp-ed-title {
+        font-size: 12px !important;
+        font-weight: 600 !important;
+        margin-bottom: 6px !important;
+      }
+      .gb-mcp-popover .gb-mp-ed-actions {
+        display: flex !important;
+        justify-content: flex-end !important;
+        gap: 6px !important;
+      }
+      .gb-mcp-popover .gb-mp-list {
+        overflow-y: auto !important;
+        display: flex !important;
+        flex-direction: column !important;
+        gap: 7px !important;
+        max-height: 360px !important;
+        padding-right: 2px !important;
+      }
+      .gb-mcp-popover .gb-mp-card {
+        padding: 8px 10px !important;
+        border-radius: 10px !important;
+        background: #141517 !important;
+        border: 1px solid rgba(255, 255, 255, 0.1) !important;
+      }
+      .gb-mcp-popover .gb-mp-card.is-disabled {
+        opacity: 0.62 !important;
+      }
+      .gb-mcp-popover .gb-mp-card-top {
+        display: flex !important;
+        align-items: center !important;
+        justify-content: space-between !important;
+        gap: 8px !important;
+      }
+      .gb-mcp-popover .gb-mp-srv-left {
+        display: flex !important;
+        align-items: center !important;
+        gap: 6px !important;
+        min-width: 0 !important;
+      }
+      .gb-mcp-popover .gb-mp-dot {
+        width: 8px !important;
+        height: 8px !important;
+        border-radius: 999px !important;
+        flex: 0 0 auto !important;
+      }
+      .gb-mcp-popover .gb-mp-dot.ok { background: #22c55e !important; }
+      .gb-mcp-popover .gb-mp-dot.warn { background: #f59e0b !important; }
+      .gb-mcp-popover .gb-mp-dot.err { background: #ef4444 !important; }
+      .gb-mcp-popover .gb-mp-srv-name {
+        font-size: 12.5px !important;
+        font-weight: 600 !important;
+        overflow: hidden !important;
+        text-overflow: ellipsis !important;
+        white-space: nowrap !important;
+      }
+      .gb-mcp-popover .gb-mp-chip {
+        padding: 1px 6px !important;
+        border-radius: 999px !important;
+        font-size: 10px !important;
+        color: #9aa0a6 !important;
+        border: 1px solid rgba(255, 255, 255, 0.14) !important;
+      }
+      .gb-mcp-popover .gb-mp-err {
+        margin-top: 4px !important;
+        font-size: 11px !important;
+        color: #f87171 !important;
+      }
+      .gb-mcp-popover .gb-mp-card-acts {
+        display: flex !important;
+        flex-wrap: wrap !important;
+        gap: 5px !important;
+        margin-top: 6px !important;
+      }
+      .gb-mcp-popover .gb-mp-tools {
+        margin-top: 7px !important;
+        padding-top: 6px !important;
+        border-top: 1px solid rgba(255, 255, 255, 0.1) !important;
+        display: flex !important;
+        flex-direction: column !important;
+        gap: 4px !important;
+        max-height: 170px !important;
+        overflow-y: auto !important;
+      }
+      .gb-mcp-popover .gb-mp-tools-head {
+        display: flex !important;
+        align-items: center !important;
+        justify-content: space-between !important;
+        font-size: 11px !important;
+        color: #9aa0a6 !important;
+        margin-bottom: 2px !important;
+      }
+      .gb-mcp-popover .gb-mp-tool-row {
+        display: flex !important;
+        align-items: center !important;
+        justify-content: space-between !important;
+        gap: 8px !important;
+        padding: 4px 6px !important;
+        border-radius: 6px !important;
+        background: #1b1c1e !important;
+      }
+      .gb-mcp-popover .gb-mp-tool-txt {
+        min-width: 0 !important;
+        flex: 1 !important;
+      }
+      .gb-mcp-popover .gb-mp-tool-name {
+        font-family: ui-monospace, SFMono-Regular, Consolas, monospace !important;
+        font-size: 11px !important;
+        font-weight: 600 !important;
+        overflow: hidden !important;
+        text-overflow: ellipsis !important;
+        white-space: nowrap !important;
+      }
+      .gb-mcp-popover .gb-mp-tool-desc {
+        font-size: 10.5px !important;
+        color: #9aa0a6 !important;
+        overflow: hidden !important;
+        text-overflow: ellipsis !important;
+        white-space: nowrap !important;
+      }
+      .gb-mcp-popover .gb-mp-empty {
+        padding: 14px 10px !important;
+        text-align: center !important;
+        font-size: 12px !important;
+        color: #9aa0a6 !important;
+      }
       /* Live Pending Steer / Queue Bar above Composer */
       #gb-pending-queue-bar {
         width: min(800px, calc(100% - 32px)) !important;
@@ -4832,8 +5737,8 @@
       }
     }
 
-    // Optimistic immediate user bubble while MCP Bridge is formatting & injecting the prompt
-    if (nativeDispatchPending && lastNativeUserDraft) {
+    // Optimistic immediate user bubble across the entire Hub dispatch -> Angular DOM mount window (zero 400ms disappear/reappear flicker!)
+    if (lastNativeUserDraft) {
       const lastUser = [...raw].reverse().find((m) => m.role === "user");
       if (!lastUser || !String(lastUser.content || "").includes(lastNativeUserDraft)) {
         raw.push({
@@ -6369,6 +7274,7 @@
       const inMcpHandoffGrace = Boolean(wsConnected && mcpHandoffGraceUntil > Date.now());
       const isGeneratingNow = Boolean(
         nativeDispatchPending ||
+          lastNativeUserDraft ||
           activeRun ||
           activeHubRun ||
           inMcpHandoffGrace ||
@@ -6516,11 +7422,13 @@
         el.id === "gb-toggle-bridge-ui-btn" ||
         el.id === "gb-header-compact-btn" ||
         el.id === "gb-compact-popover" ||
+        el.id === "gb-header-mcp-btn" ||
+        el.id === "gb-mcp-popover" ||
         el.id === "gb-pending-queue-bar" ||
         el.id === "gb-bridge-user-input" ||
         el.id === "gb-bridge-send-btn" ||
         el.closest(
-          "#gb-bridge-chat-stage, [data-mcp-bridge-mask='1'], #mcp-bridge-transient-toast, #gb-toggle-build-preview-btn, #gb-toggle-bridge-ui-btn, #gb-header-compact-btn, #gb-compact-popover, #gb-pending-queue-bar, #gb-bridge-user-input, #gb-bridge-send-btn"
+          "#gb-bridge-chat-stage, [data-mcp-bridge-mask='1'], #mcp-bridge-transient-toast, #gb-toggle-build-preview-btn, #gb-toggle-bridge-ui-btn, #gb-header-compact-btn, #gb-compact-popover, #gb-header-mcp-btn, #gb-mcp-popover, #gb-pending-queue-bar, #gb-bridge-user-input, #gb-bridge-send-btn"
         )
     );
   }
@@ -6588,6 +7496,9 @@
     if (!foldObserver && document.body) {
       foldObserver = new MutationObserver((records) => {
         if (isExternalDomMutation(records)) {
+          if (!bridgeChatUi && (isProgrammaticSubmit || activeRun || hubActiveRun)) {
+            applyVisualMcpFolding();
+          }
           scheduleDomMasking();
         }
       });
@@ -6696,7 +7607,7 @@
       return { ok: false, error: "Cannot compact while a run is active." };
     }
     nativeDispatchPending = true;
-    lastNativeUserDraft = isCompactCmd || isMidRun ? "" : draft;
+    setOptimisticNativeUserDraft(isCompactCmd || isMidRun ? "" : draft);
     // Clear composer immediately on Enter/Send so the sent prompt NEVER stays in the box or swaps ⏹ into ↑!
     const clearedFromComposer = Boolean(!overrideText && input);
     if (clearedFromComposer) {
@@ -6732,7 +7643,7 @@
           (ack) => {
             nativeDispatchPending = false;
             if (chrome.runtime.lastError || !ack || !ack.ok) {
-              lastNativeUserDraft = "";
+              setOptimisticNativeUserDraft("");
               const restoreTarget = findUserComposerInput(mode) || input;
               if (clearedFromComposer && restoreTarget && !readInputDraft(restoreTarget).trim()) {
                 setComposerText(restoreTarget, draft);
@@ -6768,7 +7679,7 @@
         );
       } catch (err) {
         nativeDispatchPending = false;
-        lastNativeUserDraft = "";
+        setOptimisticNativeUserDraft("");
         const errMsg = err instanceof Error ? err.message : String(err);
         showBridgeToast(errMsg, "err");
         resolve({ ok: false, error: errMsg });
@@ -7440,7 +8351,7 @@
         }
         const errText = `AI Studio 接口返回错误 (${abortRpcErr.rpc} HTTP ${abortRpcErr.status})，未切换当前页面与模型。`;
         showBridgeToast("⚠️ " + errText, "err");
-        lastNativeUserDraft = "";
+        setOptimisticNativeUserDraft("");
         const errPayload = {
           type: "turn_error",
           requestId,
@@ -7452,7 +8363,7 @@
         pushStatusToBackground();
         return;
       }
-      lastNativeUserDraft = "";
+      setOptimisticNativeUserDraft("");
     }
 
     runState.startedAt = Date.now();
@@ -7781,6 +8692,14 @@
 
     if (msg.type === "hub_run_state") {
       applyHubActiveRunUpdate(msg.hubActiveRun || null, msg.hubPendingItems);
+      sendResponse({ ok: true });
+      return false;
+    }
+
+    if (msg.type === "mcp_state_push") {
+      if (typeof refreshOpenMcpPopoverFn === "function") {
+        refreshOpenMcpPopoverFn({ mcpServers: msg.mcpServers, hubSettings: msg.hubSettings });
+      }
       sendResponse({ ok: true });
       return false;
     }
@@ -8117,6 +9036,8 @@
         document.getElementById("gb-toggle-bridge-ui-btn")?.remove();
         document.getElementById("gb-header-compact-btn")?.remove();
         document.getElementById("gb-compact-popover")?.remove();
+        document.getElementById("gb-header-mcp-btn")?.remove();
+        document.getElementById("gb-mcp-popover")?.remove();
         document.getElementById("gb-pending-queue-bar")?.remove();
         teardownBridgeIsolatedComposer();
         document
@@ -8139,6 +9060,10 @@
     if (domMaskTimer) {
       clearTimeout(domMaskTimer);
       domMaskTimer = null;
+    }
+    if (nativeDraftSafetyTimer) {
+      clearTimeout(nativeDraftSafetyTimer);
+      nativeDraftSafetyTimer = null;
     }
     if (foldObserver) {
       foldObserver.disconnect();

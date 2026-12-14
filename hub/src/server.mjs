@@ -20,7 +20,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HUB_ROOT = path.resolve(__dirname, "..");
 const PUBLIC_DIR = path.join(HUB_ROOT, "public");
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(HUB_ROOT, "data"));
-export const HUB_VERSION = "3.12.14";
+export const HUB_VERSION = "3.12.15";
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -392,6 +392,14 @@ export async function createHubServer(options = {}) {
     };
   }
 
+  function buildMcpAdminSnapshot() {
+    return {
+      mcp: mcpPool.getSummaries(),
+      mcpServers: mcpPool.getAllToolsByServer(),
+      hubSettings: db.getHubSettings(),
+    };
+  }
+
   function broadcastBridgeState() {
     broadcastToClients(getBridgeStatePayload());
   }
@@ -479,6 +487,12 @@ export async function createHubServer(options = {}) {
         try {
           const out = await mcpPool.completeOAuthFlow({ state, code, error, errorDescription });
           broadcastBridgeState();
+          if (extensionConn) {
+            extensionConn.sendJson({
+              type: "mcp_state_push",
+              ...buildMcpAdminSnapshot(),
+            });
+          }
           return sendHtml(
             res,
             200,
@@ -1097,6 +1111,173 @@ export async function createHubServer(options = {}) {
               result,
             });
           }
+          return;
+        }
+        if (msg.type === "mcp_admin") {
+          const reqId = msg.requestId || "";
+          const action = String(msg.action || "get_state");
+          const payload = msg.payload && typeof msg.payload === "object" ? msg.payload : {};
+          (async () => {
+            try {
+              if (action === "get_state") {
+                if (reqId) {
+                  conn.sendJson({
+                    type: "mcp_admin_ack",
+                    requestId: reqId,
+                    ok: true,
+                    ...buildMcpAdminSnapshot(),
+                  });
+                }
+                return;
+              }
+              if (action === "reload_all") {
+                await mcpPool.refreshAll();
+                broadcastBridgeState();
+                if (reqId) {
+                  conn.sendJson({
+                    type: "mcp_admin_ack",
+                    requestId: reqId,
+                    ok: true,
+                    ...buildMcpAdminSnapshot(),
+                  });
+                }
+                return;
+              }
+              if (action === "reload_server") {
+                const srvName = String(payload.name || "").trim();
+                if (!srvName) throw new Error("Missing MCP server name.");
+                const serverSummary = await mcpPool.refreshServer(srvName);
+                broadcastBridgeState();
+                if (reqId) {
+                  conn.sendJson({
+                    type: "mcp_admin_ack",
+                    requestId: reqId,
+                    ok: true,
+                    server: serverSummary,
+                    ...buildMcpAdminSnapshot(),
+                  });
+                }
+                return;
+              }
+              if (action === "create_server") {
+                if (!options.mcpServers && db.getMcpServer(payload.name)) {
+                  throw new Error(`MCP server "${payload.name}" already exists`);
+                }
+                const saved = options.mcpServers
+                  ? {
+                      name: String(payload.name || "").trim(),
+                      url: String(payload.url || "").trim(),
+                      authType: payload.authType || "auto",
+                      bearerToken: payload.bearerToken || "",
+                      headers: payload.headers || {},
+                      oauthScopes: payload.oauthScopes || "",
+                    }
+                  : db.upsertMcpServer(payload);
+                const serverSummary = await mcpPool.upsertServer(saved);
+                broadcastBridgeState();
+                if (reqId) {
+                  conn.sendJson({
+                    type: "mcp_admin_ack",
+                    requestId: reqId,
+                    ok: true,
+                    server: serverSummary,
+                    ...buildMcpAdminSnapshot(),
+                  });
+                }
+                return;
+              }
+              if (action === "update_server") {
+                const existingName = String(payload.existingName || payload.name || "").trim();
+                if (!existingName) throw new Error("Missing target MCP server name.");
+                const saved = options.mcpServers
+                  ? {
+                      name: String(payload.name || existingName).trim(),
+                      url: String(payload.url || "").trim(),
+                      authType: payload.authType || "auto",
+                      bearerToken: payload.bearerToken || "",
+                      headers: payload.headers || {},
+                      oauthScopes: payload.oauthScopes || "",
+                    }
+                  : db.upsertMcpServer(payload, existingName);
+                const serverSummary = await mcpPool.upsertServer(saved, existingName);
+                broadcastBridgeState();
+                if (reqId) {
+                  conn.sendJson({
+                    type: "mcp_admin_ack",
+                    requestId: reqId,
+                    ok: true,
+                    server: serverSummary,
+                    ...buildMcpAdminSnapshot(),
+                  });
+                }
+                return;
+              }
+              if (action === "delete_server") {
+                const srvName = String(payload.name || "").trim();
+                if (!srvName) throw new Error("Missing MCP server name.");
+                if (!options.mcpServers) {
+                  db.deleteMcpServer(srvName);
+                }
+                mcpPool.removeServer(srvName, true);
+                broadcastBridgeState();
+                if (reqId) {
+                  conn.sendJson({
+                    type: "mcp_admin_ack",
+                    requestId: reqId,
+                    ok: true,
+                    ...buildMcpAdminSnapshot(),
+                  });
+                }
+                return;
+              }
+              if (action === "start_oauth") {
+                const srvName = String(payload.name || "").trim();
+                if (!srvName) throw new Error("Missing MCP server name.");
+                const callbackUrl =
+                  typeof payload.callbackUrl === "string" && payload.callbackUrl
+                    ? payload.callbackUrl
+                    : `${getPublicOrigin(req)}/api/mcp/oauth/callback`;
+                const flow = await mcpPool.startOAuthFlow(srvName, callbackUrl);
+                if (reqId) {
+                  conn.sendJson({
+                    type: "mcp_admin_ack",
+                    requestId: reqId,
+                    ok: true,
+                    ...flow,
+                    callbackUrl,
+                  });
+                }
+                return;
+              }
+              if (action === "update_settings") {
+                const hubSettings = db.updateHubSettings(payload);
+                if (payload.defaultAccountEmail !== undefined || payload.defaultAccountByProvider !== undefined) {
+                  syncAccountPrefsToExtension();
+                }
+                broadcastToClients({ type: "hub_settings_updated", hubSettings });
+                broadcastBridgeState();
+                if (reqId) {
+                  conn.sendJson({
+                    type: "mcp_admin_ack",
+                    requestId: reqId,
+                    ok: true,
+                    ...buildMcpAdminSnapshot(),
+                  });
+                }
+                return;
+              }
+              throw new Error(`Unknown mcp_admin action: ${action}`);
+            } catch (err) {
+              if (reqId) {
+                conn.sendJson({
+                  type: "mcp_admin_ack",
+                  requestId: reqId,
+                  ok: false,
+                  error: err instanceof Error ? err.message : String(err),
+                });
+              }
+            }
+          })();
           return;
         }
         if (msg.type === "native_user_submit") {

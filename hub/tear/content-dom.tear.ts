@@ -361,7 +361,20 @@ const contentHost = host<ContentHarness, Act, unknown, ContentSnap>({
       const halfTypedChinese = "正在输入一半的中文 prompt 绝不能被 tool result 冲掉";
 
       if (a.withBootstrap) {
-        if (nativeTa) nativeTa.value = "Run Tear audit";
+        // Simulate user typing into isolated composer & pressing Enter/Send:
+        // Verify optimistic user bubble does NOT vanish during the 400ms gap between native_submit_ack and Hub's submit_prompt!
+        await h.sendToContent({ type: "set_bridge_ui", enabled: true });
+        await h.advanceClock(220);
+        const freshUserTa = doc.getElementById("gb-bridge-user-input") as any;
+        if (freshUserTa) {
+          freshUserTa.value = "Run Tear audit";
+          await h.sendToContent({ type: "trigger_mcp_from_popup" });
+          // native_user_submit acked synchronously in chromeMock (nativeDispatchPending is already false!),
+          // now advance 350ms BEFORE Hub sends submit_prompt and verify optimistic bubble is still visible on stage!
+          await h.advanceClock(350);
+        } else if (nativeTa) {
+          nativeTa.value = "Run Tear audit";
+        }
       } else if (userTa) {
         // User is actively typing & focused in isolated #gb-bridge-user-input right as Hub injects @@MCP-RESULT@@!
         userTa.value = halfTypedChinese;
@@ -370,6 +383,11 @@ const contentHost = host<ContentHarness, Act, unknown, ContentSnap>({
       const text = a.withBootstrap
         ? `${BRIDGE_HDR_OPEN}\nTools\n${BRIDGE_HDR_CLOSE}\n\nUser request:\nRun Tear audit`
         : `${RES_OPEN}\n{"id":"c1","ok":true,"result":{"pong":true}}\n${RES_CLOSE}`;
+      const stageBeforeHubSubmit = doc.getElementById("gb-bridge-chat-stage");
+      const optimisticBubblePersistedBeforeHubSubmit = a.withBootstrap
+        ? Boolean(String(stageBeforeHubSubmit?.textContent || "").includes("Run Tear audit"))
+        : true;
+      const headerMcpBtnMounted = Boolean(doc.getElementById("gb-header-mcp-btn"));
       const ack = await h.sendToContent({
         type: "submit_prompt",
         requestId: reqId,
@@ -396,6 +414,8 @@ const contentHost = host<ContentHarness, Act, unknown, ContentSnap>({
         userDraftIntact,
         userFocusPreserved,
         toolResultUncorrupted,
+        optimisticBubblePersistedBeforeHubSubmit,
+        headerMcpBtnMounted,
       };
     }
 
@@ -630,6 +650,8 @@ export default test<Act, Record<string, never>, { dom: typeof contentHost }>({
         userDraftIntact?: boolean;
         userFocusPreserved?: boolean;
         toolResultUncorrupted?: boolean;
+        optimisticBubblePersistedBeforeHubSubmit?: boolean;
+        headerMcpBtnMounted?: boolean;
       };
       if (!r.skippedBusy) {
         assert(
@@ -646,6 +668,16 @@ export default test<Act, Record<string, never>, { dom: typeof contentHost }>({
           Boolean(r.userDraftIntact) && Boolean(r.userFocusPreserved) && Boolean(r.toolResultUncorrupted),
           "zero-collision-between-user-typing-and-tool-result-injection",
           `Collision detected: draftIntact=${r.userDraftIntact}, focusPreserved=${r.userFocusPreserved}, toolResultUncorrupted=${r.toolResultUncorrupted}`
+        );
+        assert(
+          Boolean(r.optimisticBubblePersistedBeforeHubSubmit),
+          "optimistic-user-bubble-never-flickers-during-hub-roundtrip",
+          "Optimistic user bubble disappeared between native_submit_ack and Hub submit_prompt!"
+        );
+        assert(
+          Boolean(r.headerMcpBtnMounted),
+          "header-mcp-button-mounted-in-page-header",
+          "Top-bar #gb-header-mcp-btn was not mounted in AI Studio Build .page-header!"
         );
       }
     }

@@ -120,6 +120,19 @@ const pendingTurnOutbox = [];
 const pendingNativeSubmits = new Map();
 // Map<requestId, { resolve, timer }> for manage_pending_queue -> manage_pending_queue_ack handshake
 const pendingQueueActions = new Map();
+// Map<requestId, { resolve, timer }> for mcp_admin -> mcp_admin_ack handshake
+const pendingMcpAdmins = new Map();
+let cachedMcpSnapshot = null;
+
+function deriveHubOriginFromWsUrl(rawWsUrl) {
+  try {
+    const u = new URL(String(rawWsUrl || settings.hubWsUrl || DEFAULT_WS_BASE).trim());
+    const scheme = u.protocol === "wss:" ? "https:" : "http:";
+    return `${scheme}//${u.host}`;
+  } catch (_) {
+    return "";
+  }
+}
 // Latest active run & pending Steer/Queue items reported by Hub over /ws/extension
 let hubActiveRun = null;
 let hubQueueSnapshot = { steers: [], queued: [] };
@@ -1851,6 +1864,52 @@ async function handleHubMessage(msg) {
     return;
   }
 
+  if (msg.type === "mcp_admin_ack") {
+    if (msg.ok && Array.isArray(msg.mcpServers)) {
+      cachedMcpSnapshot = {
+        mcp: msg.mcp || [],
+        mcpServers: msg.mcpServers,
+        hubSettings: msg.hubSettings || null,
+        updatedAt: Date.now(),
+      };
+    }
+    const pending = pendingMcpAdmins.get(msg.requestId);
+    if (pending) {
+      clearTimeout(pending.timer);
+      pendingMcpAdmins.delete(msg.requestId);
+      pending.resolve(msg);
+    }
+    return;
+  }
+
+  if (msg.type === "mcp_state_push") {
+    if (Array.isArray(msg.mcpServers)) {
+      cachedMcpSnapshot = {
+        mcp: msg.mcp || [],
+        mcpServers: msg.mcpServers,
+        hubSettings: msg.hubSettings || null,
+        updatedAt: Date.now(),
+      };
+      chrome.tabs
+        .query({ url: ALL_PROVIDER_MATCHES })
+        .then((tabs) => {
+          for (const t of tabs) {
+            if (t.id) {
+              chrome.tabs
+                .sendMessage(t.id, {
+                  type: "mcp_state_push",
+                  mcpServers: cachedMcpSnapshot.mcpServers,
+                  hubSettings: cachedMcpSnapshot.hubSettings,
+                })
+                .catch(() => {});
+            }
+          }
+        })
+        .catch(() => {});
+    }
+    return;
+  }
+
   if (msg.type === "hub_run_state") {
     hubActiveRun = msg.activeRun && typeof msg.activeRun === "object" ? msg.activeRun : null;
     if (msg.queue && typeof msg.queue === "object") {
@@ -2156,6 +2215,13 @@ async function connectHub() {
     sock.onclose = () => {
       if (ws === sock) ws = null;
       wsConnected = false;
+      for (const [reqId, p] of pendingMcpAdmins.entries()) {
+        clearTimeout(p.timer);
+        pendingMcpAdmins.delete(reqId);
+        try {
+          p.resolve({ ok: false, error: "Hub WebSocket 连接在请求期间断开。" });
+        } catch (_) {}
+      }
       clearTimers();
       updateBadge();
       notifyTabsConnectionState();
@@ -2354,6 +2420,67 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       clearTimeout(timer);
       pendingQueueActions.delete(requestId);
       sendResponse({ ok: false, error: "Failed to reach MCP Bridge Hub." });
+      return false;
+    }
+    return true;
+  }
+
+  if (msg.type === "mcp_admin_request") {
+    const action = String(msg.action || "get_state");
+    const payload = msg.payload && typeof msg.payload === "object" ? { ...msg.payload } : {};
+    if (!wsConnected) {
+      connectHub();
+      if (action === "get_state" && cachedMcpSnapshot) {
+        sendResponse({
+          ok: true,
+          cached: true,
+          wsConnected: false,
+          ...cachedMcpSnapshot,
+        });
+        return false;
+      }
+      sendResponse({
+        ok: false,
+        wsConnected: false,
+        error: "Hub WebSocket 未连接，请确认 Hub 在线或点击保存重连。",
+      });
+      return false;
+    }
+    if (action === "start_oauth" && !payload.callbackUrl) {
+      const origin = deriveHubOriginFromWsUrl(settings.hubWsUrl);
+      if (origin) payload.callbackUrl = `${origin}/api/mcp/oauth/callback`;
+    }
+    const requestId = "madm-" + Date.now() + "-" + Math.random().toString(36).slice(2, 7);
+    const timeoutMs =
+      action === "reload_all" || action === "reload_server" || action === "create_server" || action === "update_server"
+        ? 28000
+        : 12000;
+    const timer = setTimeout(() => {
+      const p = pendingMcpAdmins.get(requestId);
+      if (p) {
+        pendingMcpAdmins.delete(requestId);
+        p.resolve({ ok: false, error: "等待 Hub MCP 响应超时。" });
+      }
+    }, timeoutMs);
+    pendingMcpAdmins.set(requestId, {
+      timer,
+      resolve: (ack) => {
+        if (action === "start_oauth" && ack && ack.ok && ack.authorizationUrl && msg.openTab !== false) {
+          chrome.tabs.create({ url: ack.authorizationUrl }).catch(() => {});
+        }
+        sendResponse(ack);
+      },
+    });
+    const sent = sendToHub({
+      type: "mcp_admin",
+      requestId,
+      action,
+      payload,
+    });
+    if (!sent) {
+      clearTimeout(timer);
+      pendingMcpAdmins.delete(requestId);
+      sendResponse({ ok: false, error: "无法向 Hub 发送 MCP 管理指令。" });
       return false;
     }
     return true;

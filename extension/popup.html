@@ -1,4 +1,5 @@
-<html lang="en">
+<!doctype html>
+<html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
   <title>Gemini &amp; AI Studio Bridge</title>
@@ -7,17 +8,22 @@
       color-scheme: light dark;
       --bg: #131314;
       --card: #1e1f20;
+      --card-elev: #26282a;
       --border: rgba(196, 199, 197, 0.22);
       --text: #e3e3e3;
-      --muted: #8e918f;
+      --muted: #9aa0a6;
       --accent: #a8c7fa;
       --on-accent: #062e6f;
-      font-family: "Google Sans", Roboto, system-ui, -apple-system, sans-serif;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+      font-family: "Google Sans", Inter, Roboto, system-ui, -apple-system, sans-serif;
     }
     @media (prefers-color-scheme: light) {
       :root {
         --bg: #ffffff;
         --card: #f8fafd;
+        --card-elev: #eef3f9;
         --border: #dfe3e8;
         --text: #1f1f1f;
         --muted: #5f6368;
@@ -26,12 +32,13 @@
       }
     }
     body {
-      width: 340px;
+      width: 396px;
       margin: 0;
-      padding: 14px;
+      padding: 13px 14px 14px;
       background: var(--bg);
       color: var(--text);
-      font-size: 13px;
+      font-size: 12.5px;
+      box-sizing: border-box;
     }
     .header {
       display: flex;
@@ -41,7 +48,7 @@
     }
     .title {
       font-weight: 600;
-      font-size: 14px;
+      font-size: 13.5px;
       letter-spacing: -0.01em;
     }
     .badge {
@@ -52,52 +59,101 @@
       background: var(--card);
       border: 1px solid var(--border);
     }
-    .badge.ok { background: rgba(20, 108, 46, 0.16); color: #22c55e; border-color: rgba(34, 197, 94, 0.35); }
-    .badge.warn { background: rgba(245, 158, 11, 0.16); color: #f59e0b; border-color: rgba(245, 158, 11, 0.35); }
-    .badge.err { background: rgba(239, 68, 68, 0.16); color: #ef4444; border-color: rgba(239, 68, 68, 0.35); }
+    .badge.ok { background: rgba(20, 108, 46, 0.16); color: var(--ok); border-color: rgba(34, 197, 94, 0.35); }
+    .badge.warn { background: rgba(245, 158, 11, 0.16); color: var(--warn); border-color: rgba(245, 158, 11, 0.35); }
+    .badge.err { background: rgba(239, 68, 68, 0.16); color: var(--err); border-color: rgba(239, 68, 68, 0.35); }
+
+    /* Segmented 2-Tab Navigation */
+    .tab-bar {
+      display: flex;
+      gap: 4px;
+      padding: 3px;
+      border-radius: 10px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      margin-bottom: 11px;
+    }
+    .tab-btn {
+      flex: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 29px;
+      padding: 0 10px;
+      border-radius: 7px;
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.14s ease, color 0.14s ease;
+    }
+    .tab-btn.active {
+      background: var(--accent);
+      color: var(--on-accent);
+    }
+    .tab-pill {
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 700;
+      background: rgba(128, 128, 128, 0.22);
+      color: inherit;
+    }
+    .tab-btn.active .tab-pill {
+      background: rgba(0, 0, 0, 0.18);
+    }
+
     .status-box {
       padding: 9px 11px;
       border-radius: 10px;
       background: var(--card);
       border: 1px solid var(--border);
-      margin-bottom: 12px;
-      line-height: 1.5;
-      font-size: 12px;
+      margin-bottom: 10px;
+      line-height: 1.48;
+      font-size: 11.5px;
       white-space: pre-line;
       word-break: break-all;
     }
     label {
       display: block;
       font-weight: 500;
-      font-size: 12px;
+      font-size: 11.5px;
       color: var(--muted);
-      margin: 9px 0 4px;
+      margin: 8px 0 4px;
     }
-    input[type="text"], input[type="password"], select {
+    input[type="text"], input[type="password"], input[type="url"], input[type="number"], select, textarea {
       width: 100%;
       box-sizing: border-box;
-      padding: 7px 9px;
+      padding: 6.5px 9px;
       border-radius: 8px;
       border: 1px solid var(--border);
       background: var(--card);
       color: inherit;
       font-size: 12px;
+      font-family: inherit;
+      outline: none;
+    }
+    input:focus, select:focus, textarea:focus {
+      border-color: var(--accent);
     }
     .row {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      margin-top: 9px;
-      font-size: 12.5px;
+      margin-top: 8px;
+      font-size: 12px;
     }
     .btns {
       display: flex;
       gap: 8px;
-      margin-top: 13px;
+      margin-top: 11px;
     }
-    button {
+    button.act-btn {
       flex: 1;
-      padding: 8px 10px;
+      padding: 7.5px 10px;
       border-radius: 999px;
       border: 1px solid var(--border);
       cursor: pointer;
@@ -106,11 +162,257 @@
       background: var(--card);
       color: inherit;
     }
-    button.primary {
+    button.act-btn.primary {
       background: var(--accent);
       color: var(--on-accent);
       border-color: var(--accent);
     }
+
+    /* MCP Management Panel */
+    .mcp-toolbar {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+      margin-bottom: 8px;
+    }
+    .mcp-toolbar input {
+      flex: 1;
+      height: 30px;
+      padding: 0 9px;
+    }
+    .mini-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      height: 28px;
+      padding: 0 9px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--text);
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      flex: 0 0 auto;
+    }
+    .mini-btn:hover { background: var(--card-elev); }
+    .mini-btn.primary {
+      background: var(--accent);
+      color: var(--on-accent);
+      border-color: var(--accent);
+    }
+    .mini-btn.warn {
+      background: rgba(245, 158, 11, 0.16);
+      color: var(--warn);
+      border-color: rgba(245, 158, 11, 0.38);
+    }
+    .mini-btn.danger {
+      background: rgba(239, 68, 68, 0.15);
+      color: var(--err);
+      border-color: rgba(239, 68, 68, 0.38);
+    }
+    .mcp-feedback {
+      padding: 7px 10px;
+      border-radius: 8px;
+      font-size: 11.5px;
+      margin-bottom: 8px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      word-break: break-word;
+    }
+    .mcp-feedback.err {
+      border-color: rgba(239, 68, 68, 0.4);
+      color: var(--err);
+      background: rgba(239, 68, 68, 0.1);
+    }
+    .mcp-feedback.ok {
+      border-color: rgba(34, 197, 94, 0.36);
+      color: var(--ok);
+      background: rgba(34, 197, 94, 0.1);
+    }
+    .mcp-editor {
+      padding: 10px 11px;
+      border-radius: 11px;
+      background: var(--card);
+      border: 1px solid var(--accent);
+      margin-bottom: 9px;
+    }
+    .mcp-editor-head {
+      font-weight: 600;
+      font-size: 12.5px;
+      margin-bottom: 6px;
+    }
+    .mcp-editor textarea {
+      min-height: 52px;
+      resize: vertical;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 11px;
+    }
+    .mcp-editor-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 6px;
+      margin-top: 9px;
+    }
+    .mcp-list {
+      max-height: 336px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      padding-right: 2px;
+    }
+    .mcp-card {
+      border-radius: 10px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      padding: 8px 10px;
+    }
+    .mcp-card.disabled {
+      opacity: 0.66;
+    }
+    .mcp-card-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .mcp-srv-title {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      font-weight: 600;
+      font-size: 12.5px;
+    }
+    .mcp-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      flex: 0 0 auto;
+      background: var(--muted);
+    }
+    .mcp-dot.ok { background: var(--ok); }
+    .mcp-dot.warn { background: var(--warn); }
+    .mcp-dot.err { background: var(--err); }
+    .mcp-srv-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .mcp-chip {
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      flex: 0 0 auto;
+    }
+    .mcp-srv-url {
+      margin-top: 3px;
+      font-size: 11px;
+      color: var(--muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .mcp-srv-err {
+      margin-top: 4px;
+      font-size: 11px;
+      color: var(--err);
+      word-break: break-word;
+    }
+    .mcp-card-actions {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      margin-top: 7px;
+      flex-wrap: wrap;
+    }
+    .mcp-card-actions .mini-btn {
+      height: 24px;
+      padding: 0 7px;
+      font-size: 11px;
+      border-radius: 6px;
+    }
+    .mcp-tools-drawer {
+      margin-top: 8px;
+      padding-top: 7px;
+      border-top: 1px solid var(--border);
+    }
+    .mcp-tools-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 5px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .mcp-tools-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      max-height: 185px;
+      overflow-y: auto;
+    }
+    .mcp-tool-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 4px 6px;
+      border-radius: 6px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+    }
+    .mcp-tool-info {
+      min-width: 0;
+      flex: 1;
+    }
+    .mcp-tool-name {
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 11px;
+      font-weight: 600;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .mcp-tool-desc {
+      font-size: 10.5px;
+      color: var(--muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .mcp-footer-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-top: 9px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+    .mcp-footer-row input[type="number"] {
+      width: 68px;
+      padding: 4px 7px;
+      text-align: center;
+    }
+    .mcp-empty {
+      padding: 18px 12px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 12px;
+      border-radius: 10px;
+      background: var(--card);
+      border: 1px dashed var(--border);
+    }
+    [hidden] { display: none !important; }
   </style>
 </head>
 <body>
@@ -122,48 +424,119 @@
     <span id="wsBadge" class="badge">Checking</span>
   </div>
 
-  <div id="tabInfo" class="status-box">Checking Gemini &amp; AI Studio tabs…</div>
-
-  <label for="hubWsUrl">Hub WebSocket URL</label>
-  <input id="hubWsUrl" type="text" placeholder="wss://your-hub.example.com/ws/extension" />
-
-  <label for="bridgeToken">Access Token (BRIDGE_TOKEN)</label>
-  <input id="bridgeToken" type="password" placeholder="Required for public Hub" />
-
-  <label for="pinnedTab">Target Gemini / AI Studio Tab</label>
-  <select id="pinnedTab">
-    <option value="">Auto-select most recent active tab</option>
-  </select>
-
-  <div class="row">
-    <span>Enable remote bridge</span>
-    <input id="enabled" type="checkbox" checked />
+  <div class="tab-bar" role="tablist">
+    <button id="tabBtnConn" class="tab-btn active" type="button" role="tab" aria-selected="true">
+      <span>⚡ 页面与连接</span>
+    </button>
+    <button id="tabBtnMcp" class="tab-btn" type="button" role="tab" aria-selected="false">
+      <span>🔌 MCP 管理</span>
+      <span id="mcpTabCount" class="tab-pill">…</span>
+    </button>
   </div>
 
-  <div class="row">
-    <span>AI Studio: Enter / Send uses MCP</span>
-    <input id="directIntercept" type="checkbox" checked />
-  </div>
+  <!-- Tab 1: Connection & Active Tab Settings -->
+  <section id="panelConn">
+    <div id="tabInfo" class="status-box">Checking Gemini &amp; AI Studio tabs…</div>
 
-  <div class="row">
-    <span>AI Studio: Bridge Chat UI (1:1 Web)</span>
-    <input id="bridgeChatUi" type="checkbox" checked />
-  </div>
+    <label for="hubWsUrl">Hub WebSocket URL</label>
+    <input id="hubWsUrl" type="text" placeholder="wss://your-hub.example.com/ws/extension" />
 
-  <div class="row">
-    <span>AI Studio Build: Wide Chat (hide Preview)</span>
-    <input id="wideBuildChat" type="checkbox" checked />
-  </div>
+    <label for="bridgeToken">Access Token (BRIDGE_TOKEN)</label>
+    <input id="bridgeToken" type="password" placeholder="Required for public Hub" />
 
-  <div class="btns" style="margin-top:11px">
-    <button id="runTabMcpBtn" class="primary" type="button">⚡ Run Draft (MCP)</button>
-    <button id="compactTabBtn" type="button" title="Compact current AI Studio conversation into a fresh window (/compact)">🗜️ Compact (/compact)</button>
-  </div>
+    <label for="pinnedTab">Target Gemini / AI Studio Tab</label>
+    <select id="pinnedTab">
+      <option value="">Auto-select most recent active tab</option>
+    </select>
 
-  <div class="btns" style="margin-top:8px">
-    <button id="openWebBtn" type="button">Open Workspace</button>
-    <button id="saveBtn" type="button">Save &amp; Reconnect</button>
-  </div>
+    <div class="row">
+      <span>Enable remote bridge</span>
+      <input id="enabled" type="checkbox" checked />
+    </div>
+
+    <div class="row">
+      <span>AI Studio: Enter / Send uses MCP</span>
+      <input id="directIntercept" type="checkbox" checked />
+    </div>
+
+    <div class="row">
+      <span>AI Studio: Bridge Chat UI (1:1 Web)</span>
+      <input id="bridgeChatUi" type="checkbox" checked />
+    </div>
+
+    <div class="row">
+      <span>AI Studio Build: Wide Chat (hide Preview)</span>
+      <input id="wideBuildChat" type="checkbox" checked />
+    </div>
+
+    <div class="btns" style="margin-top:11px">
+      <button id="runTabMcpBtn" class="act-btn primary" type="button">⚡ Run Draft (MCP)</button>
+      <button id="compactTabBtn" class="act-btn" type="button" title="Compact current AI Studio conversation into a fresh window (/compact)">🗜️ Compact (/compact)</button>
+    </div>
+
+    <div class="btns" style="margin-top:8px">
+      <button id="openWebBtn" class="act-btn" type="button">Open Workspace</button>
+      <button id="saveBtn" class="act-btn" type="button">Save &amp; Reconnect</button>
+    </div>
+  </section>
+
+  <!-- Tab 2: Native MCP Server & Tool Management -->
+  <section id="panelMcp" hidden>
+    <div class="mcp-toolbar">
+      <input id="mcpSearchInput" type="text" placeholder="搜索 MCP 服务、工具名或描述…" autocomplete="off" />
+      <button id="mcpReloadAllBtn" class="mini-btn" type="button" title="重新拉取全部 MCP 服务与工具列表">↻ 刷新</button>
+      <button id="mcpAddServerBtn" class="mini-btn primary" type="button">＋ 新增</button>
+    </div>
+
+    <div id="mcpFeedbackBar" class="mcp-feedback" hidden></div>
+
+    <div id="mcpEditorCard" class="mcp-editor" hidden>
+      <div id="mcpEditorTitle" class="mcp-editor-head">新增远程 MCP 服务</div>
+      <label for="mcpEditName">服务名称 (仅限字母/数字/._-，如 executor)</label>
+      <input id="mcpEditName" type="text" placeholder="my-mcp-server" autocomplete="off" />
+
+      <label for="mcpEditUrl">远程 MCP HTTP / Streamable / SSE URL</label>
+      <input id="mcpEditUrl" type="url" placeholder="https://example.com/mcp" autocomplete="off" />
+
+      <label for="mcpEditAuthType">认证方式</label>
+      <select id="mcpEditAuthType">
+        <option value="auto">自动探测 (OAuth 2.1 / Bearer)</option>
+        <option value="oauth2">OAuth 2.1 网页登录 (PKCE)</option>
+        <option value="bearer">静态 Bearer Token</option>
+        <option value="headers">自定义 HTTP Headers (JSON)</option>
+        <option value="none">无认证 (公开接口)</option>
+      </select>
+
+      <div id="mcpEditBearerWrap">
+        <label for="mcpEditBearer">Bearer Token (留空保留原值或使用 OAuth)</label>
+        <input id="mcpEditBearer" type="password" placeholder="可选静态 Bearer Token" autocomplete="off" />
+      </div>
+
+      <div id="mcpEditScopesWrap">
+        <label for="mcpEditScopes">OAuth Scopes (留空则自动从 .well-known 发现)</label>
+        <input id="mcpEditScopes" type="text" placeholder="例如 mcp offline_access" autocomplete="off" />
+      </div>
+
+      <div id="mcpEditHeadersWrap" hidden>
+        <label for="mcpEditHeaders">自定义 HTTP Headers (JSON)</label>
+        <textarea id="mcpEditHeaders" placeholder='{"X-API-Key": "..."}'></textarea>
+      </div>
+
+      <div class="mcp-editor-actions">
+        <button id="mcpEditCancelBtn" class="mini-btn" type="button">取消</button>
+        <button id="mcpEditSaveBtn" class="mini-btn primary" type="button">保存并连接</button>
+      </div>
+    </div>
+
+    <div id="mcpServerList" class="mcp-list">
+      <div class="mcp-empty">正在读取 MCP 服务列表…</div>
+    </div>
+
+    <div class="mcp-footer-row">
+      <span>AI Studio 单次最大连续工具轮数</span>
+      <input id="mcpMaxRoundsInput" type="number" min="1" max="100" value="30" />
+    </div>
+  </section>
 
   <script src="popup.js"></script>
 </body>
