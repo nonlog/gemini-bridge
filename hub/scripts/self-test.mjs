@@ -1599,12 +1599,12 @@ async function run() {
               model: "Gemini 4 Neon",
             }));
           } else if (amnRound === 2) {
-            // Round 2 simulates AI Studio server-side context eviction -> model reports missing MCP tools
+            // Round 2 simulates AI Studio server-side silent compaction -> model reports /app/applet sandbox disconnect
             extWs.send(JSON.stringify({
               type: "turn_complete",
               provider: "aistudio",
               requestId: m.requestId,
-              fullText: "重试后仍无法调用外部工具：当前上下文中没有任何 gemini-workspace / agentdock-log 工具或桥接调用协议。",
+              fullText: "阻塞：压缩恢复后已断开与本地仓库 D:/Workspace/pixel-aod-xposed 和 OnePlus 12 的连接。当前会话运行在隔离的 Linux 空白环境（/app/applet），无法调用本地命令/ADB。",
               url: `${httpsProto}${studioHost}/u/1/apps/amnesia-guard-001`,
               model: "Gemini 4 Neon",
             }));

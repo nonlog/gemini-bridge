@@ -2683,6 +2683,7 @@ export class BridgeOrchestrator {
     let totalToolSteps = 0;
     let totalThoughts = 0;
     let latestTokenCount = 0;
+    let peakTokenCount = 0;
     let latestTokenText = "";
 
     try {
@@ -2894,7 +2895,7 @@ export class BridgeOrchestrator {
 
       let maxToolRounds = resolveEffectiveMaxRounds(hubSettings);
       let reachedRoundLimitWithTools = false;
-      let didAutoReinjectThisRun = false;
+      let autoReinjectCountThisRun = 0;
 
       for (let round = startingRound; round <= maxToolRounds; round++) {
         if (run.cancelled) break;
@@ -2934,7 +2935,14 @@ export class BridgeOrchestrator {
             : undefined;
 
         if (thoughtText) totalThoughts += 1;
+        let serverSideCompactedThisRound = false;
         if (typeof turnRes.tokenCount === "number" && turnRes.tokenCount > 0) {
+          if (peakTokenCount >= 120000 && turnRes.tokenCount < peakTokenCount * 0.8) {
+            serverSideCompactedThisRound = true;
+            peakTokenCount = turnRes.tokenCount;
+          } else if (turnRes.tokenCount > peakTokenCount) {
+            peakTokenCount = turnRes.tokenCount;
+          }
           latestTokenCount = turnRes.tokenCount;
         }
         if (turnRes.tokenText) {
@@ -3033,20 +3041,20 @@ export class BridgeOrchestrator {
         const cleanProse = stripMcpCallBlocks(assistantText);
         let isFinalRound = calls.length === 0 || run.cancelled;
 
-        // Auto-heal MCP tool amnesia (e.g. after AI Studio server-side context eviction or in-place summary):
-        // If the model explicitly reports missing MCP / bridge tools while enabled bridgeServers exist,
-        // automatically re-inject the full MCP protocol + tool catalog and retry immediately in this same run!
+        // Auto-heal MCP tool amnesia (e.g. after AI Studio server-side context compression or in-place summary):
+        // If the model reports missing MCP/local bridge tools or /app/applet sandbox isolation while enabled
+        // bridgeServers exist, automatically re-inject the full MCP protocol + tool catalog and retry immediately!
         const looksLikeToolAmnesia =
           isFinalRound &&
           !run.cancelled &&
-          !didAutoReinjectThisRun &&
+          autoReinjectCountThisRun < 2 &&
           !isInPlaceSummarizePrompt &&
           bridgeServers.length > 0 &&
-          /(?:无法调用外部工具|没有[^\n。]{0,30}(?:MCP|桥接|外部工具|gemini-workspace|agentdock)|缺少[^\n。]{0,20}(?:MCP|桥接)|未注入[^\n。]{0,20}(?:MCP|工具)|桥接(?:调用)?协议[^\n。]{0,20}(?:清掉|丢失|缺失|没有)|重新注入[^\n。]{0,20}MCP|no\s+(?:mcp|external)\s+tools|cannot\s+call\s+external\s+tools|mcp\s+bridge\s+protocol\s+(?:missing|lost|not\s+available))/i.test(
+          /(?:无法调用(?:外部|本地)(?:工具|命令)|断开[^\n。]{0,30}(?:本地|仓库|连接|桥接)|重新连接[^\n。]{0,30}(?:桥接|工作区|本地)|\/app\/applet|隔离的\s*Linux|没有[^\n。]{0,30}(?:MCP|桥接|外部工具|本地[^\n。]{0,12}文件|gemini-workspace|agentdock)|缺少[^\n。]{0,20}(?:MCP|桥接)|未注入[^\n。]{0,20}(?:MCP|工具)|桥接(?:调用)?协议[^\n。]{0,20}(?:清掉|丢失|缺失|没有)|重新注入[^\n。]{0,20}MCP|no\s+(?:mcp|external|local)\s+tools|cannot\s+call\s+(?:external|local)\s+(?:tools|commands)|disconnected\s+from\s+(?:local|workspace)|mcp\s+bridge\s+protocol\s+(?:missing|lost|not\s+available))/i.test(
             cleanProse
           );
         if (looksLikeToolAmnesia && round < maxToolRounds) {
-          didAutoReinjectThisRun = true;
+          autoReinjectCountThisRun += 1;
           conv = this.db.updateConversation(conversationId, {
             tools_injected: false,
             tools_signature: "",
@@ -3059,7 +3067,7 @@ export class BridgeOrchestrator {
             bootstrapOpts
           );
           if (bootstrap) {
-            outboundPrompt = `${bootstrap}\n\n[MCP Bridge Auto-Reinjected: Full MCP protocol and tool catalog have been restored above. Immediately fulfill the user's request using @@MCP-CALL@@ now.]\n\nUser request:\n${effectiveUserPrompt}`;
+            outboundPrompt = `${bootstrap}\n\n[MCP Bridge Auto-Reinjected: AI Studio context compression cleared earlier instructions; full MCP protocol and local tool catalog have been restored above. Do NOT use /app/applet — immediately continue executing the user's task using @@MCP-CALL@@ now.]\n\nUser request:\n${effectiveUserPrompt}`;
             markToolsInjectedAfterRound1 = true;
             isFinalRound = false;
             continue;
@@ -3285,7 +3293,26 @@ export class BridgeOrchestrator {
           }
         }
 
-        outboundPrompt = [...resultBlocks, ...steerBlocks].join("\n\n");
+        // If AI Studio silently compressed context mid-run (sharp token drop), re-prepend full MCP bootstrap!
+        // Always include a tiny 30-token MCP Bridge Notice reminder on tool result rounds so the model never
+        // forgets @@MCP-CALL@@ syntax or falls back to /app/applet even if server-side compression runs next!
+        const resultPrefixBlocks = [];
+        if (serverSideCompactedThisRound && bridgeServers.length > 0) {
+          const restoredBoot = buildCompactToolsBootstrap(
+            bridgeServers,
+            hubSettings.systemInstructions,
+            false,
+            bootstrapOpts
+          );
+          if (restoredBoot) resultPrefixBlocks.push(restoredBoot);
+        }
+        const keepaliveFooter =
+          resultBlocks.length > 0 && bridgeServers.length > 0
+            ? [
+                '[MCP Bridge Notice: Local MCP tools remain connected. Continue invoking local tools via @@MCP-CALL@@ {"id":"...","server":"...","tool":"...","args":{}} @@END-MCP-CALL@@ — never fall back to /app/applet sandbox.]',
+              ]
+            : [];
+        outboundPrompt = [...resultPrefixBlocks, ...resultBlocks, ...keepaliveFooter, ...steerBlocks].join("\n\n");
         if (round === maxToolRounds && !run.cancelled) {
           reachedRoundLimitWithTools = true;
         }
