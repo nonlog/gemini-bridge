@@ -264,9 +264,9 @@
           root.removeAttribute("data-gb-wide-build");
         }
       }
-      if (wideBuildChat && detectMode() === "apps") {
+      if (wideBuildChat && detectMode() === "apps" && document.querySelector("ms-code-assistant-chat")) {
         ensureComposerDockTag("apps");
-      } else if (!wideBuildChat && !bridgeChatUi) {
+      } else if (!bridgeChatUi || !document.querySelector("ms-code-assistant-chat, ms-playground")) {
         document.querySelectorAll("[data-gb-composer-dock]").forEach((el) => {
           el.removeAttribute("data-gb-composer-dock");
         });
@@ -3743,7 +3743,7 @@
         padding-right: 24px !important;
         box-sizing: border-box !important;
       }
-      html[data-gb-wide-build="1"] [data-gb-composer-dock="1"] {
+      html[data-gb-wide-build="1"] ms-code-assistant-chat [data-gb-composer-dock="1"] {
         max-width: 800px !important;
         width: min(800px, calc(100% - 32px)) !important;
         margin-left: auto !important;
@@ -4978,7 +4978,8 @@
       }
 
       /* 1:1 gemini.414222.xyz centered 800px composer (shrink outer dock itself — never nest a second box!) */
-      html[data-gb-bridge-ui="1"] [data-gb-composer-dock="1"] {
+      html[data-gb-bridge-ui="1"] ms-code-assistant-chat [data-gb-composer-dock="1"],
+      html[data-gb-bridge-ui="1"] ms-playground [data-gb-composer-dock="1"] {
         width: min(800px, calc(100% - 32px)) !important;
         max-width: 800px !important;
         margin-left: auto !important;
@@ -7682,21 +7683,27 @@
 
   function ensureComposerDockTag(mode, host = null) {
     try {
-      const input = findComposerInput(mode);
-      if (!input) return null;
-
       const boundary =
         mode === "apps"
-          ? document.querySelector("ms-code-assistant-chat") || document.body
-          : document.querySelector("ms-playground, main") || document.body;
+          ? document.querySelector("ms-code-assistant-chat")
+          : document.querySelector("ms-playground");
+      if (!boundary) {
+        document.querySelectorAll("[data-gb-composer-dock]").forEach((el) => {
+          el.removeAttribute("data-gb-composer-dock");
+        });
+        return null;
+      }
+
+      const input = findComposerInput(mode);
+      if (!input || !boundary.contains(input)) return null;
+
       const turnHost =
         host ||
         (mode === "apps"
-          ? document.querySelector("ms-code-assistant-chat .turn-container")
-          : document.querySelector(".chat-session-content"));
+          ? boundary.querySelector(".turn-container")
+          : boundary.querySelector(".chat-session-content"));
 
-      // Walk up to the OUTERMOST composer dock (direct child below the common ancestor with turnHost)
-      // and constrain THAT single container to 800px centered so native rounded borders & glow shrink cleanly with it.
+      // Walk up to the OUTERMOST composer dock inside boundary (never crossing boundary/body!)
       let dockEl = null;
       let cur = input.parentElement;
       while (cur && cur !== boundary && cur !== document.body && cur !== document.documentElement) {
@@ -7704,7 +7711,7 @@
         dockEl = cur;
         cur = cur.parentElement;
       }
-      if (!dockEl) return null;
+      if (!dockEl || !boundary.contains(dockEl)) return null;
 
       document.querySelectorAll("[data-gb-composer-dock]").forEach((el) => {
         if (el !== dockEl) el.removeAttribute("data-gb-composer-dock");
@@ -8187,7 +8194,7 @@
   }
 
   function findScrollAncestor(el) {
-    let cur = el?.parentElement;
+    let cur = el;
     while (cur && cur !== document.body && cur !== document.documentElement) {
       const oy = window.getComputedStyle(cur).overflowY;
       if (oy === "auto" || oy === "scroll" || cur.tagName === "MS-AUTOSCROLL-CONTAINER") {
@@ -8197,6 +8204,8 @@
     }
     return document.scrollingElement || document.documentElement;
   }
+
+  let lastAutoScrolledStageKey = "";
 
   function syncBridgeChatStage() {
     try {
@@ -8394,7 +8403,20 @@
         stage.lastElementChild?.remove();
       }
 
-      if (didMutateLive && wasNearBottom && scrollBox) {
+      const stageSessionKey = `${currentStagePageUrl}|${mode}`;
+      const isInitialSessionScroll = stageSessionKey !== lastAutoScrolledStageKey;
+      if (isInitialSessionScroll && scrollBox) {
+        lastAutoScrolledStageKey = stageSessionKey;
+        const snapToBottom = () => {
+          try {
+            const box = findScrollAncestor(host);
+            if (box) box.scrollTop = box.scrollHeight;
+          } catch (_) {}
+        };
+        snapToBottom();
+        requestAnimationFrame(snapToBottom);
+        setTimeout(snapToBottom, 140);
+      } else if (didMutateLive && wasNearBottom && scrollBox) {
         try {
           scrollBox.scrollTop = scrollBox.scrollHeight;
         } catch (_) {}
