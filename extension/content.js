@@ -264,6 +264,13 @@
           root.removeAttribute("data-gb-wide-build");
         }
       }
+      if (wideBuildChat && detectMode() === "apps") {
+        ensureComposerDockTag("apps");
+      } else if (!wideBuildChat && !bridgeChatUi) {
+        document.querySelectorAll("[data-gb-composer-dock]").forEach((el) => {
+          el.removeAttribute("data-gb-composer-dock");
+        });
+      }
       const btn = document.getElementById("gb-toggle-build-preview-btn");
       if (btn) {
         const nextLabel = wideBuildChat ? gbT("预览", "Preview") : gbT("宽屏对话", "Wide Chat");
@@ -3736,12 +3743,6 @@
         padding-right: 24px !important;
         box-sizing: border-box !important;
       }
-      html[data-gb-wide-build="1"] ms-code-assistant-chat .input-container,
-      html[data-gb-wide-build="1"] ms-code-assistant-chat ms-applet-generator-form,
-      html[data-gb-wide-build="1"] ms-code-assistant-chat .chat-input-container,
-      html[data-gb-wide-build="1"] ms-code-assistant-chat .prompt-input-container,
-      html[data-gb-wide-build="1"] ms-code-assistant-chat .prompt-box-container,
-      html[data-gb-wide-build="1"] ms-code-assistant-chat .composer-container,
       html[data-gb-wide-build="1"] [data-gb-composer-dock="1"] {
         max-width: 800px !important;
         width: min(800px, calc(100% - 32px)) !important;
@@ -4956,21 +4957,18 @@
     }
     const cssText = `
       html[data-gb-bridge-ui="1"] {
-        --gb-page-canvas: #131314;
+        --gb-page-canvas: transparent;
         --gb-page-composer: #1e1f20;
         --gb-page-composer-shadow: 0 2px 12px rgba(0, 0, 0, 0.30), 0 0 0 1px #3c4043;
         --gb-page-composer-shadow-focus: 0 4px 18px rgba(0, 0, 0, 0.42), 0 0 0 1px #5f6368;
       }
       html[data-gb-bridge-ui="1"][data-gb-theme="light"] {
-        --gb-page-canvas: #ffffff;
+        --gb-page-canvas: transparent;
         --gb-page-composer: #ffffff;
         --gb-page-composer-shadow: 0 2px 10px rgba(60, 64, 67, 0.07), 0 0 0 1px #dadce0;
         --gb-page-composer-shadow-focus: 0 4px 16px rgba(60, 64, 67, 0.12), 0 0 0 1px #bdc1c6;
       }
 
-      html[data-gb-bridge-ui="1"] ms-code-assistant-chat {
-        background: var(--gb-page-canvas) !important;
-      }
       html[data-gb-bridge-ui="1"] ms-code-assistant-chat .turn-container[data-gb-stage-mounted="1"] {
         max-width: 100% !important;
         width: 100% !important;
@@ -4998,7 +4996,7 @@
       #gb-bridge-chat-stage {
         --gb-font-sans: "Google Sans Text", "Google Sans", Roboto, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
         --gb-font-mono: "JetBrains Mono", "Roboto Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-        --gb-surface-canvas: #131314;
+        --gb-surface-canvas: transparent;
         --gb-surface-card: #1e1f20;
         --gb-surface-tonal: #282a2c;
         --gb-surface-tonal-hover: #333537;
@@ -5040,7 +5038,7 @@
       }
 
       #gb-bridge-chat-stage[data-gb-theme="light"] {
-        --gb-surface-canvas: #ffffff;
+        --gb-surface-canvas: transparent;
         --gb-surface-card: #ffffff;
         --gb-surface-tonal: #f1f3f4;
         --gb-surface-tonal-hover: #e8eaed;
@@ -7682,30 +7680,31 @@
     } catch (_) {}
   }
 
-  function syncBridgeComposerLayout(mode, host, theme) {
+  function ensureComposerDockTag(mode, host = null) {
     try {
-      const root = document.documentElement;
-      if (root && root.getAttribute("data-gb-theme") !== theme) {
-        root.setAttribute("data-gb-theme", theme);
-      }
       const input = findComposerInput(mode);
-      if (!input) return;
+      if (!input) return null;
 
       const boundary =
         mode === "apps"
           ? document.querySelector("ms-code-assistant-chat") || document.body
           : document.querySelector("ms-playground, main") || document.body;
+      const turnHost =
+        host ||
+        (mode === "apps"
+          ? document.querySelector("ms-code-assistant-chat .turn-container")
+          : document.querySelector(".chat-session-content"));
 
-      // Walk up to the OUTERMOST composer dock (direct child below the common ancestor with host/.turn-container)
+      // Walk up to the OUTERMOST composer dock (direct child below the common ancestor with turnHost)
       // and constrain THAT single container to 800px centered so native rounded borders & glow shrink cleanly with it.
       let dockEl = null;
       let cur = input.parentElement;
       while (cur && cur !== boundary && cur !== document.body && cur !== document.documentElement) {
-        if (host && (cur === host || cur.contains(host))) break;
+        if (turnHost && (cur === turnHost || cur.contains(turnHost))) break;
         dockEl = cur;
         cur = cur.parentElement;
       }
-      if (!dockEl) return;
+      if (!dockEl) return null;
 
       document.querySelectorAll("[data-gb-composer-dock]").forEach((el) => {
         if (el !== dockEl) el.removeAttribute("data-gb-composer-dock");
@@ -7713,6 +7712,20 @@
       if (dockEl.getAttribute("data-gb-composer-dock") !== "1") {
         dockEl.setAttribute("data-gb-composer-dock", "1");
       }
+      return dockEl;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function syncBridgeComposerLayout(mode, host, theme) {
+    try {
+      const root = document.documentElement;
+      if (root && root.getAttribute("data-gb-theme") !== theme) {
+        root.setAttribute("data-gb-theme", theme);
+      }
+      const dockEl = ensureComposerDockTag(mode, host);
+      if (!dockEl) return;
       syncPendingQueueBar(mode, dockEl);
       syncBridgeIsolatedComposer(mode);
     } catch (_) {}
