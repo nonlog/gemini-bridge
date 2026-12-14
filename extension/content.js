@@ -2009,6 +2009,19 @@
     if (mode === "apps") {
       const chatRoot = document.querySelector("ms-code-assistant-chat");
       if (!chatRoot) return false;
+      const input = findComposerInput("apps");
+      const hasDraftInNativeComposer = Boolean(input && readInputDraft(input).trim().length > 0);
+      const dock =
+        input?.closest("[data-gb-composer-dock='1'], .input-container, ms-applet-generator-form") || chatRoot;
+      const hasNativeQueueBanner = Array.from(dock.querySelectorAll("div, span, p")).some((el) => {
+        if (el.children.length > 2) return false;
+        const t = (el.textContent || "").trim();
+        return /^\d+\s+queued\s+messages?$/i.test(t);
+      });
+      if (hasNativeQueueBanner) return true;
+      // When Stop button is absent AND the native composer is empty, AI Studio Build is idle or aborted —
+      // never keep spinning on stale "Running for ..." / stillThinking DOM left behind after user clicks Stop!
+      if (!hasDraftInNativeComposer) return false;
       const turns = getModelTurnElements("apps");
       if (turns.length > 0) {
         const tailTurn = turns[turns.length - 1];
@@ -2021,15 +2034,6 @@
           return true;
         }
       }
-      const input = findComposerInput("apps");
-      const dock =
-        input?.closest("[data-gb-composer-dock='1'], .input-container, ms-applet-generator-form") || chatRoot;
-      const hasNativeQueueBanner = Array.from(dock.querySelectorAll("div, span, p")).some((el) => {
-        if (el.children.length > 2) return false;
-        const t = (el.textContent || "").trim();
-        return /^\d+\s+queued\s+messages?$/i.test(t);
-      });
-      if (hasNativeQueueBanner) return true;
     }
     return false;
   }
@@ -8204,7 +8208,12 @@
         stage.setAttribute("data-gb-theme", theme);
       }
 
-      const activeHubRun = wsConnected && hubActiveRun ? hubActiveRun : null;
+      const activeHubPageUrl = String(hubActiveRun?.pageUrl || "").split("#")[0].split("?")[0];
+      const currentStagePageUrl = String(location.href || "").split("#")[0].split("?")[0];
+      const activeHubRun =
+        wsConnected && hubActiveRun && (!activeHubPageUrl || activeHubPageUrl === currentStagePageUrl)
+          ? hubActiveRun
+          : null;
       const inMcpHandoffGrace = Boolean(wsConnected && mcpHandoffGraceUntil > Date.now());
       const isGeneratingNow = Boolean(
         nativeDispatchPending ||

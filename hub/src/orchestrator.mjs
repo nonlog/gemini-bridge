@@ -15,6 +15,10 @@ import {
 
 const CALL_BLOCK_RE = /@@MCP-CALL@@\s*([\s\S]*?)(?:@@END-MCP-CALL@@|@@END_MCP_CALL@@|@@\/MCP-CALL@@|$)/g;
 const MAX_TOOL_OUTPUT_CHARS = 12000;
+const MAX_TOOL_OUTPUT_LINES = 250;
+const MAX_SPILLED_RESULTS = 120;
+const SPILLED_RESULT_TTL_MS = 2 * 60 * 60 * 1000;
+const SPILLED_RESULTS = new Map();
 export const DEFAULT_RECONNECT_GRACE_MS = 120_000; // 120s (>= 90s requirement)
 export function getGeminiNativeMcpServers() {
   return new Set(
@@ -250,12 +254,16 @@ export function buildCompactToolsBootstrap(filteredServers, systemInstructions =
       "You are connected to the user's live remote MCP servers through an external automated Bridge Hub.",
       leadRule,
       "BATCHING RULE (MINIMIZE ROUNDS): Emit all independent @@MCP-CALL@@ blocks in parallel in the same reply. Whenever a server exposes an 'execute' tool (such as executor.execute or gemini-workspace.execute) and you need >=2 sequential searches, reads, or edits, batch them into ONE single 'execute' JavaScript call so the task finishes in 1-2 rounds.",
+      "TOKEN BUDGET RULE (PREVENT CONTEXT BLOAT): Never read large files (>250 lines) in full without line bounds. First locate target lines via quick_outline, read_slices, or batch_search, then call read_file with explicit StartLine/EndLine (+/-50 lines). For verbose shell/test/git commands, use concise flags (e.g. --stat, -n 30) or `rtk` when available. Outputs >12KB or >250 lines are automatically spilled to Hub memory and returned as a head+tail preview with a result id — only call bridge.read_result if you actually need omitted middle lines.",
       "",
       "```json",
       "@@MCP-CALL@@",
       '{"id":"c1","server":"my-mcp","tool":"search","arguments":{"query":"docs"}}',
       "@@END-MCP-CALL@@",
       "```",
+      "",
+      "Built-in Bridge Tool (always available, zero latency):",
+      'Server "bridge":\n  - read_result(id*, startLine, endLine, pattern, maxLines): Read specific line ranges or regex matches from a spilled/truncated tool output stored on the Hub (default 120 lines, max 250).',
       "",
       "Enabled MCP Servers & Tools:",
       sections.join("\n\n"),
@@ -972,16 +980,179 @@ export function normalizeExtractedDomTurns(rawTurns = []) {
   return { messages, toolsInjectedDetected };
 }
 
-export function truncateToolPayload(value, maxChars = MAX_TOOL_OUTPUT_CHARS) {
+function pruneSpilledResults() {
+  const now = Date.now();
+  for (const [k, v] of SPILLED_RESULTS.entries()) {
+    if (now - v.createdAt > SPILLED_RESULT_TTL_MS) {
+      SPILLED_RESULTS.delete(k);
+    }
+  }
+  while (SPILLED_RESULTS.size > MAX_SPILLED_RESULTS) {
+    const oldestKey = SPILLED_RESULTS.keys().next().value;
+    if (!oldestKey) break;
+    SPILLED_RESULTS.delete(oldestKey);
+  }
+}
+
+export function spillToolPayload(rawText, meta = {}) {
+  pruneSpilledResults();
+  const str = String(rawText || "");
+  const lines = str.split(/\r?\n/);
+  const id = `res_${crypto.randomBytes(4).toString("hex")}`;
+  SPILLED_RESULTS.set(id, {
+    id,
+    text: str,
+    lines,
+    totalChars: str.length,
+    totalLines: lines.length,
+    server: String(meta.server || ""),
+    tool: String(meta.tool || ""),
+    createdAt: Date.now(),
+  });
+
+  // Build concise head + tail preview (<= 60 lines / 4500 chars head, <= 60 lines / 3500 chars tail)
+  const headLines = [];
+  let headChars = 0;
+  for (let i = 0; i < lines.length && headLines.length < 60; i++) {
+    const nextLen = headChars + lines[i].length + 1;
+    if (headLines.length > 0 && nextLen > 4500) break;
+    headLines.push(lines[i]);
+    headChars = nextLen;
+  }
+
+  const tailLines = [];
+  let tailChars = 0;
+  const minTailIdx = headLines.length;
+  for (let i = lines.length - 1; i >= minTailIdx && tailLines.length < 60; i--) {
+    const nextLen = tailChars + lines[i].length + 1;
+    if (tailLines.length > 0 && nextLen > 3500) break;
+    tailLines.unshift(lines[i]);
+    tailChars = nextLen;
+  }
+
+  // Fallback for single-line / minified blobs where 1 line itself exceeds 8KB
+  if (lines.length <= 2 || (headLines.length === 1 && headChars > 4500)) {
+    const head = str.slice(0, 4500);
+    const tail = str.slice(-3000);
+    const omittedChars = Math.max(0, str.length - head.length - tail.length);
+    return `${head}\n...[Bridge spilled full output (${lines.length} lines, ${str.length} chars, omitted ${omittedChars} chars) -> id="${id}". To inspect omitted content, call {"server":"bridge","tool":"read_result","arguments":{"id":"${id}","pattern":"..."}} or specify startLine/endLine]...\n${tail}`;
+  }
+
+  const omittedLineStart = headLines.length + 1;
+  const omittedLineEnd = lines.length - tailLines.length;
+  const omittedCount = Math.max(0, omittedLineEnd - omittedLineStart + 1);
+  return `${headLines.join("\n")}\n...[Bridge spilled full output (${lines.length} lines, ${str.length} chars; omitted lines ${omittedLineStart}-${omittedLineEnd}, ${omittedCount} lines) -> id="${id}". Call {"server":"bridge","tool":"read_result","arguments":{"id":"${id}","startLine":${omittedLineStart},"endLine":${Math.min(omittedLineEnd, omittedLineStart + 119)}}} or pass "pattern":"regex" ONLY if you need omitted details]...\n${tailLines.join("\n")}`;
+}
+
+export function readSpilledToolResult(args = {}) {
+  pruneSpilledResults();
+  const id = String(args.id || args.resultId || "").trim();
+  if (!id) {
+    return { ok: false, text: 'Missing required parameter "id" for bridge.read_result.' };
+  }
+  const entry = SPILLED_RESULTS.get(id);
+  if (!entry) {
+    return { ok: false, text: `Spilled result "${id}" not found or expired (TTL 2h).` };
+  }
+  // Touch LRU
+  SPILLED_RESULTS.delete(id);
+  SPILLED_RESULTS.set(id, entry);
+
+  const maxLines = Math.max(10, Math.min(250, Number(args.maxLines || 120) || 120));
+  const patternStr = typeof args.pattern === "string" ? args.pattern.trim() : "";
+
+  if (patternStr) {
+    let re = null;
+    try {
+      re = new RegExp(patternStr, "i");
+    } catch (_) {
+      const escaped = patternStr.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      re = new RegExp(escaped, "i");
+    }
+    const matchedIndices = new Set();
+    let hitCount = 0;
+    for (let i = 0; i < entry.lines.length; i++) {
+      if (re.test(entry.lines[i])) {
+        hitCount++;
+        for (let c = Math.max(0, i - 1); c <= Math.min(entry.lines.length - 1, i + 1); c++) {
+          matchedIndices.add(c);
+        }
+        if (matchedIndices.size >= maxLines) break;
+      }
+    }
+    if (matchedIndices.size === 0) {
+      return {
+        ok: true,
+        text: `[bridge.read_result id=${id} | ${entry.totalLines} lines total | pattern="${patternStr}" matched 0 lines]`,
+      };
+    }
+    const sorted = Array.from(matchedIndices).sort((a, b) => a - b).slice(0, maxLines);
+    const out = [];
+    let prev = -2;
+    for (const idx of sorted) {
+      if (prev >= 0 && idx > prev + 1) out.push("...");
+      out.push(`L${idx + 1}: ${entry.lines[idx]}`);
+      prev = idx;
+    }
+    const body = out.join("\n").slice(0, MAX_TOOL_OUTPUT_CHARS);
+    return {
+      ok: true,
+      text: `[bridge.read_result id=${id} | ${entry.totalLines} lines total | pattern="${patternStr}" (${hitCount} matches, showing ${sorted.length} lines)]\n${body}`,
+    };
+  }
+
+  const startLine = Math.max(1, Math.min(entry.totalLines, Number(args.startLine || 1) || 1));
+  const rawEnd = Number(args.endLine || startLine + maxLines - 1) || startLine + maxLines - 1;
+  const endLine = Math.max(startLine, Math.min(entry.totalLines, startLine + maxLines - 1, rawEnd));
+  const slice = entry.lines.slice(startLine - 1, endLine).map((l, idx) => `L${startLine + idx}: ${l}`);
+  let body = slice.join("\n");
+  if (body.length > MAX_TOOL_OUTPUT_CHARS) {
+    body = body.slice(0, MAX_TOOL_OUTPUT_CHARS) + "\n...[line slice truncated at 12KB; narrow endLine]...";
+  }
+  return {
+    ok: true,
+    text: `[bridge.read_result id=${id} | lines ${startLine}-${endLine} of ${entry.totalLines} (${entry.totalChars} chars)]\n${body}`,
+  };
+}
+
+const RTK_SAFE_CMD_RE = /^(?:git\s+(?:status|diff|log|show|branch)\b|rg\s+|grep\s+|npm\s+test\b|pnpm\s+test\b|pytest\b|cargo\s+(?:test|check|clippy|build)\b|tsc\b|eslint\b|vitest\b|jest\b)/i;
+
+export function maybeWrapCommandWithRtk(commandStr) {
+  if (process.env.BRIDGE_RTK === "0") return { wrapped: false, command: commandStr };
+  const raw = String(commandStr || "").trim();
+  if (!raw || /^rtk\b/i.test(raw)) return { wrapped: false, command: commandStr };
+  // Never wrap multi-command chains, pipelines, redirections, subshells, or PowerShell variable assignments
+  if (/[\r\n|&;<>`$]/.test(raw)) return { wrapped: false, command: commandStr };
+  if (!RTK_SAFE_CMD_RE.test(raw)) return { wrapped: false, command: commandStr };
+  return { wrapped: true, command: `rtk ${raw}` };
+}
+
+function isRtkFallbackError(rawRes) {
+  const txt =
+    typeof rawRes === "string"
+      ? rawRes
+      : Array.isArray(rawRes?.content)
+        ? rawRes.content.map((c) => c?.text || "").join("\n")
+        : JSON.stringify(rawRes || "");
+  return /(?:not recognized as the name of a cmdlet|command not found|not found|'rtk' is not recognized|unknown subcommand|unrecognized subcommand|error: unexpected argument)/i.test(
+    txt
+  );
+}
+
+export function truncateToolPayload(value, maxChars = MAX_TOOL_OUTPUT_CHARS, meta = null) {
   const str = typeof value === "string" ? value : JSON.stringify(value);
-  if (str.length <= maxChars) return str;
+  const lineCount = str.split(/\r?\n/).length;
+  if (str.length <= maxChars && lineCount <= MAX_TOOL_OUTPUT_LINES) return str;
+  if (meta && meta.spill !== false) {
+    return spillToolPayload(str, meta);
+  }
   const head = str.slice(0, 8000);
   const tail = str.slice(-3000);
   const omitted = str.length - head.length - tail.length;
   return `${head}\n...[Bridge truncated ${omitted} chars to keep AI Studio DOM responsive; use ranged/filtered queries if needed]...\n${tail}`;
 }
 
-function extractReadableToolResult(ok, payload) {
+function extractReadableToolResult(ok, payload, meta = null) {
   let compact = payload;
   if (payload && typeof payload === "object" && Array.isArray(payload.content)) {
     const texts = payload.content
@@ -989,7 +1160,7 @@ function extractReadableToolResult(ok, payload) {
       .join("\n");
     compact = texts;
   }
-  return truncateToolPayload(compact);
+  return truncateToolPayload(compact, MAX_TOOL_OUTPUT_CHARS, meta || { spill: true });
 }
 
 const COMMON_PARAM_ALIASES = {
@@ -2866,6 +3037,23 @@ export class BridgeOrchestrator {
                 return formatMcpResultPayload({ id: call.id, server: "bridge", tool: "json-parser" }, false, errStr, 0);
               }
 
+              if (call.server === "bridge" && call.tool === "read_result") {
+                const startedAt = Date.now();
+                const res = readSpilledToolResult(call.arguments || {});
+                const durationMs = Date.now() - startedAt;
+                const block = formatMcpResultPayload(call, res.ok, res.text, durationMs);
+                const toolMsg = this.db.addMessage(conversationId, "tool", res.text, {
+                  id: call.id,
+                  server: "bridge",
+                  tool: "read_result",
+                  arguments: call.arguments || {},
+                  ok: res.ok,
+                  durationMs,
+                });
+                this.broadcastToClients({ type: "message_added", conversationId, message: toolMsg });
+                return block;
+              }
+
               if (!this.isToolEnabled(call.server, call.tool, latestHubSettings, turnForcedServers)) {
                 const errStr = `Tool "${call.server}.${call.tool}" is currently disabled by user settings.`;
                 const toolMsg = this.db.addMessage(conversationId, "tool", errStr, {
@@ -2890,10 +3078,38 @@ export class BridgeOrchestrator {
                 }
               } catch (_) {}
               try {
-                const rawRes = await this.mcpPool.callTool(call.server, call.tool, effectiveArgs);
+                let rtkOriginalArgs = null;
+                let callArgs = effectiveArgs;
+                if (
+                  (call.tool === "run_command" || call.tool === "exec_command") &&
+                  effectiveArgs &&
+                  typeof effectiveArgs === "object"
+                ) {
+                  const cmdKey =
+                    typeof effectiveArgs.CommandLine === "string"
+                      ? "CommandLine"
+                      : typeof effectiveArgs.cmd === "string"
+                        ? "cmd"
+                        : null;
+                  if (cmdKey) {
+                    const rtkRes = maybeWrapCommandWithRtk(effectiveArgs[cmdKey]);
+                    if (rtkRes.wrapped) {
+                      rtkOriginalArgs = effectiveArgs;
+                      callArgs = { ...effectiveArgs, [cmdKey]: rtkRes.command };
+                    }
+                  }
+                }
+                let rawRes = await this.mcpPool.callTool(call.server, call.tool, callArgs);
+                if (rtkOriginalArgs && (rawRes?.isError === true || isRtkFallbackError(rawRes))) {
+                  rawRes = await this.mcpPool.callTool(call.server, call.tool, rtkOriginalArgs);
+                }
                 const isToolErr = Boolean(rawRes && typeof rawRes === "object" && rawRes.isError === true);
                 const callOk = !isToolErr;
-                const readable = extractReadableToolResult(callOk, rawRes);
+                const readable = extractReadableToolResult(callOk, rawRes, {
+                  server: call.server,
+                  tool: call.tool,
+                  spill: true,
+                });
                 const durationMs = Date.now() - startedAt;
                 const block = formatMcpResultPayload(call, callOk, readable, durationMs);
                 const toolMsg = this.db.addMessage(conversationId, "tool", readable, {
