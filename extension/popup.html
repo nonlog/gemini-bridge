@@ -663,7 +663,7 @@
       <img src="icons/icon32.png" width="20" height="20" style="border-radius:5px;display:block" alt="" />
       <span>Gemini &amp; AI Studio Bridge</span>
     </span>
-    <span id="wsBadge" class="badge">Checking</span>
+    <span id="wsBadge" class="badge" data-i18n="checking">Checking</span>
   </div>
 
   <div class="tab-bar" role="tablist">
@@ -671,49 +671,49 @@
       <svg class="ui-svg sm" viewBox="0 0 24 24" aria-hidden="true">
         <path d="M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z"/>
       </svg>
-      <span>页面与连接</span>
+      <span data-i18n="tabConn">Connection</span>
     </button>
     <button id="tabBtnMcp" class="tab-btn" type="button" role="tab" aria-selected="false">
       <svg class="ui-svg sm" viewBox="0 0 24 24" aria-hidden="true">
         <path d="M16 7V3h-2v4h-4V3H8v4H6v4.5C6 14.19 7.79 16.43 10.25 16.9V21h3.5v-4.1C16.21 16.43 18 14.19 18 11.5V7h-2zm0 4.5c0 1.93-1.57 3.5-3.5 3.5h-1C9.57 15 8 13.43 8 11.5V9h8v2.5z"/>
       </svg>
-      <span>MCP 管理</span>
+      <span data-i18n="tabMcp">MCP</span>
       <span id="mcpTabCount" class="tab-pill">…</span>
     </button>
   </div>
 
   <!-- Tab 1: Connection & Active Tab Settings -->
   <section id="panelConn">
-    <div id="tabInfo" class="status-box">Checking Gemini &amp; AI Studio tabs…</div>
+    <div id="tabInfo" class="status-box" data-i18n="checkingTabs">Checking Gemini &amp; AI Studio tabs…</div>
 
-    <label for="hubWsUrl">Hub WebSocket URL</label>
+    <label for="hubWsUrl" data-i18n="lblHubWsUrl">Hub WebSocket URL</label>
     <input id="hubWsUrl" type="text" placeholder="wss://your-hub.example.com/ws/extension" />
 
-    <label for="bridgeToken">Access Token (BRIDGE_TOKEN)</label>
-    <input id="bridgeToken" type="password" placeholder="Required for public Hub" />
+    <label for="bridgeToken" data-i18n="lblBridgeToken">Access Token (BRIDGE_TOKEN)</label>
+    <input id="bridgeToken" type="password" data-i18n-placeholder="phBridgeToken" placeholder="Required for public Hub" />
 
-    <label for="pinnedTab">Target Gemini / AI Studio Tab</label>
+    <label for="pinnedTab" data-i18n="lblPinnedTab">Target Gemini / AI Studio Tab</label>
     <select id="pinnedTab">
-      <option value="">Auto-select most recent active tab</option>
+      <option value="" data-i18n="optAutoTab">Auto-select most recent active tab</option>
     </select>
 
     <div class="row">
-      <span>Enable remote bridge</span>
+      <span data-i18n="swEnabled">Enable remote bridge</span>
       <button id="enabled" type="button" class="m3-switch" role="switch" aria-checked="true"></button>
     </div>
 
     <div class="row">
-      <span>AI Studio: Enter / Send uses MCP</span>
+      <span data-i18n="swDirectIntercept">AI Studio: Enter / Send uses MCP</span>
       <button id="directIntercept" type="button" class="m3-switch" role="switch" aria-checked="true"></button>
     </div>
 
     <div class="row">
-      <span>AI Studio: Bridge Chat UI (1:1 Web)</span>
+      <span data-i18n="swBridgeChatUi">AI Studio: Bridge Chat UI (1:1 Web)</span>
       <button id="bridgeChatUi" type="button" class="m3-switch" role="switch" aria-checked="true"></button>
     </div>
 
     <div class="row">
-      <span>AI Studio Build: Wide Chat (hide Preview)</span>
+      <span data-i18n="swWideBuildChat">AI Studio Build: Wide Chat (hide Preview)</span>
       <button id="wideBuildChat" type="button" class="m3-switch" role="switch" aria-checked="true"></button>
     </div>
 
@@ -722,13 +722,13 @@
         <svg class="ui-svg sm" viewBox="0 0 24 24" aria-hidden="true">
           <path d="M11 21h-1l1-7H7.5c-.58 0-.57-.32-.38-.66l.1-.16L13 3h1l-1 7h3.5c.49 0 .56.33.47.51l-.07.15L11 21z"/>
         </svg>
-        <span id="runTabMcpLabel">Run Draft (MCP)</span>
+        <span id="runTabMcpLabel" data-i18n="btnRunDraft">Run Draft (MCP)</span>
       </button>
-      <button id="compactTabBtn" class="act-btn" type="button" title="Compact current AI Studio conversation into a fresh window (/compact)">
+      <button id="compactTabBtn" class="act-btn" type="button" data-i18n-title="tipCompact" title="Compact current AI Studio conversation into a fresh window (/compact)">
         <svg class="ui-svg sm" viewBox="0 0 24 24" aria-hidden="true">
           <path d="M4 7h16v2H4V7zm3 4h10v2H7v-2zm3 4h4v2h-4v-2z"/>
         </svg>
-        <span id="compactTabLabel">Compact</span>
+        <span id="compactTabLabel" data-i18n="btnCompact">Compact</span>
       </button>
     </div>
 
@@ -737,9 +737,9 @@
         <svg class="ui-svg sm" viewBox="0 0 24 24" aria-hidden="true">
           <path d="M19 19H5V5h7V3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14c1.1 0 2-.9 2-2v-7h-2v7zM14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3h-7z"/>
         </svg>
-        <span>Open Workspace</span>
+        <span data-i18n="btnOpenWeb">Open Workspace</span>
       </button>
-      <button id="saveBtn" class="act-btn" type="button">Save &amp; Reconnect</button>
+      <button id="saveBtn" class="act-btn" type="button" data-i18n="btnSaveReconnect">Save &amp; Reconnect</button>
     </div>
   </section>
 
@@ -750,9 +750,9 @@
         <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true">
           <path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/>
         </svg>
-        <input id="mcpSearchInput" type="text" placeholder="搜索服务、工具名或功能描述…" autocomplete="off" />
+        <input id="mcpSearchInput" type="text" data-i18n-placeholder="phMcpSearch" placeholder="Search servers, tools, or descriptions…" autocomplete="off" />
       </div>
-      <button id="mcpReloadAllBtn" class="icon-btn" type="button" title="刷新全部 MCP 服务与工具列表" aria-label="刷新全部">
+      <button id="mcpReloadAllBtn" class="icon-btn" type="button" data-i18n-title="tipMcpReloadAll" data-i18n-aria="ariaMcpReloadAll" title="Refresh all MCP servers &amp; tools" aria-label="Refresh all">
         <svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true">
           <path d="M17.65 6.35A7.958 7.958 0 0 0 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/>
         </svg>
@@ -761,41 +761,41 @@
         <svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true">
           <path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/>
         </svg>
-        <span>新增</span>
+        <span data-i18n="btnAdd">Add</span>
       </button>
     </div>
 
     <div id="mcpFeedbackBar" class="mcp-feedback" hidden></div>
 
     <div id="mcpEditorCard" class="mcp-editor" hidden>
-      <div id="mcpEditorTitle" class="mcp-editor-head">新增远程 MCP 服务</div>
-      <label for="mcpEditName">服务名称 (仅限字母/数字/._-，如 executor)</label>
+      <div id="mcpEditorTitle" class="mcp-editor-head" data-i18n="edTitleAdd">Add Remote MCP Server</div>
+      <label for="mcpEditName" data-i18n="lblMcpName">Server Name (letters, digits, ._- e.g. executor)</label>
       <input id="mcpEditName" type="text" placeholder="my-mcp-server" autocomplete="off" />
 
-      <label for="mcpEditUrl">远程 MCP HTTP / Streamable / SSE URL</label>
+      <label for="mcpEditUrl" data-i18n="lblMcpUrl">Remote MCP HTTP / Streamable / SSE URL</label>
       <input id="mcpEditUrl" type="url" placeholder="https://example.com/mcp" autocomplete="off" />
 
-      <label for="mcpEditAuthType">认证方式</label>
+      <label for="mcpEditAuthType" data-i18n="lblMcpAuth">Authentication</label>
       <select id="mcpEditAuthType">
-        <option value="auto">自动探测 (OAuth 2.1 / Bearer)</option>
-        <option value="oauth2">OAuth 2.1 网页登录 (PKCE)</option>
-        <option value="bearer">静态 Bearer Token</option>
-        <option value="headers">自定义 HTTP Headers (JSON)</option>
-        <option value="none">无认证 (公开接口)</option>
+        <option value="auto" data-i18n="optAuthAuto">Auto-detect (OAuth 2.1 / Bearer)</option>
+        <option value="oauth2" data-i18n="optAuthOauth">OAuth 2.1 Browser Sign-in (PKCE)</option>
+        <option value="bearer" data-i18n="optAuthBearer">Static Bearer Token</option>
+        <option value="headers" data-i18n="optAuthHeaders">Custom HTTP Headers (JSON)</option>
+        <option value="none" data-i18n="optAuthNone">No Auth (Public Endpoint)</option>
       </select>
 
       <div id="mcpEditBearerWrap">
-        <label for="mcpEditBearer">Bearer Token (留空保留原值或使用 OAuth)</label>
-        <input id="mcpEditBearer" type="password" placeholder="可选静态 Bearer Token" autocomplete="off" />
+        <label for="mcpEditBearer" data-i18n="lblMcpBearer">Bearer Token (leave blank to keep existing or use OAuth)</label>
+        <input id="mcpEditBearer" type="password" data-i18n-placeholder="phMcpBearer" placeholder="Optional static Bearer Token" autocomplete="off" />
       </div>
 
       <div id="mcpEditScopesWrap">
-        <label for="mcpEditScopes">OAuth Scopes (留空则自动从 .well-known 发现)</label>
-        <input id="mcpEditScopes" type="text" placeholder="例如 mcp offline_access" autocomplete="off" />
+        <label for="mcpEditScopes" data-i18n="lblMcpScopes">OAuth Scopes (blank = auto-discover from .well-known)</label>
+        <input id="mcpEditScopes" type="text" data-i18n-placeholder="phMcpScopes" placeholder="e.g. mcp offline_access" autocomplete="off" />
       </div>
 
       <div id="mcpEditHeadersWrap" hidden>
-        <label for="mcpEditHeaders">自定义 HTTP Headers (JSON)</label>
+        <label for="mcpEditHeaders" data-i18n="lblMcpHeaders">Custom HTTP Headers (JSON)</label>
         <textarea id="mcpEditHeaders" placeholder='{"X-API-Key": "..."}'></textarea>
       </div>
 
@@ -804,19 +804,19 @@
           <svg class="ui-svg sm" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M21 10h-8.35C11.83 7.67 9.61 6 7 6c-3.31 0-6 2.69-6 6s2.69 6 6 6c2.61 0 4.83-1.67 5.65-4H13l2 2 2-2 2 2 4-4.04L21 10zM7 15c-1.65 0-3-1.35-3-3s1.35-3 3-3 3 1.35 3 3-1.35 3-3 3z"/>
           </svg>
-          <span>重新 OAuth 授权</span>
+          <span data-i18n="btnReauth">Re-authorize OAuth</span>
         </button>
-        <button id="mcpEditCancelBtn" class="mini-btn" type="button">取消</button>
-        <button id="mcpEditSaveBtn" class="mini-btn primary" type="button">保存并连接</button>
+        <button id="mcpEditCancelBtn" class="mini-btn" type="button" data-i18n="btnCancel">Cancel</button>
+        <button id="mcpEditSaveBtn" class="mini-btn primary" type="button" data-i18n="btnSaveConnect">Save &amp; Connect</button>
       </div>
     </div>
 
     <div id="mcpServerList" class="mcp-list">
-      <div class="mcp-empty">正在读取 MCP 服务列表…</div>
+      <div class="mcp-empty" data-i18n="mcpLoading">Loading MCP servers…</div>
     </div>
 
     <div class="mcp-footer-row">
-      <span>AI Studio 单次最大连续工具轮数</span>
+      <span data-i18n="lblMaxRounds">Max consecutive tool rounds in AI Studio</span>
       <input id="mcpMaxRoundsInput" type="number" min="1" max="100" value="30" />
     </div>
   </section>

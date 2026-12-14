@@ -451,9 +451,10 @@ const contentHost = host<ContentHarness, Act, unknown, ContentSnap>({
           !hasBannedEmoji &&
             hasM3Switches &&
             noRawCheckboxes &&
-            execText.includes("OAuth 已授权") &&
+            (execText.includes("OAuth 已授权") || execText.includes("OAuth authorized")) &&
             !execText.includes("去授权") &&
-            unauthText.includes("去授权")
+            !execText.includes("Sign in") &&
+            (unauthText.includes("去授权") || unauthText.includes("Sign in"))
         );
         // Close popover cleanly
         mcpBtn.click();
@@ -512,7 +513,8 @@ const contentHost = host<ContentHarness, Act, unknown, ContentSnap>({
           await h.sendToContent({ type: "probe_status", wsConnected: true, directIntercept: true });
           await h.advanceClock(250);
           const spinnerAfter = stage?.querySelector(".gb-live-thinking-row .gb-gemini-spinner") || null;
-          spinnerNodePreservedAcrossStream = Boolean(spinnerAfter && spinnerAfter === spinnerBefore);
+          const arcAfter = spinnerAfter?.querySelector("circle.gb-gemini-spinner-arc") || null;
+          spinnerNodePreservedAcrossStream = Boolean(spinnerAfter && spinnerAfter === spinnerBefore && arcAfter);
         }
 
         // 2) Simulate AI Studio Build swapping ⏹ Stop button -> ↑ Queue button when native composer has text mid-generation
@@ -591,18 +593,23 @@ const contentHost = host<ContentHarness, Act, unknown, ContentSnap>({
       const lastTurnDuringToolText = String(stageDuringTool?.lastElementChild?.textContent || "");
       const falseWarningDuringTool =
         lastTurnDuringToolText.includes("本轮工具调用已中断") ||
-        lastTurnDuringToolText.includes("本轮工具调用尚未执行完成");
-      const showsRunningTools = lastTurnDuringToolText.includes("Running tools");
+        lastTurnDuringToolText.includes("本轮工具调用尚未执行完成") ||
+        lastTurnDuringToolText.includes("tool call was interrupted");
+      const showsRunningTools =
+        lastTurnDuringToolText.includes("Running tools") || lastTurnDuringToolText.includes("正在执行工具");
       const pqBar = doc.getElementById("gb-pending-queue-bar");
       const pqBarText = String(pqBar?.textContent || "");
       const showsPendingSteerBar =
-        pqBarText.includes("Steer") && pqBarText.includes("同步调整一下闹钟功能") && pqBarText.includes("取消");
+        pqBarText.includes("Steer") &&
+        pqBarText.includes("同步调整一下闹钟功能") &&
+        (pqBarText.includes("取消") || pqBarText.includes("Cancel"));
 
       // Clear Hub active run and confirm the interrupted warning appears once Hub is truly idle
       await h.sendToContent({ type: "hub_run_state", wsConnected: true, hubActiveRun: null, hubPendingItems: [] });
       await h.advanceClock(5000);
       const stageAfterIdle = doc.getElementById("gb-bridge-chat-stage");
-      const showsWarningAfterIdle = String(stageAfterIdle?.lastElementChild?.textContent || "").includes("Hub 当前空闲");
+      const idleText = String(stageAfterIdle?.lastElementChild?.textContent || "");
+      const showsWarningAfterIdle = idleText.includes("Hub 当前空闲") || idleText.includes("Hub is idle");
       const clearsPendingSteerBar = !doc.getElementById("gb-pending-queue-bar");
 
       return {

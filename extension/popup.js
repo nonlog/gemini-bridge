@@ -1,3 +1,90 @@
+function isZhLocale() {
+  try {
+    const uiLang =
+      (typeof chrome !== "undefined" && chrome.i18n && typeof chrome.i18n.getUILanguage === "function"
+        ? chrome.i18n.getUILanguage()
+        : "") ||
+      (typeof navigator !== "undefined"
+        ? navigator.language || (Array.isArray(navigator.languages) ? navigator.languages[0] : "")
+        : "") ||
+      "en";
+    return /^zh\b/i.test(String(uiLang));
+  } catch (_) {
+    return false;
+  }
+}
+
+const IS_ZH = isZhLocale();
+function t(zh, en) {
+  return IS_ZH ? zh : en;
+}
+
+const STATIC_I18N = {
+  checking: ["检测中", "Checking"],
+  tabConn: ["页面与连接", "Connection"],
+  tabMcp: ["MCP 管理", "MCP"],
+  checkingTabs: ["正在检测 Gemini 与 AI Studio 标签页…", "Checking Gemini & AI Studio tabs…"],
+  lblHubWsUrl: ["Hub WebSocket 地址", "Hub WebSocket URL"],
+  lblBridgeToken: ["访问令牌 (BRIDGE_TOKEN)", "Access Token (BRIDGE_TOKEN)"],
+  phBridgeToken: ["公网 Hub 必填", "Required for public Hub"],
+  lblPinnedTab: ["目标 Gemini / AI Studio 标签页", "Target Gemini / AI Studio Tab"],
+  optAutoTab: ["自动选择最近活跃标签页", "Auto-select most recent active tab"],
+  swEnabled: ["启用远程桥接", "Enable remote bridge"],
+  swDirectIntercept: ["AI Studio：回车 / 发送直连 MCP", "AI Studio: Enter / Send uses MCP"],
+  swBridgeChatUi: ["AI Studio：启用 Bridge UI 视图", "AI Studio: Bridge Chat UI (1:1 Web)"],
+  swWideBuildChat: ["AI Studio Build：宽屏对话（隐藏预览）", "AI Studio Build: Wide Chat (hide Preview)"],
+  btnRunDraft: ["执行草稿 (MCP)", "Run Draft (MCP)"],
+  btnCompact: ["压缩上下文", "Compact"],
+  tipCompact: ["压缩当前 AI Studio 会话并在新标签页接续 (/compact)", "Compact current AI Studio conversation into a fresh window (/compact)"],
+  btnOpenWeb: ["打开工作台", "Open Workspace"],
+  btnSaveReconnect: ["保存并重连", "Save & Reconnect"],
+  phMcpSearch: ["搜索服务、工具名或功能描述…", "Search servers, tools, or descriptions…"],
+  tipMcpReloadAll: ["刷新全部 MCP 服务与工具列表", "Refresh all MCP servers & tools"],
+  ariaMcpReloadAll: ["刷新全部", "Refresh all"],
+  btnAdd: ["新增", "Add"],
+  edTitleAdd: ["新增远程 MCP 服务", "Add Remote MCP Server"],
+  lblMcpName: ["服务名称（仅限字母/数字/._-，如 executor）", "Server Name (letters, digits, ._- e.g. executor)"],
+  lblMcpUrl: ["远程 MCP HTTP / Streamable / SSE 地址", "Remote MCP HTTP / Streamable / SSE URL"],
+  lblMcpAuth: ["认证方式", "Authentication"],
+  optAuthAuto: ["自动探测 (OAuth 2.1 / Bearer)", "Auto-detect (OAuth 2.1 / Bearer)"],
+  optAuthOauth: ["OAuth 2.1 网页登录 (PKCE)", "OAuth 2.1 Browser Sign-in (PKCE)"],
+  optAuthBearer: ["静态 Bearer Token", "Static Bearer Token"],
+  optAuthHeaders: ["自定义 HTTP Headers (JSON)", "Custom HTTP Headers (JSON)"],
+  optAuthNone: ["无认证（公开接口）", "No Auth (Public Endpoint)"],
+  lblMcpBearer: ["Bearer Token（留空保留原值或使用 OAuth）", "Bearer Token (leave blank to keep existing or use OAuth)"],
+  phMcpBearer: ["可选静态 Bearer Token", "Optional static Bearer Token"],
+  lblMcpScopes: ["OAuth Scopes（留空自动从 .well-known 发现）", "OAuth Scopes (blank = auto-discover from .well-known)"],
+  phMcpScopes: ["例如 mcp offline_access", "e.g. mcp offline_access"],
+  lblMcpHeaders: ["自定义 HTTP Headers (JSON)", "Custom HTTP Headers (JSON)"],
+  btnReauth: ["重新 OAuth 授权", "Re-authorize OAuth"],
+  btnCancel: ["取消", "Cancel"],
+  btnSaveConnect: ["保存并连接", "Save & Connect"],
+  mcpLoading: ["正在读取 MCP 服务列表…", "Loading MCP servers…"],
+  lblMaxRounds: ["AI Studio 单次最大连续工具轮数", "Max consecutive tool rounds in AI Studio"],
+};
+
+function applyStaticPopupI18n() {
+  document.documentElement.lang = IS_ZH ? "zh-CN" : "en";
+  for (const el of document.querySelectorAll("[data-i18n]")) {
+    const pair = STATIC_I18N[el.getAttribute("data-i18n")];
+    if (pair) el.textContent = IS_ZH ? pair[0] : pair[1];
+  }
+  for (const el of document.querySelectorAll("[data-i18n-placeholder]")) {
+    const pair = STATIC_I18N[el.getAttribute("data-i18n-placeholder")];
+    if (pair) el.setAttribute("placeholder", IS_ZH ? pair[0] : pair[1]);
+  }
+  for (const el of document.querySelectorAll("[data-i18n-title]")) {
+    const pair = STATIC_I18N[el.getAttribute("data-i18n-title")];
+    if (pair) el.setAttribute("title", IS_ZH ? pair[0] : pair[1]);
+  }
+  for (const el of document.querySelectorAll("[data-i18n-aria]")) {
+    const pair = STATIC_I18N[el.getAttribute("data-i18n-aria")];
+    if (pair) el.setAttribute("aria-label", IS_ZH ? pair[0] : pair[1]);
+  }
+}
+
+applyStaticPopupI18n();
+
 const wsBadge = document.getElementById("wsBadge");
 const tabInfo = document.getElementById("tabInfo");
 const hubWsUrlInput = document.getElementById("hubWsUrl");
@@ -171,7 +258,7 @@ function sendMcpAdmin(action, payload = {}, openTab = true) {
           resolve({ ok: false, error: chrome.runtime.lastError.message });
           return;
         }
-        resolve(res || { ok: false, error: "未收到后台服务响应。" });
+        resolve(res || { ok: false, error: t("未收到后台服务响应。", "No response from background service.") });
       }
     );
   });
@@ -235,7 +322,10 @@ function updateMcpBadgeCount() {
   }
   const c = computeEnabledCounts();
   mcpTabCount.textContent = `${c.enabledServers}/${c.totalServers}`;
-  mcpTabCount.title = `${c.enabledServers}/${c.totalServers} 个服务在线且启用 · ${c.enabledTools}/${c.totalTools} 个工具已启用`;
+  mcpTabCount.title = t(
+    `${c.enabledServers}/${c.totalServers} 个服务在线且启用 · ${c.enabledTools}/${c.totalTools} 个工具已启用`,
+    `${c.enabledServers}/${c.totalServers} servers online & enabled · ${c.enabledTools}/${c.totalTools} tools enabled`
+  );
 }
 
 async function fetchMcpAdminState() {
@@ -247,14 +337,14 @@ async function fetchMcpAdminState() {
       mcpServerList.textContent = "";
       const empty = document.createElement("div");
       empty.className = "mcp-empty";
-      empty.textContent = ack?.error || "无法从 Hub 获取 MCP 状态，请先确认连接。";
+      empty.textContent = ack?.error || t("无法从 Hub 获取 MCP 状态，请先确认连接。", "Unable to load MCP state from Hub. Check connection first.");
       mcpServerList.appendChild(empty);
     }
-    showMcpFeedback(ack?.error || "获取 MCP 状态失败", "err");
+    showMcpFeedback(ack?.error || t("获取 MCP 状态失败", "Failed to load MCP state"), "err");
     return;
   }
   if (ack.cached) {
-    showMcpFeedback("当前显示最近缓存快照（Hub WebSocket 正在重连）", "info");
+    showMcpFeedback(t("当前显示最近缓存快照（Hub WebSocket 正在重连）", "Showing cached snapshot (Hub WebSocket reconnecting)"), "info");
   } else {
     showMcpFeedback("");
   }
@@ -281,22 +371,29 @@ mcpEditReauthBtn?.addEventListener("click", async () => {
   mcpEditReauthBtn.disabled = false;
   if (ack && ack.ok) {
     closeMcpEditor();
-    showMcpFeedback(`已打开 "${targetName}" 的 OAuth 2.1 授权标签页。`, "ok");
+    showMcpFeedback(
+      t(`已打开 "${targetName}" 的 OAuth 2.1 授权标签页。`, `Opened OAuth 2.1 sign-in tab for "${targetName}".`),
+      "ok"
+    );
   } else {
-    showMcpFeedback(ack?.error || "启动 OAuth 授权失败", "err");
+    showMcpFeedback(ack?.error || t("启动 OAuth 授权失败", "Failed to start OAuth sign-in"), "err");
   }
 });
 
 function openMcpEditor(srv = null) {
   if (!mcpEditorCard) return;
   editingExistingServerName = srv ? srv.name : "";
-  mcpEditorTitle.textContent = srv ? `编辑 MCP 服务 · ${srv.name}` : "新增远程 MCP 服务";
+  mcpEditorTitle.textContent = srv
+    ? t(`编辑 MCP 服务 · ${srv.name}`, `Edit MCP Server · ${srv.name}`)
+    : t("新增远程 MCP 服务", "Add Remote MCP Server");
   mcpEditName.value = srv ? srv.name : "";
   mcpEditUrl.value = srv ? srv.url || "" : "";
   mcpEditAuthType.value = srv ? srv.authType || "auto" : "auto";
   mcpEditBearer.value = "";
   mcpEditBearer.placeholder =
-    srv && srv.hasBearerToken ? "已保存 Token（留空保持不变）" : "可选静态 Bearer Token";
+    srv && srv.hasBearerToken
+      ? t("已保存 Token（留空保持不变）", "Token saved (leave blank to keep)")
+      : t("可选静态 Bearer Token", "Optional static Bearer Token");
   mcpEditScopes.value = srv ? srv.oauthScopes || "" : "";
   mcpEditHeaders.value =
     srv && srv.headers && Object.keys(srv.headers).length > 0
@@ -331,21 +428,21 @@ mcpEditSaveBtn?.addEventListener("click", async () => {
   let headers = {};
 
   if (!name || !url) {
-    showMcpFeedback("请填写 MCP 服务名称与 URL。", "err");
+    showMcpFeedback(t("请填写 MCP 服务名称与 URL。", "Please enter server name and URL."), "err");
     return;
   }
   if (authType === "headers" && (mcpEditHeaders.value || "").trim()) {
     try {
       headers = JSON.parse(mcpEditHeaders.value.trim());
     } catch (_) {
-      showMcpFeedback("自定义 HTTP Headers 必须是合法的 JSON 对象。", "err");
+      showMcpFeedback(t("自定义 HTTP Headers 必须是合法的 JSON 对象。", "Custom HTTP Headers must be a valid JSON object."), "err");
       return;
     }
   }
 
   mcpEditSaveBtn.disabled = true;
   const prevLabel = mcpEditSaveBtn.textContent;
-  mcpEditSaveBtn.textContent = "连接中…";
+  mcpEditSaveBtn.textContent = t("连接中…", "Connecting…");
   showMcpFeedback("");
 
   const action = editingExistingServerName ? "update_server" : "create_server";
@@ -363,15 +460,27 @@ mcpEditSaveBtn?.addEventListener("click", async () => {
   mcpEditSaveBtn.textContent = prevLabel;
 
   if (!ack || !ack.ok) {
-    showMcpFeedback(ack?.error || "保存 MCP 服务失败。", "err");
+    showMcpFeedback(ack?.error || t("保存 MCP 服务失败。", "Failed to save MCP server."), "err");
     return;
   }
   closeMcpEditor();
   applyMcpAck(ack);
   if (ack.server?.authRequired) {
-    showMcpFeedback(`已保存 "${name}"，点击服务卡片上的「去授权」完成 OAuth 登录。`, "info");
+    showMcpFeedback(
+      t(
+        `已保存 "${name}"，点击服务卡片上的「去授权」完成 OAuth 登录。`,
+        `Saved "${name}". Click "Sign in" on the server card to finish OAuth.`
+      ),
+      "info"
+    );
   } else {
-    showMcpFeedback(`MCP 服务 "${name}" 已保存并同步 (${ack.server?.toolCount || 0} 个工具)。`, "ok");
+    showMcpFeedback(
+      t(
+        `MCP 服务 "${name}" 已保存并同步 (${ack.server?.toolCount || 0} 个工具)。`,
+        `Saved & synced "${name}" (${ack.server?.toolCount || 0} tools).`
+      ),
+      "ok"
+    );
   }
 });
 
@@ -383,12 +492,18 @@ mcpReloadAllBtn?.addEventListener("click", async () => {
   mcpReloadAllBtn.disabled = false;
   mcpReloadAllBtn.classList.remove("spinning");
   if (!ack || !ack.ok) {
-    showMcpFeedback(ack?.error || "刷新 MCP 服务失败。", "err");
+    showMcpFeedback(ack?.error || t("刷新 MCP 服务失败。", "Failed to refresh MCP servers."), "err");
     return;
   }
   applyMcpAck(ack);
   const c = computeEnabledCounts();
-  showMcpFeedback(`已刷新全部 MCP 服务（${c.enabledTools}/${c.totalTools} 个工具已启用）。`, "ok");
+  showMcpFeedback(
+    t(
+      `已刷新全部 MCP 服务（${c.enabledTools}/${c.totalTools} 个工具已启用）。`,
+      `Refreshed all MCP servers (${c.enabledTools}/${c.totalTools} tools enabled).`
+    ),
+    "ok"
+  );
 });
 
 mcpSearchInput?.addEventListener("input", () => {
@@ -401,9 +516,15 @@ mcpMaxRoundsInput?.addEventListener("change", async () => {
   const ack = await sendMcpAdmin("update_settings", { maxToolRounds: val });
   if (ack && ack.ok) {
     applyMcpAck(ack);
-    showMcpFeedback(`AI Studio 单次最大连续工具轮数已更新为 ${val} 轮。`, "ok");
+    showMcpFeedback(
+      t(
+        `AI Studio 单次最大连续工具轮数已更新为 ${val} 轮。`,
+        `Max consecutive tool rounds updated to ${val}.`
+      ),
+      "ok"
+    );
   } else {
-    showMcpFeedback(ack?.error || "更新最大工具轮数失败。", "err");
+    showMcpFeedback(ack?.error || t("更新最大工具轮数失败。", "Failed to update max tool rounds."), "err");
   }
 });
 
@@ -419,7 +540,7 @@ async function toggleServerEnabled(serverName, enabled) {
   if (ack && ack.ok) {
     applyMcpAck(ack);
   } else {
-    showMcpFeedback(ack?.error || "更新服务启用状态失败。", "err");
+    showMcpFeedback(ack?.error || t("更新服务启用状态失败。", "Failed to update server toggle."), "err");
     fetchMcpAdminState();
   }
 }
@@ -437,7 +558,7 @@ async function toggleToolEnabled(serverName, toolName, enabled) {
   if (ack && ack.ok) {
     applyMcpAck(ack);
   } else {
-    showMcpFeedback(ack?.error || "更新工具启用状态失败。", "err");
+    showMcpFeedback(ack?.error || t("更新工具启用状态失败。", "Failed to update tool toggle."), "err");
     fetchMcpAdminState();
   }
 }
@@ -445,8 +566,8 @@ async function toggleToolEnabled(serverName, toolName, enabled) {
 async function batchSetServerTools(srv, enableAll) {
   const tools = Array.isArray(srv.tools) ? srv.tools : [];
   const set = new Set(mcpState.hubSettings.disabledMcpTools || []);
-  for (const t of tools) {
-    const tName = typeof t === "string" ? t : t?.name || "";
+  for (const tItem of tools) {
+    const tName = typeof tItem === "string" ? tItem : tItem?.name || "";
     if (!tName) continue;
     const key = `${srv.name}:${tName}`;
     if (enableAll) set.delete(key);
@@ -460,7 +581,7 @@ async function batchSetServerTools(srv, enableAll) {
   if (ack && ack.ok) {
     applyMcpAck(ack);
   } else {
-    showMcpFeedback(ack?.error || "批量更新工具开关失败。", "err");
+    showMcpFeedback(ack?.error || t("批量更新工具开关失败。", "Failed to batch update tool toggles."), "err");
     fetchMcpAdminState();
   }
 }
@@ -476,7 +597,10 @@ function renderMcpServers() {
   if (!Array.isArray(mcpState.servers) || mcpState.servers.length === 0) {
     const empty = document.createElement("div");
     empty.className = "mcp-empty";
-    empty.textContent = "暂无已配置的远程 MCP 服务。点击右上角「新增」即可直接添加。";
+    empty.textContent = t(
+      "暂无已配置的远程 MCP 服务。点击右上角「新增」即可直接添加。",
+      'No remote MCP servers configured yet. Click "Add" above to add one.'
+    );
     mcpServerList.appendChild(empty);
     return;
   }
@@ -535,7 +659,7 @@ function renderMcpServers() {
     const titleBtn = document.createElement("button");
     titleBtn.type = "button";
     titleBtn.className = "mcp-title-btn";
-    titleBtn.title = normTools.length > 0 ? "点击展开或收起子工具开关" : srv.url || srv.name;
+    titleBtn.title = normTools.length > 0 ? t("点击展开或收起子工具开关", "Click to expand or collapse tool toggles") : srv.url || srv.name;
     titleBtn.addEventListener("click", () => {
       if (normTools.length === 0) return;
       if (expandedToolDrawers.has(srv.name)) expandedToolDrawers.delete(srv.name);
@@ -561,9 +685,9 @@ function renderMcpServers() {
     countChip.className =
       "mcp-chip" + (isConnected && srvEnabled ? " ok" : showSignInBtn ? " warn" : !isConnected ? " err" : "");
     countChip.textContent = showSignInBtn
-      ? "待授权"
+      ? t("待授权", "Auth needed")
       : !isConnected && normTools.length === 0
-        ? "离线"
+        ? t("离线", "Offline")
         : `${enabledToolCount}/${normTools.length}`;
     titleBtn.appendChild(countChip);
     top.appendChild(titleBtn);
@@ -574,7 +698,7 @@ function renderMcpServers() {
     const reloadBtn = document.createElement("button");
     reloadBtn.type = "button";
     reloadBtn.className = "icon-btn sm";
-    reloadBtn.title = "重新连接并刷新工具";
+    reloadBtn.title = t("重新连接并刷新工具", "Reconnect and refresh tools");
     reloadBtn.appendChild(makeSvgIcon("refresh"));
     reloadBtn.addEventListener("click", async () => {
       reloadBtn.disabled = true;
@@ -584,9 +708,15 @@ function renderMcpServers() {
       reloadBtn.classList.remove("spinning");
       if (ack && ack.ok) {
         applyMcpAck(ack);
-        showMcpFeedback(`"${srv.name}" 已刷新 (${ack.server?.toolCount || 0} 个工具)。`, "ok");
+        showMcpFeedback(
+          t(
+            `"${srv.name}" 已刷新 (${ack.server?.toolCount || 0} 个工具)。`,
+            `Refreshed "${srv.name}" (${ack.server?.toolCount || 0} tools).`
+          ),
+          "ok"
+        );
       } else {
-        showMcpFeedback(ack?.error || `重连 "${srv.name}" 失败。`, "err");
+        showMcpFeedback(ack?.error || t(`重连 "${srv.name}" 失败。`, `Failed to reconnect "${srv.name}".`), "err");
       }
     });
     rightCluster.appendChild(reloadBtn);
@@ -594,7 +724,7 @@ function renderMcpServers() {
     const editBtn = document.createElement("button");
     editBtn.type = "button";
     editBtn.className = "icon-btn sm";
-    editBtn.title = "编辑服务配置 / 重新授权";
+    editBtn.title = t("编辑服务配置 / 重新授权", "Edit server config / Re-authorize");
     editBtn.appendChild(makeSvgIcon("edit"));
     editBtn.addEventListener("click", () => openMcpEditor(srv));
     rightCluster.appendChild(editBtn);
@@ -604,10 +734,10 @@ function renderMcpServers() {
     delBtn.type = "button";
     if (confirmingDelete) {
       delBtn.className = "mini-btn xs danger";
-      delBtn.textContent = "确认删除";
+      delBtn.textContent = t("确认删除", "Confirm");
     } else {
       delBtn.className = "icon-btn sm danger-hover";
-      delBtn.title = "删除此 MCP 服务";
+      delBtn.title = t("删除此 MCP 服务", "Remove this MCP server");
       delBtn.appendChild(makeSvgIcon("trash"));
     }
     delBtn.addEventListener("click", async () => {
@@ -627,9 +757,9 @@ function renderMcpServers() {
       if (ack && ack.ok) {
         expandedToolDrawers.delete(srv.name);
         applyMcpAck(ack);
-        showMcpFeedback(`已删除 MCP 服务 "${srv.name}"。`, "ok");
+        showMcpFeedback(t(`已删除 MCP 服务 "${srv.name}"。`, `Removed MCP server "${srv.name}".`), "ok");
       } else {
-        showMcpFeedback(ack?.error || `删除 "${srv.name}" 失败。`, "err");
+        showMcpFeedback(ack?.error || t(`删除 "${srv.name}" 失败。`, `Failed to remove "${srv.name}".`), "err");
         renderMcpServers();
       }
     });
@@ -638,7 +768,7 @@ function renderMcpServers() {
     const srvSwitch = makeM3Switch(
       srvEnabled,
       false,
-      srvEnabled ? "点击停用此 MCP 服务" : "点击启用此 MCP 服务"
+      srvEnabled ? t("点击停用此 MCP 服务", "Disable this MCP server") : t("点击启用此 MCP 服务", "Enable this MCP server")
     );
     srvSwitch.addEventListener("click", () => {
       toggleServerEnabled(srv.name, !isSwitchChecked(srvSwitch));
@@ -655,25 +785,25 @@ function renderMcpServers() {
     const authStatus = document.createElement("span");
     if (!srvEnabled) {
       authStatus.className = "mcp-auth-status muted";
-      authStatus.textContent = "已停用";
+      authStatus.textContent = t("已停用", "Disabled");
     } else if (isConnected) {
       authStatus.className = "mcp-auth-status ok";
       authStatus.appendChild(makeSvgIcon("check", "ui-svg xs"));
       const txt = document.createElement("span");
       txt.textContent = srv.hasOAuthToken
-        ? "OAuth 已授权"
+        ? t("OAuth 已授权", "OAuth authorized")
         : srv.hasBearerToken
-          ? "Token 已认证"
+          ? t("Token 已认证", "Token verified")
           : srv.authType === "headers"
-            ? "Headers 已连接"
-            : "已连接";
+            ? t("Headers 已连接", "Headers connected")
+            : t("已连接", "Connected");
       authStatus.appendChild(txt);
     } else if (showSignInBtn) {
       authStatus.className = "mcp-auth-status warn";
-      authStatus.textContent = "未完成 OAuth 授权";
+      authStatus.textContent = t("未完成 OAuth 授权", "OAuth sign-in required");
     } else {
       authStatus.className = "mcp-auth-status err";
-      authStatus.textContent = "连接失败";
+      authStatus.textContent = t("连接失败", "Connection failed");
     }
     metaRow.appendChild(authStatus);
 
@@ -695,8 +825,8 @@ function renderMcpServers() {
       const msgEl = document.createElement("span");
       msgEl.className = "mcp-callout-msg";
       msgEl.textContent = showSignInBtn
-        ? "需要完成 OAuth 2.1 登录以加载该服务的工具"
-        : String(srv.error || "连接远程 MCP 服务失败");
+        ? t("需要完成 OAuth 2.1 登录以加载该服务的工具", "OAuth 2.1 sign-in is required to load tools for this server")
+        : String(srv.error || t("连接远程 MCP 服务失败", "Failed to connect to remote MCP server"));
       callout.appendChild(msgEl);
 
       if (showSignInBtn) {
@@ -708,16 +838,22 @@ function renderMcpServers() {
         oauthBtn.style.padding = "0 9px";
         oauthBtn.appendChild(makeSvgIcon("key", "ui-svg xs"));
         const lbl = document.createElement("span");
-        lbl.textContent = "去授权";
+        lbl.textContent = t("去授权", "Sign in");
         oauthBtn.appendChild(lbl);
         oauthBtn.addEventListener("click", async () => {
           oauthBtn.disabled = true;
           const ack = await sendMcpAdmin("start_oauth", { name: srv.name }, true);
           oauthBtn.disabled = false;
           if (!ack || !ack.ok) {
-            showMcpFeedback(ack?.error || `启动 "${srv.name}" OAuth 授权失败。`, "err");
+            showMcpFeedback(
+              ack?.error || t(`启动 "${srv.name}" OAuth 授权失败。`, `Failed to start OAuth for "${srv.name}".`),
+              "err"
+            );
           } else {
-            showMcpFeedback(`已打开 "${srv.name}" OAuth 授权页，完成后自动生效。`, "ok");
+            showMcpFeedback(
+              t(`已打开 "${srv.name}" OAuth 授权页，完成后自动生效。`, `Opened OAuth sign-in for "${srv.name}". Tools will sync automatically.`),
+              "ok"
+            );
           }
         });
         callout.appendChild(oauthBtn);
@@ -734,8 +870,8 @@ function renderMcpServers() {
       bar.className = "mcp-tools-bar";
       const barInfo = document.createElement("span");
       barInfo.textContent = query
-        ? `匹配 ${matchingTools.length}/${normTools.length} 个工具`
-        : `工具列表 (${enabledToolCount}/${normTools.length} 已启用)`;
+        ? t(`匹配 ${matchingTools.length}/${normTools.length} 个工具`, `Matched ${matchingTools.length}/${normTools.length} tools`)
+        : t(`工具列表 (${enabledToolCount}/${normTools.length} 已启用)`, `Tools (${enabledToolCount}/${normTools.length} enabled)`);
       bar.appendChild(barInfo);
 
       const batchWrap = document.createElement("div");
@@ -745,13 +881,13 @@ function renderMcpServers() {
       const allOnBtn = document.createElement("button");
       allOnBtn.type = "button";
       allOnBtn.className = "mini-btn xs";
-      allOnBtn.textContent = "全开";
+      allOnBtn.textContent = t("全开", "All on");
       allOnBtn.addEventListener("click", () => batchSetServerTools(srv, true));
 
       const allOffBtn = document.createElement("button");
       allOffBtn.type = "button";
       allOffBtn.className = "mini-btn xs";
-      allOffBtn.textContent = "全关";
+      allOffBtn.textContent = t("全关", "All off");
       allOffBtn.addEventListener("click", () => batchSetServerTools(srv, false));
 
       batchWrap.appendChild(allOnBtn);
@@ -805,7 +941,7 @@ function renderMcpServers() {
   if (matchedCount === 0) {
     const empty = document.createElement("div");
     empty.className = "mcp-empty";
-    empty.textContent = `未找到匹配 "${query}" 的 MCP 服务或工具。`;
+    empty.textContent = t(`未找到匹配 "${query}" 的 MCP 服务或工具。`, `No MCP servers or tools matching "${query}".`);
     mcpServerList.appendChild(empty);
   }
 }
@@ -819,32 +955,34 @@ chrome.runtime.onMessage.addListener((msg) => {
 // Existing Tab 1 Actions
 runTabMcpBtn?.addEventListener("click", () => {
   runTabMcpBtn.disabled = true;
-  const prev = runTabMcpLabel ? runTabMcpLabel.textContent : "Run Draft (MCP)";
-  if (runTabMcpLabel) runTabMcpLabel.textContent = "Dispatching…";
+  const prev = runTabMcpLabel ? runTabMcpLabel.textContent : t("执行草稿 (MCP)", "Run Draft (MCP)");
+  if (runTabMcpLabel) runTabMcpLabel.textContent = t("派发中…", "Dispatching…");
   chrome.runtime.sendMessage({ type: "popup_run_active_tab_mcp" }, (res) => {
     if (res && res.ok) {
-      if (runTabMcpLabel) runTabMcpLabel.textContent = "Running";
+      if (runTabMcpLabel) runTabMcpLabel.textContent = t("执行中", "Running");
       setTimeout(() => window.close(), 650);
     } else {
       runTabMcpBtn.disabled = false;
       if (runTabMcpLabel) runTabMcpLabel.textContent = prev;
-      tabInfo.textContent = res?.error || "Open a Gemini or AI Studio tab and type a prompt first.";
+      tabInfo.textContent =
+        res?.error || t("请先打开 Gemini 或 AI Studio 标签页并输入提示词。", "Open a Gemini or AI Studio tab and type a prompt first.");
     }
   });
 });
 
 compactTabBtn?.addEventListener("click", () => {
   compactTabBtn.disabled = true;
-  const prev = compactTabLabel ? compactTabLabel.textContent : "Compact";
-  if (compactTabLabel) compactTabLabel.textContent = "Compacting…";
+  const prev = compactTabLabel ? compactTabLabel.textContent : t("压缩上下文", "Compact");
+  if (compactTabLabel) compactTabLabel.textContent = t("压缩中…", "Compacting…");
   chrome.runtime.sendMessage({ type: "popup_compact_active_tab" }, (res) => {
     if (res && res.ok) {
-      if (compactTabLabel) compactTabLabel.textContent = "Started";
+      if (compactTabLabel) compactTabLabel.textContent = t("已启动", "Started");
       setTimeout(() => window.close(), 650);
     } else {
       compactTabBtn.disabled = false;
       if (compactTabLabel) compactTabLabel.textContent = prev;
-      tabInfo.textContent = res?.error || "Open an active AI Studio conversation tab first.";
+      tabInfo.textContent =
+        res?.error || t("请先打开一个活跃的 AI Studio 会话标签页。", "Open an active AI Studio conversation tab first.");
     }
   });
 });
@@ -864,7 +1002,7 @@ function deriveWebUrl(wsUrl, token) {
 
 function renderState(res) {
   if (!res || !res.ok) {
-    wsBadge.textContent = "Error";
+    wsBadge.textContent = t("异常", "Error");
     wsBadge.className = "badge err";
     return;
   }
@@ -877,27 +1015,31 @@ function renderState(res) {
   setSwitchChecked(bridgeChatUiSwitch, settings.bridgeChatUi !== false);
   setSwitchChecked(wideBuildChatSwitch, settings.wideBuildChat !== false);
 
-  pinnedTabSelect.innerHTML = '<option value="">Auto-select active provider tab</option>';
-  for (const t of tabs || []) {
+  pinnedTabSelect.textContent = "";
+  const autoOpt = document.createElement("option");
+  autoOpt.value = "";
+  autoOpt.textContent = t("自动选择最近活跃标签页", "Auto-select most recent active tab");
+  pinnedTabSelect.appendChild(autoOpt);
+  for (const tabItem of tabs || []) {
     const opt = document.createElement("option");
-    opt.value = String(t.tabId);
-    const provTag = t.provider === "gemini" ? "Gemini" : t.mode === "apps" ? "Studio·Build" : "Studio·Chat";
-    opt.textContent = `[${provTag}] ${(t.model || t.title || t.url).slice(0, 34)}`;
-    if (settings.pinnedTabId === t.tabId) opt.selected = true;
+    opt.value = String(tabItem.tabId);
+    const provTag = tabItem.provider === "gemini" ? "Gemini" : tabItem.mode === "apps" ? "Studio·Build" : "Studio·Chat";
+    opt.textContent = `[${provTag}] ${(tabItem.model || tabItem.title || tabItem.url).slice(0, 34)}`;
+    if (settings.pinnedTabId === tabItem.tabId) opt.selected = true;
     pinnedTabSelect.appendChild(opt);
   }
 
   if (!settings.enabled) {
-    wsBadge.textContent = "Paused";
+    wsBadge.textContent = t("已暂停", "Paused");
     wsBadge.className = "badge";
   } else if (wsConnected && targetTab && targetTab.ready) {
-    wsBadge.textContent = targetTab.busy ? "Running" : "Ready";
+    wsBadge.textContent = targetTab.busy ? t("运行中", "Running") : t("就绪", "Ready");
     wsBadge.className = targetTab.temporaryChat || targetTab.legacyMcpDetected ? "badge warn" : "badge ok";
   } else if (wsConnected) {
-    wsBadge.textContent = "Standby";
+    wsBadge.textContent = t("待命", "Standby");
     wsBadge.className = "badge warn";
   } else {
-    wsBadge.textContent = "Reconnecting";
+    wsBadge.textContent = t("重连中", "Reconnecting");
     wsBadge.className = "badge err";
   }
 
@@ -910,12 +1052,15 @@ function renderState(res) {
           : "AI Studio · Chat";
     const acctStr = targetTab.accountEmail ? ` (${targetTab.accountEmail})` : "";
     const warnings = [];
-    if (targetTab.temporaryChat) warnings.push("Temporary chat active");
-    if (targetTab.legacyMcpDetected) warnings.push("Legacy MCP extension detected");
-    const warnLine = warnings.length > 0 ? `\nNotice: ${warnings.join(" · ")}` : "";
-    tabInfo.textContent = `Provider: ${provName}${acctStr}\nModel: ${targetTab.model || "Default"} (${targetTab.subMode || "-"})\nComposer: ${targetTab.ready ? "Ready" : "Not found"} | ${targetTab.url}${warnLine}`;
+    if (targetTab.temporaryChat) warnings.push(t("临时对话已开启", "Temporary chat active"));
+    if (targetTab.legacyMcpDetected) warnings.push(t("检测到旧版 MCP 插件冲突", "Legacy MCP extension detected"));
+    const warnLine = warnings.length > 0 ? `\n${t("提示", "Notice")}: ${warnings.join(" · ")}` : "";
+    tabInfo.textContent = `${t("页面", "Provider")}: ${provName}${acctStr}\n${t("模型", "Model")}: ${targetTab.model || t("默认", "Default")} (${targetTab.subMode || "-"})\n${t("输入框", "Composer")}: ${targetTab.ready ? t("就绪", "Ready") : t("未找到", "Not found")} | ${targetTab.url}${warnLine}`;
   } else {
-    tabInfo.textContent = "No active tab open yet (a background tab opens automatically when you send a prompt).";
+    tabInfo.textContent = t(
+      "暂无已打开的目标标签页（发送提示词时会自动在后台打开）。",
+      "No active tab open yet (a background tab opens automatically when you send a prompt)."
+    );
   }
 
   if (wsConnected && !mcpState.loaded && !mcpState.loading) {
@@ -951,7 +1096,7 @@ wideBuildChatSwitch?.addEventListener("click", () => {
 
 saveBtn.addEventListener("click", () => {
   const pinnedVal = pinnedTabSelect.value ? Number(pinnedTabSelect.value) : null;
-  saveBtn.textContent = "Reconnecting…";
+  saveBtn.textContent = t("重连中…", "Reconnecting…");
   chrome.runtime.sendMessage(
     {
       type: "popup_save_settings",
@@ -965,7 +1110,7 @@ saveBtn.addEventListener("click", () => {
     },
     () => {
       setTimeout(() => {
-        saveBtn.textContent = "Save & Reconnect";
+        saveBtn.textContent = t("保存并重连", "Save & Reconnect");
         mcpState.loaded = false;
         chrome.runtime.sendMessage({ type: "popup_get_state" }, renderState);
       }, 450);

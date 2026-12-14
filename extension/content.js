@@ -29,6 +29,25 @@
     }
   }
 
+  function isZhLocale() {
+    try {
+      const uiLang =
+        (typeof chrome !== "undefined" && chrome.i18n && typeof chrome.i18n.getUILanguage === "function"
+          ? chrome.i18n.getUILanguage()
+          : "") ||
+        (typeof navigator !== "undefined"
+          ? navigator.language || (Array.isArray(navigator.languages) ? navigator.languages[0] : "")
+          : "") ||
+        "en";
+      return /^zh\b/i.test(String(uiLang));
+    } catch (_) {
+      return false;
+    }
+  }
+  function gbT(zh, en) {
+    return isZhLocale() ? zh : en;
+  }
+
   const STOP_WORD_RE = /(?:^|\s)(stop|cancel|停止|中止)(?=\s|$|ctrl|cmd|⌘|⌃)/i;
   const THOUGHT_HEADER_RE =
     /^(?:(?:auto_awesome|spark|lightbulb|lightbulb_outline|psychology|tips_and_updates|bolt)\s+)*(thought|thinking|思考)/i;
@@ -247,12 +266,12 @@
       }
       const btn = document.getElementById("gb-toggle-build-preview-btn");
       if (btn) {
-        const nextLabel = wideBuildChat ? "Preview" : "Wide Chat";
+        const nextLabel = wideBuildChat ? gbT("预览", "Preview") : gbT("宽屏对话", "Wide Chat");
         setHeaderBtnLabel(btn, "pane", nextLabel);
         btn.classList.toggle("active", !wideBuildChat);
         const nextTitle = wideBuildChat
-          ? "Currently in Wide Chat mode (right Preview hidden). Click to show Preview & Code."
-          : "Click to hide right Preview pane and expand Build chat like Playground.";
+          ? gbT("当前为宽屏对话模式（右侧预览已隐藏），点击展开预览与代码面板。", "Currently in Wide Chat mode (right Preview hidden). Click to show Preview & Code.")
+          : gbT("点击隐藏右侧预览面板，以宽屏模式展开 Build 对话。", "Click to hide right Preview pane and expand Build chat like Playground.");
         if (btn.title !== nextTitle) btn.title = nextTitle;
       }
     } catch (_) {}
@@ -271,12 +290,12 @@
       }
       const btn = document.getElementById("gb-toggle-bridge-ui-btn");
       if (btn) {
-        const nextLabel = bridgeChatUi ? "Bridge UI" : "Raw UI";
+        const nextLabel = bridgeChatUi ? "Bridge UI" : gbT("原生视图", "Raw UI");
         setHeaderBtnLabel(btn, "sparkle", nextLabel);
         btn.classList.toggle("active", bridgeChatUi);
         const nextTitle = bridgeChatUi
-          ? "Rendering chat in gemini.414222.xyz 3-layer worklog & prose format. Click to view raw AI Studio DOM."
-          : "Viewing raw AI Studio DOM. Click to switch to gemini.414222.xyz Bridge UI format.";
+          ? gbT("正在使用 Bridge UI 三层工作流与折叠视图，点击切换回原生 AI Studio 界面。", "Rendering chat in Bridge UI 3-layer worklog & prose format. Click to view raw AI Studio DOM.")
+          : gbT("正在查看原生 AI Studio 界面，点击切换回 Bridge UI 视图。", "Viewing raw AI Studio DOM. Click to switch to Bridge UI format.");
         if (btn.title !== nextTitle) btn.title = nextTitle;
       }
       if (!bridgeChatUi) {
@@ -301,10 +320,10 @@
     btn.id = "gb-toggle-bridge-ui-btn";
     btn.type = "button";
     btn.className = "gb-header-preview-toggle" + (bridgeChatUi ? " active" : "");
-    setHeaderBtnLabel(btn, "sparkle", bridgeChatUi ? "Bridge UI" : "Raw UI");
+    setHeaderBtnLabel(btn, "sparkle", bridgeChatUi ? "Bridge UI" : gbT("原生视图", "Raw UI"));
     btn.title = bridgeChatUi
-      ? "Rendering chat in gemini.414222.xyz 3-layer worklog & prose format. Click to view raw AI Studio DOM."
-      : "Viewing raw AI Studio DOM. Click to switch to gemini.414222.xyz Bridge UI format.";
+      ? gbT("正在使用 Bridge UI 三层工作流与折叠视图，点击切换回原生 AI Studio 界面。", "Rendering chat in Bridge UI 3-layer worklog & prose format. Click to view raw AI Studio DOM.")
+      : gbT("正在查看原生 AI Studio 界面，点击切换回 Bridge UI 视图。", "Viewing raw AI Studio DOM. Click to switch to Bridge UI format.");
     btn.addEventListener("click", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
@@ -391,7 +410,13 @@
     const mode = detectMode();
     const isBusy = Boolean(activeRun || (wsConnected && hubActiveRun) || isNativePageGenerating(mode));
     if (isBusy) {
-      showBridgeToast("当前有任务正在执行，请等本轮结束或点击 Stop 后再执行 Compact。", "warn");
+      showBridgeToast(
+        gbT(
+          "当前有任务正在执行，请等本轮结束或点击 Stop 后再执行 Compact。",
+          "A run is currently in progress. Wait for it to finish or click Stop before compacting."
+        ),
+        "warn"
+      );
       return;
     }
 
@@ -409,19 +434,24 @@
 
     const titleEl = document.createElement("div");
     titleEl.className = "gb-cp-title";
-    titleEl.textContent = "压缩上下文 (Compact)";
+    titleEl.textContent = gbT("压缩上下文 (Compact)", "Compact Context");
     pop.appendChild(titleEl);
 
     const descEl = document.createElement("div");
     descEl.className = "gb-cp-desc";
-    descEl.textContent =
-      "后台静默自动压缩已永久关闭。请选择压缩方式（严格保持当前 Build / Playground 模式与所选模型不变）：";
+    descEl.textContent = gbT(
+      "后台静默自动压缩已永久关闭。请选择压缩方式（严格保持当前 Build / Playground 模式与所选模型不变）：",
+      "Silent auto-compaction is permanently off. Choose how to compact (strictly preserves your current Build / Playground mode and model):"
+    );
     pop.appendChild(descEl);
 
     const focusInput = document.createElement("input");
     focusInput.type = "text";
     focusInput.className = "gb-cp-input";
-    focusInput.placeholder = "可选：重点保留的文件路径、结论或下一步目标";
+    focusInput.placeholder = gbT(
+      "可选：重点保留的文件路径、结论或下一步目标",
+      "Optional: file paths, findings, or next steps to preserve"
+    );
     pop.appendChild(focusInput);
 
     const actionsRow = document.createElement("div");
@@ -430,36 +460,54 @@
     const cancelBtn = document.createElement("button");
     cancelBtn.type = "button";
     cancelBtn.className = "gb-cp-btn gb-cp-btn-ghost";
-    cancelBtn.textContent = "取消";
+    cancelBtn.textContent = gbT("取消", "Cancel");
     cancelBtn.addEventListener("click", () => closeCompactPopover());
 
     const inPlaceBtn = document.createElement("button");
     inPlaceBtn.type = "button";
     inPlaceBtn.className = "gb-cp-btn gb-cp-btn-secondary";
-    inPlaceBtn.textContent = "仅在当前会话总结";
-    inPlaceBtn.title = "不开新会话、不跳转页面，直接在当前会话发送结构化阶段总结提示词";
+    inPlaceBtn.textContent = gbT("仅在当前会话总结", "Summarize Here");
+    inPlaceBtn.title = gbT(
+      "不开新会话、不跳转页面，直接在当前会话发送结构化阶段总结提示词",
+      "Send a structured handoff summary prompt in this conversation without opening a new tab"
+    );
     inPlaceBtn.addEventListener("click", () => {
       const hint = focusInput.value.trim();
       closeCompactPopover();
-      const promptLines = [
-        "请基于我们目前为止的完整对话，输出一份精炼、准确的结构化上下文交接总结（不要调用任何工具，不要输出 @@MCP-CALL@@）：",
-        "1. 核心目标与用户约束偏好",
-        "2. 涉及的仓库路径、文件位置、版本号、命令与环境信息（原样保留）",
-        "3. 已完成的修改与验证状态",
-        "4. 已定位的根因与避坑记录",
-        "5. 待办事项与下一步衔接点",
-        hint ? `重点保留：${hint}` : "",
-      ]
-        .filter(Boolean)
-        .join("\n");
+      const promptLines = isZhLocale()
+        ? [
+            "请基于我们目前为止的完整对话，输出一份精炼、准确的结构化上下文交接总结（不要调用任何工具，不要输出 @@MCP-CALL@@）：",
+            "1. 核心目标与用户约束偏好",
+            "2. 涉及的仓库路径、文件位置、版本号、命令与环境信息（原样保留）",
+            "3. 已完成的修改与验证状态",
+            "4. 已定位的根因与避坑记录",
+            "5. 待办事项与下一步衔接点",
+            hint ? `重点保留：${hint}` : "",
+          ]
+            .filter(Boolean)
+            .join("\n")
+        : [
+            "Based on our full conversation so far, output a concise, accurate structured handoff summary (do not call any tools or emit @@MCP-CALL@@):",
+            "1. Core goals and user constraints/preferences",
+            "2. Repository paths, file locations, versions, commands, and environment details (preserve verbatim)",
+            "3. Completed changes and verification status",
+            "4. Root causes identified and pitfalls to avoid",
+            "5. Pending tasks and exact next steps",
+            hint ? `Preserve focus: ${hint}` : "",
+          ]
+            .filter(Boolean)
+            .join("\n");
       triggerOnDemandMcpSubmit(promptLines);
     });
 
     const freshBtn = document.createElement("button");
     freshBtn.type = "button";
     freshBtn.className = "gb-cp-btn gb-cp-btn-primary";
-    freshBtn.textContent = "总结并开新会话接续";
-    freshBtn.title = "提取当前历史并在同模式、同模型的新会话首轮生成交接摘要，彻底清零旧上下文 Token";
+    freshBtn.textContent = gbT("总结并开新会话接续", "Compact to New Chat");
+    freshBtn.title = gbT(
+      "提取当前历史并在同模式、同模型的新会话首轮生成交接摘要，彻底清零旧上下文 Token",
+      "Extract history and start a fresh chat with the same mode and model to reset token usage"
+    );
     freshBtn.addEventListener("click", () => {
       const hint = focusInput.value.trim();
       closeCompactPopover();
@@ -491,8 +539,11 @@
     btn.id = "gb-header-compact-btn";
     btn.type = "button";
     btn.className = "gb-header-preview-toggle";
-    setHeaderBtnLabel(btn, "compact", "Compact");
-    btn.title = "手动压缩上下文（可选仅在当前会话总结，或开同模型新会话清零旧 Token）";
+    setHeaderBtnLabel(btn, "compact", gbT("压缩", "Compact"));
+    btn.title = gbT(
+      "手动压缩上下文（可选仅在当前会话总结，或开同模型新会话清零旧 Token）",
+      "Compact context (summarize in-place or start a fresh chat with the same model)"
+    );
     btn.addEventListener("click", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
@@ -527,7 +578,7 @@
               resolve({ ok: false, error: chrome.runtime.lastError.message });
               return;
             }
-            resolve(res || { ok: false, error: "未收到扩展后台响应。" });
+            resolve(res || { ok: false, error: gbT("未收到扩展后台响应。", "No response from extension background.") });
           }
         );
       } catch (err) {
@@ -565,10 +616,10 @@
     titleWrap.className = "gb-mp-title-wrap";
     const titleEl = document.createElement("span");
     titleEl.className = "gb-mp-title";
-    titleEl.textContent = "MCP 服务";
+    titleEl.textContent = gbT("MCP 服务", "MCP Servers");
     const summaryBadge = document.createElement("span");
     summaryBadge.className = "gb-mp-badge";
-    summaryBadge.textContent = "同步中…";
+    summaryBadge.textContent = gbT("同步中…", "Syncing…");
     titleWrap.appendChild(titleEl);
     titleWrap.appendChild(summaryBadge);
     head.appendChild(titleWrap);
@@ -579,8 +630,8 @@
     const reloadAllBtn = document.createElement("button");
     reloadAllBtn.type = "button";
     reloadAllBtn.className = "gb-mp-icon-btn";
-    reloadAllBtn.title = "刷新全部 MCP 服务与工具列表";
-    reloadAllBtn.setAttribute("aria-label", "刷新全部 MCP 服务");
+    reloadAllBtn.title = gbT("刷新全部 MCP 服务与工具列表", "Refresh all MCP servers & tools");
+    reloadAllBtn.setAttribute("aria-label", gbT("刷新全部 MCP 服务", "Refresh all MCP servers"));
     reloadAllBtn.appendChild(makeUiSvgIcon("refresh"));
 
     const addSrvBtn = document.createElement("button");
@@ -588,7 +639,7 @@
     addSrvBtn.className = "gb-mp-btn gb-mp-btn-primary";
     addSrvBtn.appendChild(makeUiSvgIcon("plus"));
     const addSrvLbl = document.createElement("span");
-    addSrvLbl.textContent = "新增";
+    addSrvLbl.textContent = gbT("新增", "Add");
     addSrvBtn.appendChild(addSrvLbl);
 
     headBtns.appendChild(reloadAllBtn);
@@ -603,7 +654,7 @@
     const searchInput = document.createElement("input");
     searchInput.type = "text";
     searchInput.className = "gb-mp-search-input";
-    searchInput.placeholder = "搜索服务、工具名或功能描述…";
+    searchInput.placeholder = gbT("搜索服务、工具名或功能描述…", "Search servers, tools, or descriptions…");
     searchInput.value = mcpPopoverState.searchQuery || "";
     searchWrap.appendChild(searchInput);
     pop.appendChild(searchWrap);
@@ -635,29 +686,29 @@
 
     const edTitle = document.createElement("div");
     edTitle.className = "gb-mp-ed-title";
-    edTitle.textContent = "新增远程 MCP 服务";
+    edTitle.textContent = gbT("新增远程 MCP 服务", "Add Remote MCP Server");
     editorBox.appendChild(edTitle);
 
     const edName = document.createElement("input");
     edName.type = "text";
     edName.className = "gb-mp-input";
-    edName.placeholder = "服务名称（如 executor、github）";
+    edName.placeholder = gbT("服务名称（如 executor、github）", "Server name (e.g. executor, github)");
     editorBox.appendChild(edName);
 
     const edUrl = document.createElement("input");
     edUrl.type = "url";
     edUrl.className = "gb-mp-input";
-    edUrl.placeholder = "远程 MCP URL（https://example.com/mcp）";
+    edUrl.placeholder = gbT("远程 MCP URL（https://example.com/mcp）", "Remote MCP URL (https://example.com/mcp)");
     editorBox.appendChild(edUrl);
 
     const edAuth = document.createElement("select");
     edAuth.className = "gb-mp-input";
     for (const [val, label] of [
-      ["auto", "认证：自动探测 (OAuth 2.1 / Bearer)"],
-      ["oauth2", "认证：OAuth 2.1 网页登录 (PKCE)"],
-      ["bearer", "认证：静态 Bearer Token"],
-      ["headers", "认证：自定义 HTTP Headers (JSON)"],
-      ["none", "认证：公开接口 (无认证)"],
+      ["auto", gbT("认证：自动探测 (OAuth 2.1 / Bearer)", "Auth: Auto-detect (OAuth 2.1 / Bearer)")],
+      ["oauth2", gbT("认证：OAuth 2.1 网页登录 (PKCE)", "Auth: OAuth 2.1 Browser Sign-in (PKCE)")],
+      ["bearer", gbT("认证：静态 Bearer Token", "Auth: Static Bearer Token")],
+      ["headers", gbT("认证：自定义 HTTP Headers (JSON)", "Auth: Custom HTTP Headers (JSON)")],
+      ["none", gbT("认证：公开接口 (无认证)", "Auth: Public Endpoint (No Auth)")],
     ]) {
       const opt = document.createElement("option");
       opt.value = val;
@@ -669,13 +720,13 @@
     const edBearer = document.createElement("input");
     edBearer.type = "password";
     edBearer.className = "gb-mp-input";
-    edBearer.placeholder = "可选静态 Bearer Token（留空保持原值）";
+    edBearer.placeholder = gbT("可选静态 Bearer Token（留空保持原值）", "Optional static Bearer Token (leave blank to keep)");
     editorBox.appendChild(edBearer);
 
     const edScopes = document.createElement("input");
     edScopes.type = "text";
     edScopes.className = "gb-mp-input";
-    edScopes.placeholder = "可选 OAuth Scopes（留空自动发现）";
+    edScopes.placeholder = gbT("可选 OAuth Scopes（留空自动发现）", "Optional OAuth scopes (blank = auto-discover)");
     editorBox.appendChild(edScopes);
 
     const edHeaders = document.createElement("textarea");
@@ -694,18 +745,18 @@
     edReauthBtn.hidden = true;
     edReauthBtn.appendChild(makeUiSvgIcon("key", "gb-mp-svg sm"));
     const edReauthLbl = document.createElement("span");
-    edReauthLbl.textContent = "重新 OAuth 授权";
+    edReauthLbl.textContent = gbT("重新 OAuth 授权", "Re-authorize OAuth");
     edReauthBtn.appendChild(edReauthLbl);
 
     const edCancelBtn = document.createElement("button");
     edCancelBtn.type = "button";
     edCancelBtn.className = "gb-mp-btn";
-    edCancelBtn.textContent = "取消";
+    edCancelBtn.textContent = gbT("取消", "Cancel");
 
     const edSaveBtn = document.createElement("button");
     edSaveBtn.type = "button";
     edSaveBtn.className = "gb-mp-btn gb-mp-btn-primary";
-    edSaveBtn.textContent = "保存并连接";
+    edSaveBtn.textContent = gbT("保存并连接", "Save & Connect");
 
     edActions.appendChild(edReauthBtn);
     edActions.appendChild(edCancelBtn);
@@ -730,22 +781,29 @@
       edReauthBtn.disabled = false;
       if (ack && ack.ok) {
         closeEditor();
-        setFeedback(`已打开 "${targetName}" 的 OAuth 2.1 授权页。`, "ok");
+        setFeedback(
+          gbT(`已打开 "${targetName}" 的 OAuth 2.1 授权页。`, `Opened OAuth 2.1 sign-in page for "${targetName}".`),
+          "ok"
+        );
       } else {
-        setFeedback(ack?.error || "启动 OAuth 授权失败", "err");
+        setFeedback(ack?.error || gbT("启动 OAuth 授权失败", "Failed to start OAuth sign-in"), "err");
       }
     });
 
     function openEditor(srv = null) {
       mcpPopoverState.editingServer = srv ? srv.name : "";
       mcpPopoverState.editorOpen = true;
-      edTitle.textContent = srv ? `编辑 MCP 服务 · ${srv.name}` : "新增远程 MCP 服务";
+      edTitle.textContent = srv
+        ? gbT(`编辑 MCP 服务 · ${srv.name}`, `Edit MCP Server · ${srv.name}`)
+        : gbT("新增远程 MCP 服务", "Add Remote MCP Server");
       edName.value = srv ? srv.name : "";
       edUrl.value = srv ? srv.url || "" : "";
       edAuth.value = srv ? srv.authType || "auto" : "auto";
       edBearer.value = "";
       edBearer.placeholder =
-        srv && srv.hasBearerToken ? "已配置 Token（留空保持不变）" : "可选静态 Bearer Token";
+        srv && srv.hasBearerToken
+          ? gbT("已配置 Token（留空保持不变）", "Token saved (leave blank to keep)")
+          : gbT("可选静态 Bearer Token", "Optional static Bearer Token");
       edScopes.value = srv ? srv.oauthScopes || "" : "";
       edHeaders.value =
         srv && srv.headers && Object.keys(srv.headers).length > 0 ? JSON.stringify(srv.headers, null, 2) : "";
@@ -812,13 +870,19 @@
           if (sOn && !disabledTools.has(`${s.name}:${tn}`)) enabledToolTotal += 1;
         }
       }
-      summaryBadge.textContent = `${enabledSrvCount}/${mcpPopoverState.servers.length} 在线 · ${enabledToolTotal}/${allToolTotal} 工具`;
+      summaryBadge.textContent = gbT(
+        `${enabledSrvCount}/${mcpPopoverState.servers.length} 在线 · ${enabledToolTotal}/${allToolTotal} 工具`,
+        `${enabledSrvCount}/${mcpPopoverState.servers.length} online · ${enabledToolTotal}/${allToolTotal} tools`
+      );
       summaryBadge.className = "gb-mp-badge" + (anyErrorOrAuth ? " warn" : "");
 
       if (mcpPopoverState.servers.length === 0) {
         const empty = document.createElement("div");
         empty.className = "gb-mp-empty";
-        empty.textContent = "暂无已配置 MCP 服务，点击右上角「新增」即可直接添加。";
+        empty.textContent = gbT(
+          "暂无已配置 MCP 服务，点击右上角「新增」即可直接添加。",
+          "No MCP servers configured yet. Click \"Add\" above to add one."
+        );
         listBox.appendChild(empty);
         return;
       }
@@ -868,7 +932,8 @@
         const titleBtn = document.createElement("button");
         titleBtn.type = "button";
         titleBtn.className = "gb-mp-title-btn";
-        titleBtn.title = normTools.length > 0 ? "点击展开或收起子工具开关" : srv.url || srv.name;
+        titleBtn.title =
+          normTools.length > 0 ? gbT("点击展开或收起子工具开关", "Click to expand or collapse tool toggles") : srv.url || srv.name;
         titleBtn.addEventListener("click", () => {
           if (normTools.length === 0) return;
           if (mcpPopoverState.expandedServers.has(srv.name)) mcpPopoverState.expandedServers.delete(srv.name);
@@ -894,9 +959,9 @@
         cnt.className =
           "gb-mp-chip" + (isConnected && srvEnabled ? " ok" : showSignInBtn ? " warn" : !isConnected ? " err" : "");
         cnt.textContent = showSignInBtn
-          ? "待授权"
+          ? gbT("待授权", "Auth needed")
           : !isConnected && normTools.length === 0
-            ? "离线"
+            ? gbT("离线", "Offline")
             : `${enabledToolsHere}/${normTools.length}`;
         titleBtn.appendChild(cnt);
         topRow.appendChild(titleBtn);
@@ -907,8 +972,8 @@
         const rlBtn = document.createElement("button");
         rlBtn.type = "button";
         rlBtn.className = "gb-mp-icon-btn sm";
-        rlBtn.title = "重新连接并刷新工具";
-        rlBtn.setAttribute("aria-label", "刷新服务");
+        rlBtn.title = gbT("重新连接并刷新工具", "Reconnect and refresh tools");
+        rlBtn.setAttribute("aria-label", gbT("刷新服务", "Refresh server"));
         rlBtn.appendChild(makeUiSvgIcon("refresh"));
         rlBtn.addEventListener("click", async () => {
           rlBtn.disabled = true;
@@ -918,9 +983,15 @@
           rlBtn.classList.remove("spinning");
           if (ack && ack.ok) {
             applyAckAndRender(ack);
-            setFeedback(`"${srv.name}" 已同步 (${ack.server?.toolCount || 0} 个工具)`, "ok");
+            setFeedback(
+              gbT(
+                `"${srv.name}" 已同步 (${ack.server?.toolCount || 0} 个工具)`,
+                `"${srv.name}" synced (${ack.server?.toolCount || 0} tools)`
+              ),
+              "ok"
+            );
           } else {
-            setFeedback(ack?.error || "重连失败", "err");
+            setFeedback(ack?.error || gbT("重连失败", "Reconnect failed"), "err");
           }
         });
         rightCluster.appendChild(rlBtn);
@@ -928,8 +999,8 @@
         const editBtn = document.createElement("button");
         editBtn.type = "button";
         editBtn.className = "gb-mp-icon-btn sm";
-        editBtn.title = "编辑服务配置 / 重新授权";
-        editBtn.setAttribute("aria-label", "编辑服务");
+        editBtn.title = gbT("编辑服务配置 / 重新授权", "Edit server config / Re-authorize");
+        editBtn.setAttribute("aria-label", gbT("编辑服务", "Edit server"));
         editBtn.appendChild(makeUiSvgIcon("edit"));
         editBtn.addEventListener("click", () => openEditor(srv));
         rightCluster.appendChild(editBtn);
@@ -939,11 +1010,11 @@
         delBtn.type = "button";
         if (confirming) {
           delBtn.className = "gb-mp-mini-btn danger";
-          delBtn.textContent = "确认删除";
+          delBtn.textContent = gbT("确认删除", "Confirm");
         } else {
           delBtn.className = "gb-mp-icon-btn sm danger-hover";
-          delBtn.title = "删除此 MCP 服务";
-          delBtn.setAttribute("aria-label", "删除服务");
+          delBtn.title = gbT("删除此 MCP 服务", "Remove this MCP server");
+          delBtn.setAttribute("aria-label", gbT("删除服务", "Remove server"));
           delBtn.appendChild(makeUiSvgIcon("trash"));
         }
         delBtn.addEventListener("click", async () => {
@@ -963,9 +1034,9 @@
           if (ack && ack.ok) {
             mcpPopoverState.expandedServers.delete(srv.name);
             applyAckAndRender(ack);
-            setFeedback(`已移除 "${srv.name}"`, "ok");
+            setFeedback(gbT(`已移除 "${srv.name}"`, `Removed "${srv.name}"`), "ok");
           } else {
-            setFeedback(ack?.error || "删除失败", "err");
+            setFeedback(ack?.error || gbT("删除失败", "Failed to remove"), "err");
             renderList();
           }
         });
@@ -974,7 +1045,7 @@
         const sw = makeM3SwitchBtn(
           srvEnabled,
           false,
-          srvEnabled ? "点击停用此 MCP 服务" : "点击启用此 MCP 服务"
+          srvEnabled ? gbT("点击停用此 MCP 服务", "Disable this MCP server") : gbT("点击启用此 MCP 服务", "Enable this MCP server")
         );
         sw.addEventListener("click", async () => {
           const nextEnabled = sw.getAttribute("aria-checked") !== "true";
@@ -987,7 +1058,7 @@
             disabledMcpServers: mcpPopoverState.hubSettings.disabledMcpServers,
           });
           if (ack && ack.ok) applyAckAndRender(ack);
-          else setFeedback(ack?.error || "更新服务开关失败", "err");
+          else setFeedback(ack?.error || gbT("更新服务开关失败", "Failed to update server toggle"), "err");
         });
         rightCluster.appendChild(sw);
 
@@ -1001,25 +1072,25 @@
         const statusTag = document.createElement("span");
         if (!srvEnabled) {
           statusTag.className = "gb-mp-auth-status muted";
-          statusTag.textContent = "已停用";
+          statusTag.textContent = gbT("已停用", "Disabled");
         } else if (isConnected) {
           statusTag.className = "gb-mp-auth-status ok";
           statusTag.appendChild(makeUiSvgIcon("check", "gb-mp-svg xs"));
           const stTxt = document.createElement("span");
           stTxt.textContent = srv.hasOAuthToken
-            ? "OAuth 已授权"
+            ? gbT("OAuth 已授权", "OAuth authorized")
             : srv.hasBearerToken
-              ? "Token 已认证"
+              ? gbT("Token 已认证", "Token verified")
               : srv.authType === "headers"
-                ? "Headers 已连接"
-                : "已连接";
+                ? gbT("Headers 已连接", "Headers connected")
+                : gbT("已连接", "Connected");
           statusTag.appendChild(stTxt);
         } else if (showSignInBtn) {
           statusTag.className = "gb-mp-auth-status warn";
-          statusTag.textContent = "未完成 OAuth 授权";
+          statusTag.textContent = gbT("未完成 OAuth 授权", "OAuth sign-in required");
         } else {
           statusTag.className = "gb-mp-auth-status err";
-          statusTag.textContent = "连接失败";
+          statusTag.textContent = gbT("连接失败", "Connection failed");
         }
         metaRow.appendChild(statusTag);
 
@@ -1041,8 +1112,8 @@
           const bMsg = document.createElement("span");
           bMsg.className = "gb-mp-callout-msg";
           bMsg.textContent = showSignInBtn
-            ? "需要完成 OAuth 2.1 登录以加载该服务的工具"
-            : String(srv.error || "连接远程 MCP 服务失败");
+            ? gbT("需要完成 OAuth 2.1 登录以加载该服务的工具", "OAuth 2.1 sign-in is required to load tools for this server")
+            : String(srv.error || gbT("连接远程 MCP 服务失败", "Failed to connect to remote MCP server"));
           banner.appendChild(bMsg);
 
           if (showSignInBtn) {
@@ -1051,14 +1122,18 @@
             oaBtn.className = "gb-mp-btn gb-mp-btn-primary sm";
             oaBtn.appendChild(makeUiSvgIcon("key", "gb-mp-svg sm"));
             const oaLbl = document.createElement("span");
-            oaLbl.textContent = "去授权";
+            oaLbl.textContent = gbT("去授权", "Sign in");
             oaBtn.appendChild(oaLbl);
             oaBtn.addEventListener("click", async () => {
               oaBtn.disabled = true;
               const ack = await sendMcpAdminFromContent("start_oauth", { name: srv.name }, true);
               oaBtn.disabled = false;
-              if (ack && ack.ok) setFeedback(`已打开 "${srv.name}" OAuth 授权页，授权后自动生效。`, "ok");
-              else setFeedback(ack?.error || "启动 OAuth 失败", "err");
+              if (ack && ack.ok)
+                setFeedback(
+                  gbT(`已打开 "${srv.name}" OAuth 授权页，授权后自动生效。`, `Opened OAuth sign-in for "${srv.name}". Tools will sync automatically.`),
+                  "ok"
+                );
+              else setFeedback(ack?.error || gbT("启动 OAuth 失败", "Failed to start OAuth"), "err");
             });
             banner.appendChild(oaBtn);
           }
@@ -1074,16 +1149,16 @@
           batchRow.className = "gb-mp-tools-head";
           const batchLbl = document.createElement("span");
           batchLbl.textContent = q
-            ? `匹配 ${toolMatches.length}/${normTools.length} 个工具`
-            : `工具列表 (${enabledToolsHere}/${normTools.length} 已启用)`;
+            ? gbT(`匹配 ${toolMatches.length}/${normTools.length} 个工具`, `Matched ${toolMatches.length}/${normTools.length} tools`)
+            : gbT(`工具列表 (${enabledToolsHere}/${normTools.length} 已启用)`, `Tools (${enabledToolsHere}/${normTools.length} enabled)`);
           batchRow.appendChild(batchLbl);
 
           const bBtns = document.createElement("div");
           bBtns.style.display = "flex";
           bBtns.style.gap = "4px";
           for (const [enableAll, txt] of [
-            [true, "全开"],
-            [false, "全关"],
+            [true, gbT("全开", "All on")],
+            [false, gbT("全关", "All off")],
           ]) {
             const bb = document.createElement("button");
             bb.type = "button";
@@ -1157,7 +1232,7 @@
       if (rendered === 0) {
         const empty = document.createElement("div");
         empty.className = "gb-mp-empty";
-        empty.textContent = `未找到匹配 "${q}" 的 MCP 服务或工具。`;
+        empty.textContent = gbT(`未找到匹配 "${q}" 的 MCP 服务或工具。`, `No MCP servers or tools matching "${q}".`);
         listBox.appendChild(empty);
       }
     }
@@ -1176,9 +1251,9 @@
       reloadAllBtn.classList.remove("spinning");
       if (ack && ack.ok) {
         applyAckAndRender(ack);
-        setFeedback("已刷新全部 MCP 服务与工具", "ok");
+        setFeedback(gbT("已刷新全部 MCP 服务与工具", "Refreshed all MCP servers & tools"), "ok");
       } else {
-        setFeedback(ack?.error || "刷新失败", "err");
+        setFeedback(ack?.error || gbT("刷新失败", "Refresh failed"), "err");
       }
     });
 
@@ -1190,19 +1265,19 @@
       const oauthScopes = (edScopes.value || "").trim();
       let headers = {};
       if (!name || !url) {
-        setFeedback("请填写服务名称与 URL。", "err");
+        setFeedback(gbT("请填写服务名称与 URL。", "Please enter server name and URL."), "err");
         return;
       }
       if (authType === "headers" && (edHeaders.value || "").trim()) {
         try {
           headers = JSON.parse(edHeaders.value.trim());
         } catch (_) {
-          setFeedback("Headers 必须是合法 JSON 对象。", "err");
+          setFeedback(gbT("Headers 必须是合法 JSON 对象。", "Headers must be a valid JSON object."), "err");
           return;
         }
       }
       edSaveBtn.disabled = true;
-      edSaveBtn.textContent = "连接中…";
+      edSaveBtn.textContent = gbT("连接中…", "Connecting…");
       const act = mcpPopoverState.editingServer ? "update_server" : "create_server";
       const ack = await sendMcpAdminFromContent(act, {
         existingName: mcpPopoverState.editingServer || undefined,
@@ -1214,13 +1289,13 @@
         oauthScopes,
       });
       edSaveBtn.disabled = false;
-      edSaveBtn.textContent = "保存并连接";
+      edSaveBtn.textContent = gbT("保存并连接", "Save & Connect");
       if (ack && ack.ok) {
         closeEditor();
         applyAckAndRender(ack);
-        setFeedback(`已保存 "${name}"`, "ok");
+        setFeedback(gbT(`已保存 "${name}"`, `Saved "${name}"`), "ok");
       } else {
-        setFeedback(ack?.error || "保存失败", "err");
+        setFeedback(ack?.error || gbT("保存失败", "Failed to save"), "err");
       }
     });
 
@@ -1235,8 +1310,8 @@
       if (ack && ack.ok) {
         applyAckAndRender(ack);
       } else {
-        summaryBadge.textContent = "未连接";
-        setFeedback(ack?.error || "无法从 Hub 获取 MCP 列表", "err");
+        summaryBadge.textContent = gbT("未连接", "Offline");
+        setFeedback(ack?.error || gbT("无法从 Hub 获取 MCP 列表", "Failed to load MCP servers from Hub"), "err");
       }
     });
 
@@ -1260,7 +1335,10 @@
     btn.type = "button";
     btn.className = "gb-header-preview-toggle";
     setHeaderBtnLabel(btn, "mcp", "MCP");
-    btn.title = "直接管理远程 MCP 服务、OAuth 授权与单个工具开关（无需打开网页端）";
+    btn.title = gbT(
+      "直接管理远程 MCP 服务、OAuth 授权与单个工具开关（无需打开网页端）",
+      "Manage remote MCP servers, OAuth sign-in, and individual tool toggles"
+    );
     btn.addEventListener("click", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
@@ -1306,10 +1384,10 @@
             btn.id = "gb-toggle-build-preview-btn";
             btn.type = "button";
             btn.className = "gb-header-preview-toggle" + (!wideBuildChat ? " active" : "");
-            setHeaderBtnLabel(btn, "pane", wideBuildChat ? "Preview" : "Wide Chat");
+            setHeaderBtnLabel(btn, "pane", wideBuildChat ? gbT("预览", "Preview") : gbT("宽屏对话", "Wide Chat"));
             btn.title = wideBuildChat
-              ? "Currently in Wide Chat mode (right Preview hidden). Click to show Preview & Code."
-              : "Click to hide right Preview pane and expand Build chat like Playground.";
+              ? gbT("当前为宽屏对话模式（右侧预览已隐藏），点击展开预览与代码面板。", "Currently in Wide Chat mode (right Preview hidden). Click to show Preview & Code.")
+              : gbT("点击隐藏右侧预览面板，以宽屏模式展开 Build 对话。", "Click to hide right Preview pane and expand Build chat like Playground.");
             btn.addEventListener("click", (ev) => {
               ev.preventDefault();
               ev.stopPropagation();
@@ -4685,7 +4763,21 @@
   // while keeping raw Angular DOM 100% intact and unmutated underneath.
   // =========================================================================
   const GB_CHEVRON_SVG = `<span class="gb-tw-chevron"><svg viewBox="0 0 24 24"><path d="M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"/></svg></span>`;
-  const GB_GEMINI_SPINNER_SVG = `<span class="gb-gemini-spinner" aria-hidden="true"><svg class="gb-gemini-spinner-ring-svg" viewBox="0 0 24 24"><path d="M12 2.4 A9.6 9.6 0 0 1 21.45 10.33" stroke="#4285f4" /><path d="M21.45 10.33 A9.6 9.6 0 0 1 17.51 19.86" stroke="#34a853" /><path d="M17.51 19.86 A9.6 9.6 0 0 1 7.2 20.31" stroke="#ea4335" /></svg><svg class="gb-gemini-spinner-spark-svg" viewBox="0 0 24 24"><path class="gb-gemini-spinner-spark" d="M12 6.5c.35 2.9 2.6 5.15 5.5 5.5-2.9.35-5.15 2.6-5.5 5.5-.35-2.9-2.6-5.15-5.5-5.5 2.9-.35 5.15-2.6 5.5-5.5z"/></svg></span>`;
+  const GB_GEMINI_SPINNER_SVG = `<span class="gb-gemini-spinner" aria-hidden="true"><svg class="gb-gemini-spinner-ring-svg" viewBox="0 0 24 24"><circle class="gb-gemini-spinner-arc" cx="12" cy="12" r="9.5" /></svg><svg class="gb-gemini-spinner-spark-svg" viewBox="0 0 24 24"><path class="gb-gemini-spinner-spark" d="M12 6.5c.35 2.9 2.6 5.15 5.5 5.5-2.9.35-5.15 2.6-5.5 5.5-.35-2.9-2.6-5.15-5.5-5.5 2.9-.35 5.15-2.6 5.5-5.5z"/></svg></span>`;
+  function syncSpinnerClockPhase(spinnerEl) {
+    if (!spinnerEl || typeof performance === "undefined") return;
+    try {
+      const now = performance.now();
+      const ringSvg = spinnerEl.querySelector(".gb-gemini-spinner-ring-svg");
+      const arcEl = spinnerEl.querySelector(".gb-gemini-spinner-arc");
+      if (ringSvg) {
+        ringSvg.style.animationDelay = `-${((now % 1600) / 1000).toFixed(3)}s`;
+      }
+      if (arcEl) {
+        arcEl.style.animationDelay = `-${((now % 1400) / 1000).toFixed(3)}s, -${((now % 5600) / 1000).toFixed(3)}s`;
+      }
+    } catch (_) {}
+  }
   const GB_STEP_CAT_SVGS = {
     bash: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 14H4V8h16v10zm-13-1.41L8.41 18l4.59-4.59L8.41 8.83 7 10.24l3.17 3.17L7 16.59zM13 15h5v2h-5v-2z"/></svg>`,
     search: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>`,
@@ -5124,12 +5216,18 @@
       #gb-bridge-chat-stage .gb-gemini-spinner-ring-svg {
         transform-origin: 50% 50%;
         will-change: transform;
-        animation: gbGeminiArcSpin 1.05s linear infinite;
+        animation: gbGeminiArcSpin 1.6s linear infinite;
       }
-      #gb-bridge-chat-stage .gb-gemini-spinner-ring-svg path {
+      #gb-bridge-chat-stage .gb-gemini-spinner-arc {
         fill: none;
+        stroke: #4285f4;
         stroke-width: 2.2;
         stroke-linecap: round;
+        stroke-dasharray: 4 56;
+        stroke-dashoffset: 0;
+        animation:
+          gbGeminiArcDash 1.4s ease-in-out infinite,
+          gbGeminiArcColor 5.6s ease-in-out infinite;
       }
       #gb-bridge-chat-stage .gb-gemini-spinner-spark {
         fill: #4285f4;
@@ -5137,6 +5235,26 @@
       @keyframes gbGeminiArcSpin {
         from { transform: rotate(0deg); }
         to { transform: rotate(360deg); }
+      }
+      @keyframes gbGeminiArcDash {
+        0% {
+          stroke-dasharray: 4 56;
+          stroke-dashoffset: 0;
+        }
+        50% {
+          stroke-dasharray: 44 16;
+          stroke-dashoffset: -14;
+        }
+        100% {
+          stroke-dasharray: 4 56;
+          stroke-dashoffset: -59.69;
+        }
+      }
+      @keyframes gbGeminiArcColor {
+        0%, 100% { stroke: #4285f4; }
+        25% { stroke: #ea4335; }
+        50% { stroke: #fbbc05; }
+        75% { stroke: #34a853; }
       }
       #gb-bridge-chat-stage .gb-live-thinking-verb {
         color: var(--gb-text-muted);
@@ -7095,12 +7213,12 @@
         const liveVerb =
           pageTokenInfo?.nativeStatusVerb ||
           (hubPhase === "tool"
-            ? "Running tools"
+            ? gbT("正在执行工具", "Running tools")
             : hubPhase === "compacting"
-              ? "Compacting"
+              ? gbT("正在压缩上下文", "Compacting")
               : hubPhase === "synthesizing"
-                ? "Synthesizing"
-                : "Thinking");
+                ? gbT("正在生成回复", "Synthesizing")
+                : gbT("思考中", "Thinking"));
         modelNodes.push(`
           <div class="gb-live-thinking-row">
             ${GB_GEMINI_SPINNER_SVG}
@@ -7121,11 +7239,17 @@
       modelNodes.push(`<div class="gb-turn-final-prose gb-prose">${renderStageMarkdown(finalMdText)}${imgHtml}</div>`);
     } else if (hasTrailingAwaitingHubSync) {
       modelNodes.push(
-        `<div class="gb-turn-final-prose gb-prose"><p>⏳ <strong>正在同步 Hub 执行状态…</strong>（若 Hub 仍在后台执行工具会自动继续，无需发送 <strong>继续</strong>）</p></div>`
+        `<div class="gb-turn-final-prose gb-prose"><p>${gbT(
+          "<strong>正在同步 Hub 执行状态…</strong>（若 Hub 仍在后台执行工具会自动继续，无需发送 <strong>继续</strong>）",
+          "<strong>Syncing Hub execution status…</strong> (will continue automatically if tools are still running)"
+        )}</p></div>`
       );
     } else if (hasTrailingUnexecutedCalls) {
       modelNodes.push(
-        `<div class="gb-turn-final-prose gb-prose"><p>⚠️ <strong>Hub 当前空闲（无进行中的工具执行）</strong> — 本轮工具调用已中断，发送 <strong>继续</strong> 可恢复执行。</p></div>`
+        `<div class="gb-turn-final-prose gb-prose"><p>${gbT(
+          "<strong>Hub 当前空闲（无进行中的工具执行）</strong> — 本轮工具调用已中断，发送 <strong>继续</strong> 可恢复执行。",
+          "<strong>Hub is idle (no active tool run)</strong> — this tool call was interrupted. Send <strong>continue</strong> to resume."
+        )}</p></div>`
       );
     }
 
@@ -7141,7 +7265,7 @@
       modelNodes.push(`
         <div class="gb-turn-usage-footer" title="${escapeStageHtml(finalAssistantMsg?.meta?.tokenText || pageTokenInfo?.tokenText || turnModel)}">
           <span class="gb-turn-usage-stats">${escapeStageHtml(usageLine)}</span>
-          ${finalMdText ? `<button type="button" class="gb-copy-chip-btn" data-gb-copy="${encodedReply}">Copy</button>` : ""}
+          ${finalMdText ? `<button type="button" class="gb-copy-chip-btn" data-gb-copy="${encodedReply}">${gbT("复制", "Copy")}</button>` : ""}
         </div>
       `);
     }
@@ -7600,7 +7724,7 @@
         },
         (ack) => {
           if (chrome.runtime.lastError || !ack || !ack.ok) {
-            showBridgeToast(ack?.error || "操作队列失败", "err");
+            showBridgeToast(ack?.error || gbT("操作队列失败", "Queue action failed"), "err");
             return;
           }
           if (action === "remove") {
@@ -7612,9 +7736,9 @@
               syncBridgeIsolatedComposer(mode);
               inp.focus();
             }
-            showBridgeToast("已撤回消息并填回输入框", "info");
+            showBridgeToast(gbT("已撤回消息并填回输入框", "Message recalled back into input"), "info");
           } else if (action === "interrupt_now") {
-            showBridgeToast("⚡ 已打断当前生成，立即发送新指令…", "info");
+            showBridgeToast(gbT("已打断当前生成，立即发送新指令…", "Interrupted current run, sending now…"), "info");
           }
         }
       );
@@ -7669,10 +7793,12 @@
         modeBtn.className = "gb-pq-mode-btn";
         const isSteer = item.mode !== "queue";
         modeBtn.setAttribute("data-mode", isSteer ? "steer" : "queue");
-        modeBtn.textContent = isSteer ? "⚡ Steer · 下一步注入" : "🕒 Queue · 结束后发送";
+        modeBtn.textContent = isSteer
+          ? gbT("Steer · 下一步注入", "Steer · Next step")
+          : gbT("Queue · 结束后发送", "Queue · After run");
         modeBtn.title = isSteer
-          ? "当前为 Steer（当前这一小步结束立即注入改向）；点击切换为 Queue"
-          : "当前为 Queue（等整轮任务结束后再发）；点击切换为 Steer";
+          ? gbT("当前为 Steer（当前这一小步结束立即注入改向）；点击切换为 Queue", "Steer mode (injects after current step). Click to switch to Queue.")
+          : gbT("当前为 Queue（等整轮任务结束后再发）；点击切换为 Steer", "Queue mode (sends after current run finishes). Click to switch to Steer.");
         modeBtn.addEventListener("click", (ev) => {
           ev.preventDefault();
           ev.stopPropagation();
@@ -7687,8 +7813,8 @@
         const interruptBtn = document.createElement("button");
         interruptBtn.type = "button";
         interruptBtn.className = "gb-pq-act-btn";
-        interruptBtn.textContent = "立即打断";
-        interruptBtn.title = "立即停止当前生成，马上按这条消息开始新轮次";
+        interruptBtn.textContent = gbT("立即打断", "Interrupt");
+        interruptBtn.title = gbT("立即停止当前生成，马上按这条消息开始新轮次", "Stop current generation immediately and start this message");
         interruptBtn.addEventListener("click", (ev) => {
           ev.preventDefault();
           ev.stopPropagation();
@@ -7698,8 +7824,8 @@
         const cancelBtn = document.createElement("button");
         cancelBtn.type = "button";
         cancelBtn.className = "gb-pq-act-btn gb-pq-cancel-btn";
-        cancelBtn.textContent = "✕ 取消";
-        cancelBtn.title = "取消发送并将文字退回输入框";
+        cancelBtn.textContent = gbT("取消", "Cancel");
+        cancelBtn.title = gbT("取消发送并将文字退回输入框", "Cancel and restore text into composer");
         cancelBtn.addEventListener("click", (ev) => {
           ev.preventDefault();
           ev.stopPropagation();
@@ -7928,11 +8054,14 @@
             hubActiveRun: activeHubRun,
           });
           setStageTrustedHtml(article, innerHtml);
-          if (prevLiveSpinner) {
-            const nextLiveSpinner = article.querySelector(".gb-live-thinking-row .gb-gemini-spinner");
-            if (nextLiveSpinner) {
-              nextLiveSpinner.replaceWith(prevLiveSpinner);
-            }
+          const nextLiveSpinner = isLiveTurn
+            ? article.querySelector(".gb-live-thinking-row .gb-gemini-spinner")
+            : null;
+          if (prevLiveSpinner && nextLiveSpinner) {
+            nextLiveSpinner.replaceWith(prevLiveSpinner);
+            syncSpinnerClockPhase(prevLiveSpinner);
+          } else if (nextLiveSpinner) {
+            syncSpinnerClockPhase(nextLiveSpinner);
           }
           article.setAttribute("data-turn-sig", sig);
           if (isLiveTurn) didMutateLive = true;
@@ -8146,12 +8275,12 @@
     const mode = detectMode();
     const input = findUserComposerInput(mode);
     if (!input && !overrideText) {
-      showBridgeToast("No AI Studio prompt input found on this page.", "warn");
+      showBridgeToast(gbT("当前页面未找到 AI Studio 输入框。", "No AI Studio prompt input found on this page."), "warn");
       return { ok: false, error: "No AI Studio prompt input found on this page." };
     }
     const draft = String(overrideText || (input ? readInputDraft(input) : "")).trim();
     if (!draft) {
-      showBridgeToast("请先输入消息内容。", "warn");
+      showBridgeToast(gbT("请先输入消息内容。", "Please enter a prompt first."), "warn");
       return { ok: false, error: "Composer input is empty." };
     }
     if (BRIDGE_MARKER_RE.test(draft)) {
@@ -8161,7 +8290,10 @@
     const isCompactCmd = /^\/compact(?:\s|$)/i.test(draft);
     const isMidRun = Boolean(activeRun || (wsConnected && hubActiveRun) || isNativePageGenerating(mode));
     if (isCompactCmd && isMidRun) {
-      showBridgeToast("当前任务执行中，请等本轮完成后再执行 /compact。", "warn");
+      showBridgeToast(
+        gbT("当前任务执行中，请等本轮完成后再执行 /compact。", "A run is active. Wait for it to finish before running /compact."),
+        "warn"
+      );
       return { ok: false, error: "Cannot compact while a run is active." };
     }
     nativeDispatchPending = true;
@@ -8178,10 +8310,10 @@
     }
     showBridgeToast(
       isCompactCmd
-        ? "🗜️ Compacting session history into a fresh tab…"
+        ? gbT("正在压缩会话上下文到新标签页…", "Compacting session history into a fresh tab…")
         : isMidRun
-          ? "⚡ 正在加入 Steer…"
-          : "⚡ Connecting to MCP Bridge…",
+          ? gbT("正在加入 Steer…", "Adding to Steer…")
+          : gbT("正在连接 MCP Bridge…", "Connecting to MCP Bridge…"),
       "info"
     );
 
@@ -8222,14 +8354,20 @@
             }
             showBridgeToast(
               isCompactCmd
-                ? "🗜️ 正在新会话生成压缩上下文交接摘要…"
+                ? gbT("正在新会话生成压缩上下文交接摘要…", "Generating compacted handoff summary in new chat…")
                 : ack.interrupted
-                  ? "⚡ 已打断当前生成，正在发送新指令…"
+                  ? gbT("已打断当前生成，正在发送新指令…", "Interrupted current run, sending new instruction…")
                   : ack.steered
-                    ? "⚡ 已加入 Steer（当前步结束立即注入改向，可在输入框上方切换或取消）"
+                    ? gbT(
+                        "已加入 Steer（当前步结束立即注入改向，可在输入框上方切换或取消）",
+                        "Added to Steer (injects after current step; toggle or cancel above input)"
+                      )
                     : ack.queued
-                      ? "🕒 已加入 Queue（当前任务结束后发送，可在输入框上方切换或取消）"
-                      : "⚡ Running with MCP Bridge",
+                      ? gbT(
+                          "已加入 Queue（当前任务结束后发送，可在输入框上方切换或取消）",
+                          "Added to Queue (sends after current run; toggle or cancel above input)"
+                        )
+                      : gbT("正在通过 MCP Bridge 执行", "Running with MCP Bridge"),
               "info"
             );
             resolve({ ok: true, conversationId: ack.conversationId, steered: Boolean(ack.steered), queued: Boolean(ack.queued) });
