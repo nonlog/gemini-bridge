@@ -408,7 +408,10 @@
       return;
     }
     const mode = detectMode();
-    const isBusy = Boolean(activeRun || (wsConnected && hubActiveRun) || isNativePageGenerating(mode));
+    const activeHubPageUrl = String(hubActiveRun?.pageUrl || "").split("#")[0].split("?")[0];
+    const currentPageUrl = String(location.href || "").split("#")[0].split("?")[0];
+    const isThisTabHubRun = Boolean(wsConnected && hubActiveRun && (!activeHubPageUrl || activeHubPageUrl === currentPageUrl));
+    const isBusy = Boolean(activeRun || isThisTabHubRun || isNativePageGenerating(mode));
     if (isBusy) {
       showBridgeToast(
         gbT(
@@ -476,7 +479,7 @@
       closeCompactPopover();
       const promptLines = isZhLocale()
         ? [
-            "请基于我们目前为止的完整对话，输出一份精炼、准确的结构化上下文交接总结（不要调用任何工具，不要输出 @@MCP-CALL@@）：",
+            "请基于我们目前为止的完整对话，输出一份精炼、准确的结构化上下文交接总结（纯文本回复，不要调用任何外部工具）：",
             "1. 核心目标与用户约束偏好",
             "2. 涉及的仓库路径、文件位置、版本号、命令与环境信息（原样保留）",
             "3. 已完成的修改与验证状态",
@@ -487,7 +490,7 @@
             .filter(Boolean)
             .join("\n")
         : [
-            "Based on our full conversation so far, output a concise, accurate structured handoff summary (do not call any tools or emit @@MCP-CALL@@):",
+            "Based on our full conversation so far, output a concise, accurate structured handoff summary (plain text reply only; do not call any external tools):",
             "1. Core goals and user constraints/preferences",
             "2. Repository paths, file locations, versions, commands, and environment details (preserve verbatim)",
             "3. Completed changes and verification status",
