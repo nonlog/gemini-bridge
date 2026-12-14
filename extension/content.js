@@ -479,26 +479,52 @@
       closeCompactPopover();
       const promptLines = isZhLocale()
         ? [
-            "请基于我们目前为止的完整对话，输出一份精炼、准确的结构化上下文交接总结（纯文本回复，不要调用任何外部工具）：",
-            "1. 核心目标与用户约束偏好",
-            "2. 涉及的仓库路径、文件位置、版本号、命令与环境信息（原样保留）",
-            "3. 已完成的修改与验证状态",
-            "4. 已定位的根因与避坑记录",
-            "5. 待办事项与下一步衔接点",
-            hint ? `重点保留：${hint}` : "",
+            "我们正在压缩当前会话，以便后续（或新会话中的代理）在没有完整聊天记录的情况下无缝接续工作。请停止当前任务，仅输出一份高密度、可操作的结构化交接单（纯文本回复，不要调用任何外部工具）：",
+            "",
+            "核心规则：",
+            "- 用户消息为最高权威：完整保留原始目标、每一条约束、偏好、中途纠偏与改口（写明旧要求→变更后最终口径），严禁让助手计划覆盖用户原话。",
+            "- 区分工具实测与口头计划：明确标注哪些已通过工具修改并验证，哪些只是口头提过或计划中尚未落地。",
+            "- 保留因果链与精确标识：完整保留文件路径、函数/符号名、版本号、端口、commit hash、命令与报错原文；保留「报错现象 → 根因 → 已试过但失败的路线 → 最终改动 → 验证结果」链路。",
+            "- 关键状态前置、篇幅自适应：常规控制在 2,000–6,000 字（复杂多分支最多 8,000 字），直奔干货、无寒暄套话，不确定的内容直接标注而不编造。",
+            "",
+            "请按以下结构输出（空段可省略）：",
+            "1. TASK — 原始总目标（按用户口径）",
+            "2. USER SPECIFICATION — 全部明确需求、约束、偏好与历次改口后的最终口径",
+            "3. CURRENT STATE — 当前实时状态（仓库/分支/脏工作区、线上与本机运行进程、最新观察现象）",
+            "4. DONE — 已完成并经工具验证的改动（附具体验证证据）",
+            "5. IN PROGRESS — 已开始但未收尾的工作及精确停驻点",
+            "6. PLANNED / DECIDED — 已拍板但尚未动手执行的任务",
+            "7. FAILED / UNRESOLVED — 未解决的报错/缺陷、原文与已排除的死路",
+            "8. FILES & CODE — 涉及的关键文件路径、改动摘要、核心符号/行号或关键代码片段",
+            "9. VERIFICATION & ENVIRONMENT — 关键命令、测试结果、版本、端口与运行环境",
+            "10. NEXT STEP — 下一轮可直接执行的第一步动作（如适用请原样引用用户最新指示）",
+            hint ? `\n本次压缩重点保留：${hint}` : "",
           ]
-            .filter(Boolean)
+            .filter((x) => x !== "")
             .join("\n")
         : [
-            "Based on our full conversation so far, output a concise, accurate structured handoff summary (plain text reply only; do not call any external tools):",
-            "1. Core goals and user constraints/preferences",
-            "2. Repository paths, file locations, versions, commands, and environment details (preserve verbatim)",
-            "3. Completed changes and verification status",
-            "4. Root causes identified and pitfalls to avoid",
-            "5. Pending tasks and exact next steps",
-            hint ? `Preserve focus: ${hint}` : "",
+            "We are compacting this conversation so a fresh agent with zero prior memory can seamlessly continue the work. Stop whatever you were doing and output ONLY a dense, operational handoff brief (plain text reply only; do not call any external tools):",
+            "",
+            "Rules:",
+            "- Treat the user's messages as the highest-authority specification. Preserve the original goal, every constraint, preference, and later correction (explicitly state old requirement -> final position). Never let an assistant plan override what the user said.",
+            "- Distinguish tool-verified facts from verbal claims: state clearly what tool evidence confirms as done vs. what was only discussed or planned.",
+            "- Preserve causal links and exact identifiers verbatim: file paths, symbol/function names, versions, ports, commit hashes, commands, and raw error text. Keep failure -> root cause -> tried-and-failed approaches -> fix -> verification chains intact.",
+            "- Put continuation-critical state first with adaptive length (target 2,000-6,000 tokens normally, up to 8,000 for complex multi-branch sessions). Dense bullets, zero preamble or fluff; state uncertainty plainly instead of inventing details.",
+            "",
+            "Structure (omit empty sections):",
+            "1. TASK — original goal in the user's terms",
+            "2. USER SPECIFICATION — all explicit requirements, constraints, preferences, and final positions after corrections",
+            "3. CURRENT STATE — live repo/dirty-tree state, versions, running processes, and latest observed behavior",
+            "4. DONE — completed and verified changes with concrete evidence",
+            "5. IN PROGRESS — started work and the exact point where it stopped",
+            "6. PLANNED / DECIDED — agreed next work not yet implemented",
+            "7. FAILED / UNRESOLVED — open bugs, exact errors, and dead ends already tried",
+            "8. FILES & CODE — touched/inspected paths, key symbols/line regions, and critical code snippets",
+            "9. VERIFICATION & ENVIRONMENT — exact test/build commands, results, versions, ports, and host setup",
+            "10. NEXT STEP — exact immediate next action (quote the user's latest instruction verbatim if applicable)",
+            hint ? `\nCompaction focus (prioritize preserving): ${hint}` : "",
           ]
-            .filter(Boolean)
+            .filter((x) => x !== "")
             .join("\n");
       triggerOnDemandMcpSubmit(promptLines);
     });
@@ -3711,6 +3737,11 @@
         box-sizing: border-box !important;
       }
       html[data-gb-wide-build="1"] ms-code-assistant-chat .input-container,
+      html[data-gb-wide-build="1"] ms-code-assistant-chat ms-applet-generator-form,
+      html[data-gb-wide-build="1"] ms-code-assistant-chat .chat-input-container,
+      html[data-gb-wide-build="1"] ms-code-assistant-chat .prompt-input-container,
+      html[data-gb-wide-build="1"] ms-code-assistant-chat .prompt-box-container,
+      html[data-gb-wide-build="1"] ms-code-assistant-chat .composer-container,
       html[data-gb-wide-build="1"] [data-gb-composer-dock="1"] {
         max-width: 800px !important;
         width: min(800px, calc(100% - 32px)) !important;
@@ -7641,7 +7672,9 @@
           "[data-gb-composer-dock], [data-gb-composer-box], [data-gb-composer-same], [data-gb-composer-shell]"
         )
         .forEach((el) => {
-          el.removeAttribute("data-gb-composer-dock");
+          if (!wideBuildChat) {
+            el.removeAttribute("data-gb-composer-dock");
+          }
           el.removeAttribute("data-gb-composer-box");
           el.removeAttribute("data-gb-composer-same");
           el.removeAttribute("data-gb-composer-shell");
