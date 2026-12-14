@@ -1568,6 +1568,107 @@ async function run() {
       await new Promise((r) => mockMcp.close(r));
     }
 
+    // --- 14. MCP Tool-Amnesia Auto-Reinject, /reinject, and Summarize Here tools_injected Reset ---
+    {
+      const amnConv = await fetch(`${baseHttp}/api/conversations`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ title: "Amnesia Guard Test", provider: "aistudio", mode: "apps", openFreshTab: false }),
+      }).then((r) => r.json());
+      const amnId = amnConv.conversation.id;
+      let amnRound = 0;
+      let sawAutoReinjectBootstrap = false;
+      let sawManualReinjectBootstrap = false;
+      const prevExtHandler14 = extWs.onmessage;
+      extWs.onmessage = (ev) => {
+        const m = JSON.parse(String(ev.data));
+        if (m.type === "control_command" && scenarioMode === "amnesia_guard") {
+          extWs.send(JSON.stringify({ type: "control_result", requestId: m.requestId, ok: true, state: { ...simState, ready: true, url: m.url || `${httpsProto}${studioHost}/u/1/apps/amnesia-guard-001` } }));
+          return;
+        }
+        if (m.type === "submit_prompt" && scenarioMode === "amnesia_guard") {
+          amnRound += 1;
+          if (amnRound === 1) {
+            // Round 1 normal bootstrap succeeds -> marks tools_injected = 1
+            extWs.send(JSON.stringify({
+              type: "turn_complete",
+              provider: "aistudio",
+              requestId: m.requestId,
+              fullText: "Initial turn ok.",
+              url: `${httpsProto}${studioHost}/u/1/apps/amnesia-guard-001`,
+              model: "Gemini 4 Neon",
+            }));
+          } else if (amnRound === 2) {
+            // Round 2 simulates AI Studio server-side context eviction -> model reports missing MCP tools
+            extWs.send(JSON.stringify({
+              type: "turn_complete",
+              provider: "aistudio",
+              requestId: m.requestId,
+              fullText: "重试后仍无法调用外部工具：当前上下文中没有任何 gemini-workspace / agentdock-log 工具或桥接调用协议。",
+              url: `${httpsProto}${studioHost}/u/1/apps/amnesia-guard-001`,
+              model: "Gemini 4 Neon",
+            }));
+          } else if (amnRound === 3) {
+            // Auto-reinject retry within the SAME run MUST carry full [MCP Bridge Instructions]!
+            if (m.text.includes("[MCP Bridge Instructions]") && m.text.includes("MCP Bridge Auto-Reinjected")) {
+              sawAutoReinjectBootstrap = true;
+            }
+            extWs.send(JSON.stringify({
+              type: "turn_complete",
+              provider: "aistudio",
+              requestId: m.requestId,
+              fullText: "桥接已自动恢复，继续排查完成。",
+              url: `${httpsProto}${studioHost}/u/1/apps/amnesia-guard-001`,
+              model: "Gemini 4 Neon",
+            }));
+          } else if (amnRound === 4) {
+            // Explicit /reinject must ALSO force full [MCP Bridge Instructions] even when tools_injected === 1
+            if (m.text.includes("[MCP Bridge Instructions]")) {
+              sawManualReinjectBootstrap = true;
+            }
+            extWs.send(JSON.stringify({
+              type: "turn_complete",
+              provider: "aistudio",
+              requestId: m.requestId,
+              fullText: "手动 /reinject 成功。",
+              url: `${httpsProto}${studioHost}/u/1/apps/amnesia-guard-001`,
+              model: "Gemini 4 Neon",
+            }));
+          }
+          return;
+        }
+        prevExtHandler14(ev);
+      };
+      scenarioMode = "amnesia_guard";
+
+      // Turn 1: establishes tools_injected = 1
+      await fetch(`${baseHttp}/api/conversations/${amnId}/send`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ text: "hello" }),
+      });
+      await new Promise((r) => setTimeout(r, 350));
+
+      // Turn 2: model hits amnesia -> orchestrator MUST auto-reinject & retry in the same run (amnRound 2 -> 3)
+      await fetch(`${baseHttp}/api/conversations/${amnId}/send`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ text: "重试" }),
+      });
+      await new Promise((r) => setTimeout(r, 550));
+      assert.equal(sawAutoReinjectBootstrap, true, "Orchestrator must auto-reinject MCP bootstrap in-run when model reports tool amnesia");
+
+      // Turn 3: explicit /reinject must force full bootstrap even while tools_injected === 1
+      await fetch(`${baseHttp}/api/conversations/${amnId}/send`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ text: "/reinject 继续检查" }),
+      });
+      await new Promise((r) => setTimeout(r, 400));
+      assert.equal(sawManualReinjectBootstrap, true, "/reinject must force full [MCP Bridge Instructions] bootstrap");
+      console.log("[self-test] 14. MCP tool-amnesia auto-reinject & /reinject verified");
+    }
+
     for (const s of Array.from(openSockets)) {
       try {
         s.close();

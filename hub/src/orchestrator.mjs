@@ -2727,7 +2727,7 @@ export class BridgeOrchestrator {
 
       const hubSettings = this.db.getHubSettings();
       const useGeminiNativeMcp = convProvider === "gemini" && hubSettings.geminiPreferNativeMcp !== false;
-      const effectiveUserPrompt =
+      let effectiveUserPrompt =
         userText || (initialAttachments.length > 0 ? "Please inspect the attached image/file(s) and respond." : "");
       const mentionResolution = resolvePromptMentions(effectiveUserPrompt, this.mcpPool, convProvider, {
         geminiPreferNativeMcp: useGeminiNativeMcp,
@@ -2757,6 +2757,14 @@ export class BridgeOrchestrator {
         `${hubSettings.systemInstructions || ""}||gemNat:${useGeminiNativeMcp}||disNat:${disabledNativeNames.join(",")}`
       );
 
+      // Support explicit /reinject [optional prompt] to force full MCP protocol + tool re-injection
+      let forceReinjectTools = false;
+      if (/^\/reinject(?:\s|$)/i.test(effectiveUserPrompt)) {
+        forceReinjectTools = true;
+        effectiveUserPrompt = effectiveUserPrompt.replace(/^\/reinject\s*/i, "").trim() || "继续";
+      }
+      const isInPlaceSummarizePrompt = /structured operational handoff summary/i.test(effectiveUserPrompt);
+
       const promptWithMentions = mentionResolution.directiveBlock
         ? `${mentionResolution.directiveBlock}\n\nUser request:\n${effectiveUserPrompt}`
         : effectiveUserPrompt;
@@ -2765,7 +2773,7 @@ export class BridgeOrchestrator {
       let nextRoundAttachments = initialAttachments;
       let markToolsInjectedAfterRound1 = false;
       if (!adoptedCheckpoint) {
-        if (!conv.tools_injected) {
+        if (!conv.tools_injected || forceReinjectTools) {
           const bootstrap = buildCompactToolsBootstrap(
             bridgeServers,
             hubSettings.systemInstructions,
@@ -2886,6 +2894,7 @@ export class BridgeOrchestrator {
 
       let maxToolRounds = resolveEffectiveMaxRounds(hubSettings);
       let reachedRoundLimitWithTools = false;
+      let didAutoReinjectThisRun = false;
 
       for (let round = startingRound; round <= maxToolRounds; round++) {
         if (run.cancelled) break;
@@ -2933,7 +2942,12 @@ export class BridgeOrchestrator {
         }
 
         const patch = {};
-        if (markToolsInjectedAfterRound1) {
+        if (isInPlaceSummarizePrompt && round === startingRound) {
+          // After an in-place "Summarize Here" turn, force fresh MCP protocol re-injection on the next user turn!
+          patch.tools_injected = false;
+          patch.tools_signature = "";
+          markToolsInjectedAfterRound1 = false;
+        } else if (markToolsInjectedAfterRound1) {
           patch.tools_injected = true;
           patch.tools_signature = currentSig;
           markToolsInjectedAfterRound1 = false;
@@ -3018,6 +3032,39 @@ export class BridgeOrchestrator {
 
         const cleanProse = stripMcpCallBlocks(assistantText);
         let isFinalRound = calls.length === 0 || run.cancelled;
+
+        // Auto-heal MCP tool amnesia (e.g. after AI Studio server-side context eviction or in-place summary):
+        // If the model explicitly reports missing MCP / bridge tools while enabled bridgeServers exist,
+        // automatically re-inject the full MCP protocol + tool catalog and retry immediately in this same run!
+        const looksLikeToolAmnesia =
+          isFinalRound &&
+          !run.cancelled &&
+          !didAutoReinjectThisRun &&
+          !isInPlaceSummarizePrompt &&
+          bridgeServers.length > 0 &&
+          /(?:无法调用外部工具|没有[^\n。]{0,30}(?:MCP|桥接|外部工具|gemini-workspace|agentdock)|缺少[^\n。]{0,20}(?:MCP|桥接)|未注入[^\n。]{0,20}(?:MCP|工具)|桥接(?:调用)?协议[^\n。]{0,20}(?:清掉|丢失|缺失|没有)|重新注入[^\n。]{0,20}MCP|no\s+(?:mcp|external)\s+tools|cannot\s+call\s+external\s+tools|mcp\s+bridge\s+protocol\s+(?:missing|lost|not\s+available))/i.test(
+            cleanProse
+          );
+        if (looksLikeToolAmnesia && round < maxToolRounds) {
+          didAutoReinjectThisRun = true;
+          conv = this.db.updateConversation(conversationId, {
+            tools_injected: false,
+            tools_signature: "",
+          });
+          this.broadcastToClients({ type: "conversation_updated", conversation: conv });
+          const bootstrap = buildCompactToolsBootstrap(
+            bridgeServers,
+            hubSettings.systemInstructions,
+            false,
+            bootstrapOpts
+          );
+          if (bootstrap) {
+            outboundPrompt = `${bootstrap}\n\n[MCP Bridge Auto-Reinjected: Full MCP protocol and tool catalog have been restored above. Immediately fulfill the user's request using @@MCP-CALL@@ now.]\n\nUser request:\n${effectiveUserPrompt}`;
+            markToolsInjectedAfterRound1 = true;
+            isFinalRound = false;
+            continue;
+          }
+        }
 
         // If the model finished without tool calls right as a Steer arrived, keep the run open for the Steer!
         const waitingSteersOnFinal =
