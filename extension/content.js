@@ -1618,20 +1618,100 @@
     return Boolean(legacyBtn && isVisible(legacyBtn));
   }
 
+  let compactWarnedTierByUrl = new Map();
+
+  function formatCompactTokenCount(n) {
+    const num = Number(n || 0);
+    if (!Number.isFinite(num) || num <= 0) return "";
+    if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(2)}M`;
+    if (num >= 10_000) return `${Math.round(num / 1000)}K`;
+    if (num >= 1_000) return `${(num / 1000).toFixed(1)}K`;
+    return String(Math.round(num));
+  }
+
+  function updateCompactHeaderTokenBadge(tok) {
+    const btn = document.getElementById("gb-header-compact-btn");
+    if (!btn) return;
+    const count = Number(tok?.tokenCount || 0);
+    const isEst = Boolean(tok?.estimated);
+    const shortStr = count >= 20_000 ? `${isEst ? "~" : ""}${formatCompactTokenCount(count)}` : "";
+    const baseLabel = gbT("压缩", "Compact");
+    const nextLabel = shortStr ? `${baseLabel} · ${shortStr}` : baseLabel;
+    setHeaderBtnLabel(btn, "compact", nextLabel);
+
+    const isDanger = count >= 800_000;
+    const isWarn = !isDanger && count >= 400_000;
+    btn.classList.toggle("gb-compact-danger", isDanger);
+    btn.classList.toggle("gb-compact-warn", isWarn);
+
+    const nextTitle =
+      count > 0
+        ? gbT(
+            `当前上下文${isEst ? "约 " : ""}${formatCompactTokenCount(count)} tokens${isDanger ? "（严重偏大，建议立即压缩！）" : isWarn ? "（偏大，建议适时压缩）" : ""} — 点击打开上下文压缩菜单`,
+            `Context: ${isEst ? "~" : ""}${formatCompactTokenCount(count)} tokens${isDanger ? " (very large — compact now!)" : isWarn ? " (large — consider compacting)" : ""} — Click to compact`
+          )
+        : gbT(
+            "手动压缩上下文（可选仅在当前会话总结，或开同模型新会话清零旧 Token）",
+            "Compact context (summarize in-place or start a fresh chat with the same model)"
+          );
+    if (btn.title !== nextTitle) btn.title = nextTitle;
+
+    // One-time per-session toast notification at 600K and 1M tokens so users never miss context bloat
+    const urlKey = location.pathname || "/";
+    const prevTier = compactWarnedTierByUrl.get(urlKey) || 0;
+    const tier = count >= 1_000_000 ? 2 : count >= 600_000 ? 1 : 0;
+    if (tier > prevTier) {
+      compactWarnedTierByUrl.set(urlKey, tier);
+      if (tier === 2) {
+        showBridgeToast(
+          gbT(
+            `上下文已达 ${isEst ? "~" : ""}${formatCompactTokenCount(count)} tokens，点击顶部「${nextLabel}」可一键压缩并切换新会话。`,
+            `Context reached ${isEst ? "~" : ""}${formatCompactTokenCount(count)} tokens — click "${nextLabel}" in the header to compact.`
+          ),
+          "err"
+        );
+      } else {
+        showBridgeToast(
+          gbT(
+            `上下文已达 ${isEst ? "~" : ""}${formatCompactTokenCount(count)} tokens，建议适时点击顶部「${nextLabel}」压缩。`,
+            `Context reached ${isEst ? "~" : ""}${formatCompactTokenCount(count)} tokens — consider compacting from the header.`
+          ),
+          "warn"
+        );
+      }
+    }
+  }
+
   function detectTokenUsage() {
     const tc = document.querySelector("ms-token-count");
-    if (!tc || !isVisible(tc)) {
-      return { tokenCount: 0, tokenText: "" };
+    if (tc && isVisible(tc)) {
+      const raw = (tc.textContent || "").replace(/\s+/g, " ").trim();
+      if (raw) {
+        const m = raw.match(/([\d,]+)\s*(?:\/\s*[\d,]+|\btokens?\b)/i) || raw.match(/([\d,]+)/);
+        if (m) {
+          const n = Number(m[1].replace(/,/g, ""));
+          if (Number.isFinite(n) && n > 0) {
+            return { tokenCount: n, tokenText: raw, estimated: false };
+          }
+        }
+      }
     }
-    const raw = (tc.textContent || "").replace(/\s+/g, " ").trim();
-    if (!raw) return { tokenCount: 0, tokenText: "" };
-    const m = raw.match(/([\d,]+)\s*(?:\/\s*[\d,]+|\btokens?\b)/i) || raw.match(/([\d,]+)/);
-    if (!m) return { tokenCount: 0, tokenText: "" };
-    const n = Number(m[1].replace(/,/g, ""));
-    return {
-      tokenCount: Number.isFinite(n) && n > 0 ? n : 0,
-      tokenText: Number.isFinite(n) && n > 0 ? raw : "",
-    };
+    // Build mode does not render <ms-token-count>; estimate from live conversation container text
+    const container =
+      document.querySelector("ms-code-assistant-chat .turn-container") ||
+      document.getElementById("gb-bridge-chat-stage");
+    if (container) {
+      const rawLen = (container.textContent || "").length;
+      if (rawLen > 400) {
+        const est = Math.round(rawLen / 3.4);
+        return {
+          tokenCount: est,
+          tokenText: `~${formatCompactTokenCount(est)} tokens`,
+          estimated: true,
+        };
+      }
+    }
+    return { tokenCount: 0, tokenText: "", estimated: false };
   }
 
   function detectCurrentModel(mode = detectMode()) {
@@ -3579,6 +3659,26 @@
         border-color: #aecbfa !important;
         color: #0b57d0 !important;
       }
+      .gb-header-preview-toggle.gb-compact-warn {
+        background: rgba(251, 188, 4, 0.16) !important;
+        border-color: rgba(251, 188, 4, 0.45) !important;
+        color: #fdd663 !important;
+      }
+      .gb-header-preview-toggle.gb-compact-danger {
+        background: rgba(242, 139, 130, 0.18) !important;
+        border-color: rgba(242, 139, 130, 0.52) !important;
+        color: #f6aea9 !important;
+      }
+      html[data-gb-theme="light"] .gb-header-preview-toggle.gb-compact-warn {
+        background: #fef7e0 !important;
+        border-color: #f9ab00 !important;
+        color: #b06000 !important;
+      }
+      html[data-gb-theme="light"] .gb-header-preview-toggle.gb-compact-danger {
+        background: #fce8e6 !important;
+        border-color: #ea4335 !important;
+        color: #c5221f !important;
+      }
       /* Playground-style Wide Chat Mode for AI Studio Build (hides right Preview & Code pane) */
       html[data-gb-wide-build="1"] ms-console-embed .console-right-panel,
       html[data-gb-wide-build="1"] ms-console-embed ms-console-splitter {
@@ -5059,6 +5159,66 @@
         height: auto;
         object-fit: cover;
       }
+      #gb-bridge-chat-stage .gb-user-att-file-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 9px;
+        padding: 7px 12px 7px 10px;
+        border-radius: 12px;
+        border: 1px solid var(--gb-border-subtle);
+        background: var(--gb-surface-tonal);
+        color: var(--gb-text-primary);
+        max-width: 340px;
+        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+      }
+      #gb-bridge-chat-stage .gb-user-att-file-ico {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 28px;
+        height: 28px;
+        border-radius: 8px;
+        background: rgba(138, 180, 248, 0.14);
+        color: var(--gb-link-color);
+        flex-shrink: 0;
+      }
+      html[data-gb-theme="light"] #gb-bridge-chat-stage .gb-user-att-file-ico {
+        background: #e8f0fe;
+        color: #1a73e8;
+      }
+      #gb-bridge-chat-stage .gb-user-att-file-meta {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        gap: 1px;
+      }
+      #gb-bridge-chat-stage .gb-user-att-file-name {
+        font-size: 12.5px;
+        font-weight: 500;
+        line-height: 1.3;
+        color: var(--gb-text-primary);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      #gb-bridge-chat-stage .gb-user-att-file-sub {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font-size: 11px;
+        line-height: 1.2;
+        color: var(--gb-text-secondary);
+      }
+      #gb-bridge-chat-stage .gb-user-att-file-ok {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        color: #34a853;
+        font-weight: 500;
+      }
+      html[data-gb-theme="light"] #gb-bridge-chat-stage .gb-user-att-file-ok {
+        color: #137333;
+      }
 
       /* Assistant Turn (1:1 Tagents 3-Layer Layout: turn-work -> final prose -> usageFooter) */
       #gb-bridge-chat-stage .gb-turn-model {
@@ -6249,15 +6409,91 @@
     });
   }
 
+  const GB_FILE_LINE_RE = /^([^\r\n/\\:*?"<>|]{1,180}\.(?:md|txt|json|jsonl|csv|tsv|yaml|yml|xml|html|htm|css|js|mjs|cjs|ts|tsx|jsx|py|go|rs|java|kt|kts|c|cpp|h|hpp|sh|ps1|bat|sql|toml|ini|cfg|conf|log|pdf|doc|docx|xls|xlsx|ppt|pptx|zip|tar|gz|png|jpg|jpeg|webp|gif|svg))$/i;
+
+  function isSanitizedDuplicateFileName(a, b) {
+    if (!a || !b || a === b) return true;
+    const dotA = a.lastIndexOf(".");
+    const dotB = b.lastIndexOf(".");
+    if (dotA < 0 || dotB < 0) return false;
+    const extA = a.slice(dotA).toLowerCase();
+    const extB = b.slice(dotB).toLowerCase();
+    if (extA !== extB) return false;
+    const stemA = a.slice(0, dotA);
+    const stemB = b.slice(0, dotB);
+    if (stemA.length !== stemB.length) return false;
+    let sawUnderscoreReplacement = false;
+    for (let i = 0; i < stemA.length; i++) {
+      if (stemA[i] === stemB[i]) continue;
+      if (stemB[i] === "_" && /[^\x00-\x7F]/.test(stemA[i])) {
+        sawUnderscoreReplacement = true;
+        continue;
+      }
+      if (stemA[i] === "_" && /[^\x00-\x7F]/.test(stemB[i])) {
+        sawUnderscoreReplacement = true;
+        continue;
+      }
+      return false;
+    }
+    return sawUnderscoreReplacement;
+  }
+
+  function extractTrailingFileAttachmentsFromText(rawText) {
+    const lines = String(rawText || "").split("\n");
+    const extracted = [];
+    let endIdx = lines.length - 1;
+    while (endIdx >= 0) {
+      const trimmed = lines[endIdx].trim();
+      if (!trimmed) {
+        endIdx--;
+        continue;
+      }
+      const m = trimmed.match(GB_FILE_LINE_RE);
+      if (m) {
+        extracted.unshift(m[1].trim());
+        endIdx--;
+        continue;
+      }
+      break;
+    }
+    if (extracted.length === 0) {
+      return { cleanText: rawText, files: [] };
+    }
+    // Deduplicate identical names and AI Studio's sanitized ASCII underscore twin (e.g. Pixel-AOD-样式优化.md + Pixel-AOD-____.md)
+    const deduped = [];
+    for (const name of extracted) {
+      const existingIdx = deduped.findIndex((prev) => isSanitizedDuplicateFileName(prev, name));
+      if (existingIdx >= 0) {
+        // Prefer the non-underscore original filename
+        const prevUnderscores = (deduped[existingIdx].match(/_/g) || []).length;
+        const curUnderscores = (name.match(/_/g) || []).length;
+        if (curUnderscores < prevUnderscores) {
+          deduped[existingIdx] = name;
+        }
+      } else {
+        deduped.push(name);
+      }
+    }
+    const cleanText = lines.slice(0, endIdx + 1).join("\n").trim();
+    const files = deduped.map((name) => {
+      const dot = name.lastIndexOf(".");
+      const ext = dot >= 0 ? name.slice(dot + 1).toUpperCase() : "FILE";
+      return { kind: "file", name, ext };
+    });
+    return { cleanText, files };
+  }
+
   function getCachedOrExtractUserTurn(el, canCache) {
     if (canCache && el && cachedUserTurnMap.has(el)) {
       return cachedUserTurnMap.get(el);
     }
-    const text = extractStudioUserTurnText(el);
-    const atts = extractDomTurnImages(el, false);
+    const rawText = extractStudioUserTurnText(el);
+    const { cleanText, files } = extractTrailingFileAttachmentsFromText(rawText);
+    const imgs = extractDomTurnImages(el, false);
+    const atts = [...files, ...imgs];
     const ts = extractDomTurnTimestamp(el);
-    const entry = { text, atts, ts };
-    if (canCache && el && (text.length > 0 || atts.length > 0)) {
+    const entry = { text: cleanText, atts, ts };
+    if (canCache && el && (cleanText.length > 0 || atts.length > 0)) {
       cachedUserTurnMap.set(el, entry);
     }
     return entry;
@@ -6973,6 +7209,20 @@
       if (userAtts.length > 0) {
         const nodes = userAtts
           .map((att) => {
+            if (att.kind === "file" || (!att.url && att.name)) {
+              const name = escapeStageHtml(att.name || "file");
+              const ext = escapeStageHtml(att.ext || "FILE");
+              const attachedLabel = escapeStageHtml(gbT("已附加", "Attached"));
+              return `<div class="gb-user-att-file-chip" title="${name}">
+                <span class="gb-user-att-file-ico" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+                </span>
+                <span class="gb-user-att-file-meta">
+                  <span class="gb-user-att-file-name">${name}</span>
+                  <span class="gb-user-att-file-sub"><span>${ext}</span><span>·</span><span class="gb-user-att-file-ok"><svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>${attachedLabel}</span></span>
+                </span>
+              </div>`;
+            }
             const href = escapeStageHtml(att.url || "");
             const name = escapeStageHtml(att.name || "image");
             return `<a class="gb-user-att-img-link" href="${href}" target="_blank" rel="noopener noreferrer" title="${name}"><img class="gb-user-att-img" src="${href}" alt="${name}" loading="lazy" /></a>`;
@@ -8009,6 +8259,7 @@
 
       const defaultModel = detectCurrentModel(mode) || "Gemini 4 Neon";
       const tok = detectTokenUsage();
+      updateCompactHeaderTokenBadge(tok);
       const nativeLiveMeta = isGeneratingNow ? detectNativeLiveThinkingMeta(mode) : null;
 
       // Find the last non-compaction turn index for live indicator & page token footer
@@ -8288,8 +8539,17 @@
     }
 
     const isCompactCmd = /^\/compact(?:\s|$)/i.test(draft);
-    const isMidRun = Boolean(activeRun || (wsConnected && hubActiveRun) || isNativePageGenerating(mode));
-    if (isCompactCmd && isMidRun) {
+    const activeHubPageUrl = String(hubActiveRun?.pageUrl || "").split("#")[0].split("?")[0];
+    const currentPageUrl = String(location.href || "").split("#")[0].split("?")[0];
+    const isHubRunOnThisTab = Boolean(
+      wsConnected &&
+        hubActiveRun &&
+        activeHubPageUrl &&
+        activeHubPageUrl === currentPageUrl
+    );
+    const isOtherTabHubRun = Boolean(wsConnected && hubActiveRun && !isHubRunOnThisTab);
+    const isMidRun = Boolean(activeRun || isHubRunOnThisTab || isNativePageGenerating(mode));
+    if (isCompactCmd && (isMidRun || isOtherTabHubRun)) {
       showBridgeToast(
         gbT("当前任务执行中，请等本轮完成后再执行 /compact。", "A run is active. Wait for it to finish before running /compact."),
         "warn"
@@ -8297,7 +8557,7 @@
       return { ok: false, error: "Cannot compact while a run is active." };
     }
     nativeDispatchPending = true;
-    setOptimisticNativeUserDraft(isCompactCmd || isMidRun ? "" : draft);
+    setOptimisticNativeUserDraft(isCompactCmd || isMidRun || isOtherTabHubRun ? "" : draft);
     // Clear composer immediately on Enter/Send so the sent prompt NEVER stays in the box or swaps ⏹ into ↑!
     const clearedFromComposer = Boolean(!overrideText && input);
     if (clearedFromComposer) {
@@ -8313,7 +8573,9 @@
         ? gbT("正在压缩会话上下文到新标签页…", "Compacting session history into a fresh tab…")
         : isMidRun
           ? gbT("正在加入 Steer…", "Adding to Steer…")
-          : gbT("正在连接 MCP Bridge…", "Connecting to MCP Bridge…"),
+          : isOtherTabHubRun
+            ? gbT("另一会话执行中，正在为新会话排队…", "Another chat is running — queuing this new chat…")
+            : gbT("正在连接 MCP Bridge…", "Connecting to MCP Bridge…"),
       "info"
     );
 
@@ -8357,17 +8619,22 @@
                 ? gbT("正在新会话生成压缩上下文交接摘要…", "Generating compacted handoff summary in new chat…")
                 : ack.interrupted
                   ? gbT("已打断当前生成，正在发送新指令…", "Interrupted current run, sending new instruction…")
-                  : ack.steered
+                  : ack.otherRunBusy
                     ? gbT(
-                        "已加入 Steer（当前步结束立即注入改向，可在输入框上方切换或取消）",
-                        "Added to Steer (injects after current step; toggle or cancel above input)"
+                        "另一会话执行中，已为当前新会话加入 Queue（可在输入框上方点「Interrupt」立即切换执行）",
+                        "Another chat is busy — queued this new chat (click Interrupt above input to run now)"
                       )
-                    : ack.queued
+                    : ack.steered
                       ? gbT(
-                          "已加入 Queue（当前任务结束后发送，可在输入框上方切换或取消）",
-                          "Added to Queue (sends after current run; toggle or cancel above input)"
+                          "已加入 Steer（当前步结束立即注入改向，可在输入框上方切换或取消）",
+                          "Added to Steer (injects after current step; toggle or cancel above input)"
                         )
-                      : gbT("正在通过 MCP Bridge 执行", "Running with MCP Bridge"),
+                      : ack.queued
+                        ? gbT(
+                            "已加入 Queue（当前任务结束后发送，可在输入框上方切换或取消）",
+                            "Added to Queue (sends after current run; toggle or cancel above input)"
+                          )
+                        : gbT("正在通过 MCP Bridge 执行", "Running with MCP Bridge"),
               "info"
             );
             resolve({ ok: true, conversationId: ack.conversationId, steered: Boolean(ack.steered), queued: Boolean(ack.queued) });

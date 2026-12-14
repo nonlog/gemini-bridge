@@ -2331,17 +2331,25 @@
         : `No active ${provLabel} tab (auto-opens on first prompt)`;
     }
 
-    // Circular Send (↑) / Stop (■) Button + Mid-Run Steer / Queue Pills
+    // Circular Send (↑) / Stop (■) Button + Mid-Run Steer / Run Now / Queue Pills
     const hasDraft = getPromptText().trim().length > 0 || pendingAttachments.length > 0;
     if (isRunning) {
+      const sameConv = Boolean(activeRun && activeRun.conversationId === currentConvId);
       if (midRunActions) midRunActions.hidden = !hasDraft;
       if (steerPromptBtn) {
-        const sameConv = activeRun && activeRun.conversationId === currentConvId;
-        steerPromptBtn.hidden = !sameConv;
+        steerPromptBtn.hidden = false;
+        if (sameConv) {
+          steerPromptBtn.textContent = "Steer";
+          steerPromptBtn.title = "Inject right after current tool step (same conversation)";
+        } else {
+          steerPromptBtn.textContent = "Run now";
+          steerPromptBtn.title = "Stop the other active run and start this conversation immediately";
+        }
       }
       runOrStopBtn.className = "run-circle-btn running";
-      runOrStopBtn.title = "Stop generation";
-      runOrStopBtn.setAttribute("aria-label", "Stop generation");
+      const stopTitle = sameConv ? "Stop generation" : "Stop active run in other chat";
+      runOrStopBtn.title = stopTitle;
+      runOrStopBtn.setAttribute("aria-label", stopTitle);
       if (runSendSvg) runSendSvg.style.display = "none";
       if (runStopGlyph) runStopGlyph.hidden = false;
     } else {
@@ -4481,12 +4489,14 @@
           ...(sendMode !== "normal" ? { mode: sendMode } : {}),
         }),
       });
-      if (res?.enqueued) {
+      if (res?.interrupted) {
+        showToast("Stopped previous run — starting this conversation now…", 2400);
+      } else if (res?.enqueued) {
         if (res.queue) pendingQueueState = res.queue;
         showToast(
           res.mode === "steer"
-            ? "⚡ Steered — will inject right after current tool step"
-            : "🕒 Queued — will run automatically when current turn finishes",
+            ? "Steered — will inject right after current tool step"
+            : "Queued — will run automatically when current turn finishes",
           2400
         );
       }
@@ -4496,7 +4506,10 @@
     }
   }
 
-  steerPromptBtn?.addEventListener("click", () => sendCurrentPrompt("steer"));
+  steerPromptBtn?.addEventListener("click", () => {
+    const sameConv = Boolean(activeRun && activeRun.conversationId === currentConvId);
+    sendCurrentPrompt(sameConv ? "steer" : "interrupt");
+  });
   queuePromptBtn?.addEventListener("click", () => sendCurrentPrompt("queue"));
 
   runOrStopBtn.addEventListener("click", () => {
