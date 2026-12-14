@@ -20,7 +20,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HUB_ROOT = path.resolve(__dirname, "..");
 const PUBLIC_DIR = path.join(HUB_ROOT, "public");
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(HUB_ROOT, "data"));
-export const HUB_VERSION = "3.12.21";
+export const HUB_VERSION = "3.13.0";
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -276,6 +276,7 @@ export async function createHubServer(options = {}) {
     sendToExtension({
       type: "hub_run_state",
       activeRun: orchestrator.getActiveRun(),
+      activeRuns: orchestrator.getActiveRuns(),
       queue: orchestrator.getQueueSnapshot(),
     });
   }
@@ -388,6 +389,7 @@ export async function createHubServer(options = {}) {
       mentions: mcpPool.getMentionCatalog(),
       hubSettings: db.getHubSettings(),
       activeRun: orchestrator.getActiveRun(),
+      activeRuns: orchestrator.getActiveRuns(),
       queue: orchestrator.getQueueSnapshot(),
     };
   }
@@ -766,7 +768,7 @@ export async function createHubServer(options = {}) {
           });
           broadcastToClients({ type: "conversation_updated", conversation: conv });
 
-          if (body.openFreshTab !== false && extensionState.connected && !orchestrator.getActiveRun()) {
+          if (body.openFreshTab !== false && extensionState.connected) {
             const hs = db.getHubSettings();
             const preferredEmail =
               body.accountEmail ||
@@ -858,10 +860,10 @@ export async function createHubServer(options = {}) {
               insertedCount: 0,
             });
           }
-          if (orchestrator.getActiveRun()) {
+          if (orchestrator.getActiveRun(id)) {
             return sendJson(res, 409, {
               ok: false,
-              error: "A run is currently in progress. Wait for it to finish before syncing history.",
+              error: "A run is currently in progress for this conversation. Wait for it to finish before syncing history.",
             });
           }
 
@@ -902,10 +904,10 @@ export async function createHubServer(options = {}) {
           const id = decodeURIComponent(compactMatch[1]);
           const conv = db.getConversation(id);
           if (!conv) return sendJson(res, 404, { ok: false, error: "Conversation not found" });
-          if (orchestrator.getActiveRun()) {
+          if (orchestrator.getActiveRun(id)) {
             return sendJson(res, 409, {
               ok: false,
-              error: "A run is currently in progress. Wait or Stop before compacting.",
+              error: "A run is currently in progress for this conversation. Wait or Stop before compacting.",
             });
           }
           const body = await readJsonBody(req).catch(() => ({}));
@@ -928,9 +930,9 @@ export async function createHubServer(options = {}) {
             return sendJson(res, 400, { ok: false, error: "Prompt or attachment required" });
           }
 
-          const activeNow = orchestrator.getActiveRun();
+          const activeNow = orchestrator.getActiveRun(id);
           if (activeNow && requestedMode === "normal") {
-            return sendJson(res, 409, { ok: false, error: "A run is already in progress. Use Steer, Queue, or Run Now." });
+            return sendJson(res, 409, { ok: false, error: "A run is already in progress for this conversation. Use Steer, Queue, or Run Now." });
           }
 
           const dispatchAttachments = [];
@@ -1013,7 +1015,11 @@ export async function createHubServer(options = {}) {
         }
 
         if (req.method === "POST" && pathname === "/api/cancel") {
-          const stopped = orchestrator.cancelActiveRun();
+          const body = await readJsonBody(req).catch(() => ({}));
+          const targetConvId = body && typeof body.conversationId === "string" && body.conversationId.trim()
+            ? body.conversationId.trim()
+            : null;
+          const stopped = orchestrator.cancelActiveRun(targetConvId);
           return sendJson(res, 200, { ok: true, stopped });
         }
 
@@ -1294,49 +1300,26 @@ export async function createHubServer(options = {}) {
             if (reqId) conn.sendJson({ type: "native_submit_ack", requestId: reqId, ok: false, error: "Prompt is empty." });
             return;
           }
-          const activeNow = orchestrator.getActiveRun();
-          if (activeNow) {
+          const submitProv = msg.provider === "gemini" ? "gemini" : "aistudio";
+          const convForUrl = msg.url ? db.findConversationByAiStudioUrl(msg.url) : null;
+          const isConcreteUrl = isConcreteAiStudioSessionUrl(msg.url);
+          const allActiveRuns = orchestrator.getActiveRuns();
+          const normSessionUrl = (u) => String(u || "").split("?")[0].replace(/\/u\/\d+(?=\/|$)/, "").replace(/\/+$/, "");
+          const activeForThisConv =
+            (convForUrl ? orchestrator.getActiveRun(convForUrl.id) : null) ||
+            allActiveRuns.find(
+              (r) =>
+                typeof msg.tabId === "number" &&
+                typeof r.targetTabId === "number" &&
+                msg.tabId === r.targetTabId &&
+                (!isConcreteUrl || !r.aistudioUrl || normSessionUrl(r.aistudioUrl) === normSessionUrl(msg.url))
+            ) ||
+            null;
+          if (activeForThisConv) {
             syncRunStateToExtension();
-            const submitProv = msg.provider === "gemini" ? "gemini" : "aistudio";
-            const convForUrl = msg.url ? db.findConversationByAiStudioUrl(msg.url) : null;
-            const isConcreteUrl = isConcreteAiStudioSessionUrl(msg.url);
-            const sameTabAsActive =
-              typeof msg.tabId === "number" &&
-              typeof activeNow.targetTabId === "number" &&
-              msg.tabId === activeNow.targetTabId;
-            const sameConvAsActive = Boolean(
-              (convForUrl && convForUrl.id === activeNow.conversationId) ||
-                (sameTabAsActive && (!isConcreteUrl || !activeNow.aistudioUrl))
-            );
             if (!/^\/compact(?:\s|$)/i.test(text)) {
-              let targetConvId = activeNow.conversationId;
-              if (sameConvAsActive) {
-                targetConvId = activeNow.conversationId;
-              } else if (convForUrl) {
-                targetConvId = convForUrl.id;
-              } else {
-                const cleanPageTitle = String(msg.title || "")
-                  .replace(/\s*[-|·]\s*Google\s+(?:Gemini|AI\s+Studio).*$/i, "")
-                  .trim();
-                const useTitle =
-                  cleanPageTitle && !/^(?:gemini|google\s+gemini|google\s+ai\s+studio|new\s+chat|untitled)$/i.test(cleanPageTitle)
-                    ? cleanPageTitle.slice(0, 80)
-                    : text.replace(/\s+/g, " ").slice(0, 42) || (submitProv === "gemini" ? "Gemini chat" : "AI Studio chat");
-                const newConv = db.createConversation({
-                  title: useTitle,
-                  provider: submitProv,
-                  mode: submitProv === "gemini" ? "chat" : msg.mode === "chat" ? "chat" : "apps",
-                  model: msg.model || extensionState.model || "",
-                  aistudio_url: isConcreteUrl ? msg.url : "",
-                });
-                broadcastToClients({ type: "conversation_updated", conversation: newConv });
-                targetConvId = newConv.id;
-              }
-              const requestedMode = sameConvAsActive
-                ? msg.queueMode === "queue"
-                  ? "queue"
-                  : "steer"
-                : "queue";
+              const targetConvId = activeForThisConv.conversationId;
+              const requestedMode = msg.queueMode === "queue" ? "queue" : "steer";
               const enq = orchestrator.enqueueMidRunMessage(targetConvId, text, requestedMode, {
                 fromNativeTab: true,
                 targetTabId: typeof msg.tabId === "number" ? msg.tabId : null,
@@ -1352,9 +1335,9 @@ export async function createHubServer(options = {}) {
                   ok: true,
                   conversationId: targetConvId,
                   itemId: enq.id,
-                  steered: sameConvAsActive && enq.mode === "steer" && msg.queueMode !== "interrupt",
+                  steered: enq.mode === "steer" && msg.queueMode !== "interrupt",
                   queued: enq.mode === "queue" && msg.queueMode !== "interrupt",
-                  otherRunBusy: !sameConvAsActive,
+                  otherRunBusy: false,
                   interrupted: msg.queueMode === "interrupt",
                 });
               }
@@ -1362,9 +1345,9 @@ export async function createHubServer(options = {}) {
             }
             if (reqId) {
               const busyMsg =
-                activeNow.phase === "tool"
+                activeForThisConv.phase === "tool"
                   ? "MCP Bridge Hub is currently executing MCP tools for this run — please wait for tool results."
-                  : "MCP Bridge Hub is currently busy with another run.";
+                  : "This conversation already has an active run in progress.";
               conn.sendJson({
                 type: "native_submit_ack",
                 requestId: reqId,
@@ -1374,8 +1357,7 @@ export async function createHubServer(options = {}) {
             }
             return;
           }
-          const submitProv = msg.provider === "gemini" ? "gemini" : "aistudio";
-          let conv = msg.url ? db.findConversationByAiStudioUrl(msg.url) : null;
+          let conv = convForUrl;
           if (!conv) {
             const cleanPageTitle = String(msg.title || "")
               .replace(/\s*[-|·]\s*Google\s+(?:Gemini|AI\s+Studio).*$/i, "")

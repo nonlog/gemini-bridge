@@ -54,10 +54,17 @@ let ws = null;
 let reconnectTimer = null;
 let pingTimer = null;
 let activeTurnTickTimer = null;
-let activeTurnTabId = null;
-let activeTurnRequestId = null;
-let activeTurnProvider = "aistudio";
-let activeTurnPayload = null;
+const activeTurnsByTab = new Map(); // tabId -> { tabId, requestId, provider, payload }
+function hasActiveTurnOnTab(tabId) {
+  return typeof tabId === "number" && activeTurnsByTab.has(tabId);
+}
+function findActiveTurnByRequestId(requestId) {
+  if (!requestId) return null;
+  for (const entry of activeTurnsByTab.values()) {
+    if (entry && entry.requestId === requestId) return entry;
+  }
+  return null;
+}
 let reconnectAttempt = 0;
 let wsConnected = false;
 let accountDiscoveryRunning = false;
@@ -133,24 +140,32 @@ function deriveHubOriginFromWsUrl(rawWsUrl) {
     return "";
   }
 }
-// Latest active run & pending Steer/Queue items reported by Hub over /ws/extension
-let hubActiveRun = null;
+// Latest active runs & pending Steer/Queue items reported by Hub over /ws/extension
+let hubActiveRuns = [];
 let hubQueueSnapshot = { steers: [], queued: [] };
 
-function hubRunForTab(run, tabId, tabUrl) {
-  if (!run || typeof run !== "object") return null;
-  if (typeof run.targetTabId === "number" && typeof tabId === "number" && run.targetTabId === tabId) {
-    return run;
-  }
-  const runKey = canonicalSessionKeyBg(run.aistudioUrl || "");
+function hubRunForTab(runs, tabId, tabUrl) {
+  const list = Array.isArray(runs) ? runs : runs && typeof runs === "object" ? [runs] : [];
+  if (list.length === 0) return null;
   const tabKey = canonicalSessionKeyBg(tabUrl || "");
-  if (runKey && tabKey && runKey === tabKey) {
-    return run;
-  }
-  if (!run.targetTabId && !runKey && typeof tabId === "number") {
-    const prov = run.provider === "gemini" ? "gemini" : "aistudio";
-    if (tabId === activeTurnTabId || tabId === lastActiveTabByProvider[prov]) {
+  for (const run of list) {
+    if (!run || typeof run !== "object") continue;
+    if (typeof run.targetTabId === "number" && typeof tabId === "number" && run.targetTabId === tabId) {
       return run;
+    }
+    const runKey = canonicalSessionKeyBg(run.aistudioUrl || "");
+    if (runKey && tabKey && runKey === tabKey) {
+      return run;
+    }
+  }
+  for (const run of list) {
+    if (!run || typeof run !== "object") continue;
+    const runKey = canonicalSessionKeyBg(run.aistudioUrl || "");
+    if (!run.targetTabId && !runKey && typeof tabId === "number") {
+      const prov = run.provider === "gemini" ? "gemini" : "aistudio";
+      if (hasActiveTurnOnTab(tabId) || tabId === lastActiveTabByProvider[prov]) {
+        return run;
+      }
     }
   }
   return null;
@@ -164,7 +179,7 @@ function hubPendingItemsForTab(queue, tabId, tabUrl) {
   ];
   if (all.length === 0) return [];
   const tabKey = canonicalSessionKeyBg(tabUrl || "");
-  const matchedRun = hubRunForTab(hubActiveRun, tabId, tabUrl);
+  const matchedRun = hubRunForTab(hubActiveRuns, tabId, tabUrl);
   return all.filter((it) => {
     if (!it || typeof it !== "object") return false;
     if (typeof it.targetTabId === "number" && typeof tabId === "number" && it.targetTabId === tabId) {
@@ -191,7 +206,7 @@ function notifyTabsHubRunState() {
             .sendMessage(t.id, {
               type: "hub_run_state",
               wsConnected,
-              hubActiveRun: hubRunForTab(hubActiveRun, t.id, t.url || ""),
+              hubActiveRun: hubRunForTab(hubActiveRuns, t.id, t.url || ""),
               hubPendingItems: hubPendingItemsForTab(hubQueueSnapshot, t.id, t.url || ""),
             })
             .catch(() => {});
@@ -420,7 +435,7 @@ function pickUiTargetTab(preferredProvider = null) {
       (isLastActive ? 8 : 0) +
       (state.ready ? 6 : 0) +
       (!isDedicated ? 2 : 0) +
-      (!state.busy || state.tabId === activeTurnTabId ? 1 : 0);
+      (!state.busy || hasActiveTurnOnTab(state.tabId) ? 1 : 0);
     const stateTs = state.lastFocusedAt || state.updatedAt || 0;
     const bestTs = best ? best.lastFocusedAt || best.updatedAt || 0 : 0;
     if (!best || score > bestScore || (score === bestScore && stateTs > bestTs)) {
@@ -1083,8 +1098,8 @@ async function extractOfficialSessionHistory(
         const aDed = a.id === dedicatedTabIds[prov] ? 1 : 0;
         const bDed = b.id === dedicatedTabIds[prov] ? 1 : 0;
         if (aDed !== bDed) return bDed - aDed;
-        const aRun = a.id === activeTurnTabId ? 1 : 0;
-        const bRun = b.id === activeTurnTabId ? 1 : 0;
+        const aRun = hasActiveTurnOnTab(a.id) ? 1 : 0;
+        const bRun = hasActiveTurnOnTab(b.id) ? 1 : 0;
         if (aRun !== bRun) return bRun - aRun;
         const aTurns = tabStates.get(a.id)?.turnCount || 0;
         const bTurns = tabStates.get(b.id)?.turnCount || 0;
@@ -1451,7 +1466,7 @@ async function handleReconcileRequest(reqOrMsg) {
     const resolvedProv =
       detectProviderFromUrl(tabMeta?.url) ||
       preferredProvider ||
-      activeTurnProvider ||
+      activeTurnsByTab.get(tabId)?.provider ||
       settings.activeProvider ||
       "aistudio";
     const res = await sendToTabWithAutoInject(
@@ -1464,16 +1479,14 @@ async function handleReconcileRequest(reqOrMsg) {
     );
     if (res && res.ok && (res.status === "completed" || res.status === "running")) {
       if (res.status === "running") {
-        startActiveTurnTicker(tabId, requestId, resolvedProv);
-        if (!activeTurnPayload || activeTurnPayload.requestId !== requestId) {
-          activeTurnPayload = {
-            tabId,
-            requestId,
-            text: activeTurnPayload?.text || "",
-            attachments: Array.isArray(activeTurnPayload?.attachments) ? activeTurnPayload.attachments : [],
-            provider: resolvedProv,
-          };
-        }
+        const existing = activeTurnsByTab.get(tabId);
+        startActiveTurnTicker(tabId, requestId, resolvedProv, existing?.payload || {
+          tabId,
+          requestId,
+          text: "",
+          attachments: [],
+          provider: resolvedProv,
+        });
       }
       return;
     }
@@ -1911,7 +1924,11 @@ async function handleHubMessage(msg) {
   }
 
   if (msg.type === "hub_run_state") {
-    hubActiveRun = msg.activeRun && typeof msg.activeRun === "object" ? msg.activeRun : null;
+    hubActiveRuns = Array.isArray(msg.activeRuns)
+      ? msg.activeRuns.filter((r) => r && typeof r === "object")
+      : msg.activeRun && typeof msg.activeRun === "object"
+      ? [msg.activeRun]
+      : [];
     if (msg.queue && typeof msg.queue === "object") {
       hubQueueSnapshot = {
         steers: Array.isArray(msg.queue.steers) ? msg.queue.steers : [],
@@ -1990,14 +2007,14 @@ async function handleHubMessage(msg) {
     }
     // Start IPC tick pulse BEFORE dispatching submit_prompt so background/collapsed tabs never freeze
     // on Chrome's 5-minute Intensive Wake Up Throttling during waitUntilIdleBeforeSend / attemptSubmitOnce!
-    startActiveTurnTicker(tabId, msg.requestId, prov);
-    activeTurnPayload = {
+    const turnPayload = {
       tabId,
       requestId: msg.requestId,
       text: msg.text,
       attachments: Array.isArray(msg.attachments) ? msg.attachments : [],
       provider: prov,
     };
+    startActiveTurnTicker(tabId, msg.requestId, prov, turnPayload);
     let ack = await sendToTabWithAutoInject(
       tabId,
       {
@@ -2016,9 +2033,12 @@ async function handleHubMessage(msg) {
         if (wedgedTab && wedgedTab.url) {
           const recoveredState = await navigateTabAndWaitReady(wedgedTab.url, prov, 24000, tabId);
           if (recoveredState && recoveredState.tabId) {
+            if (recoveredState.tabId !== tabId) {
+              stopActiveTurnTicker(tabId, msg.requestId);
+            }
             tabId = recoveredState.tabId;
-            startActiveTurnTicker(tabId, msg.requestId, prov);
-            activeTurnPayload.tabId = tabId;
+            turnPayload.tabId = tabId;
+            startActiveTurnTicker(tabId, msg.requestId, prov, turnPayload);
             ack = await sendToTabWithAutoInject(
               tabId,
               {
@@ -2034,7 +2054,7 @@ async function handleHubMessage(msg) {
       } catch (_) {}
     }
     if (!ack || !ack.ok) {
-      stopActiveTurnTicker();
+      stopActiveTurnTicker(tabId, msg.requestId);
       enqueueOrSendTurnEvent({
         type: "turn_error",
         provider: prov,
@@ -2046,9 +2066,13 @@ async function handleHubMessage(msg) {
   }
 
   if (msg.type === "cancel_turn") {
-    stopActiveTurnTicker();
     const prov = msg.provider || settings.activeProvider || "aistudio";
-    let tabId = typeof msg.targetTabId === "number" ? msg.targetTabId : null;
+    const matchedByReq = findActiveTurnByRequestId(msg.requestId);
+    let tabId =
+      typeof msg.targetTabId === "number"
+        ? msg.targetTabId
+        : matchedByReq?.tabId || null;
+    stopActiveTurnTicker(tabId, msg.requestId);
     if (!tabId) {
       tabId = await ensureTargetTabId(prov, null);
     }
@@ -2065,15 +2089,20 @@ async function handleHubMessage(msg) {
   }
 }
 
-function startActiveTurnTicker(tabId, requestId = null, provider = null) {
-  stopActiveTurnTicker();
-  activeTurnTabId = tabId;
-  if (requestId) activeTurnRequestId = requestId;
-  if (provider) activeTurnProvider = provider;
+function startActiveTurnTicker(tabId, requestId = null, provider = null, payload = null) {
+  if (typeof tabId !== "number") return;
+  const prev = activeTurnsByTab.get(tabId) || {};
+  activeTurnsByTab.set(tabId, {
+    tabId,
+    requestId: requestId || prev.requestId || null,
+    provider: provider || prev.provider || "aistudio",
+    payload: payload || prev.payload || null,
+  });
+  if (activeTurnTickTimer) return;
   let swKeepaliveSeq = 0;
   let tickInFlight = false;
   activeTurnTickTimer = setInterval(() => {
-    if (!activeTurnTabId) {
+    if (activeTurnsByTab.size === 0) {
       stopActiveTurnTicker();
       return;
     }
@@ -2085,22 +2114,34 @@ function startActiveTurnTicker(tabId, requestId = null, provider = null) {
     }
     if (tickInFlight) return;
     tickInFlight = true;
-    Promise.resolve(chrome.tabs.sendMessage(activeTurnTabId, { type: "bridge_tick" }))
-      .catch(() => {})
-      .finally(() => {
-        tickInFlight = false;
-      });
+    const tabIds = Array.from(activeTurnsByTab.keys());
+    Promise.all(
+      tabIds.map((tid) => Promise.resolve(chrome.tabs.sendMessage(tid, { type: "bridge_tick" })).catch(() => {}))
+    ).finally(() => {
+      tickInFlight = false;
+    });
   }, 200);
 }
 
-function stopActiveTurnTicker() {
-  if (activeTurnTickTimer) {
+function stopActiveTurnTicker(targetTabId = null, targetRequestId = null) {
+  if (typeof targetTabId === "number") {
+    const cur = activeTurnsByTab.get(targetTabId);
+    if (!cur || !targetRequestId || !cur.requestId || cur.requestId === targetRequestId) {
+      activeTurnsByTab.delete(targetTabId);
+    }
+  } else if (targetRequestId) {
+    for (const [tid, entry] of activeTurnsByTab.entries()) {
+      if (entry && entry.requestId === targetRequestId) {
+        activeTurnsByTab.delete(tid);
+      }
+    }
+  } else {
+    activeTurnsByTab.clear();
+  }
+  if (activeTurnsByTab.size === 0 && activeTurnTickTimer) {
     clearInterval(activeTurnTickTimer);
     activeTurnTickTimer = null;
   }
-  activeTurnTabId = null;
-  activeTurnRequestId = null;
-  activeTurnPayload = null;
 }
 
 function clearTimers() {
@@ -2125,7 +2166,7 @@ function notifyTabsConnectionState() {
               type: "hub_connection_changed",
               wsConnected,
               directIntercept: settings.directIntercept,
-              hubActiveRun: hubRunForTab(hubActiveRun, t.id, t.url || ""),
+              hubActiveRun: hubRunForTab(hubActiveRuns, t.id, t.url || ""),
               hubPendingItems: hubPendingItemsForTab(hubQueueSnapshot, t.id, t.url || ""),
             })
             .catch(() => {});
@@ -2156,7 +2197,7 @@ async function connectHub() {
       ws = null;
     }
     wsConnected = false;
-    hubActiveRun = null;
+    hubActiveRuns = [];
     hubQueueSnapshot = { steers: [], queued: [] };
     updateBadge();
     notifyTabsConnectionState();
@@ -2251,7 +2292,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       ok: true,
       wsConnected,
       directIntercept: settings.directIntercept,
-      hubActiveRun: hubRunForTab(hubActiveRun, sender.tab.id, msg.url || sender.tab.url || ""),
+      hubActiveRun: hubRunForTab(hubActiveRuns, sender.tab.id, msg.url || sender.tab.url || ""),
       hubPendingItems: hubPendingItemsForTab(hubQueueSnapshot, sender.tab.id, msg.url || sender.tab.url || ""),
     });
     return false;
@@ -2340,10 +2381,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
     // If this same tab previously had an active run before an F5 page reload, abort the stale run on Hub first
     // (Skip aborting when user is intentionally steering/queueing a mid-run message!)
-    if (!msg.midRunSteer && activeTurnRequestId && (tabId === activeTurnTabId || (activeTurnTabId && !tabStates.has(activeTurnTabId)))) {
-      const staleReqId = activeTurnRequestId;
-      const staleProv = activeTurnProvider || prov;
-      stopActiveTurnTicker();
+    const staleTabTurn = tabId ? activeTurnsByTab.get(tabId) : null;
+    if (!msg.midRunSteer && staleTabTurn && staleTabTurn.requestId) {
+      const staleReqId = staleTabTurn.requestId;
+      const staleProv = staleTabTurn.provider || prov;
+      stopActiveTurnTicker(tabId, staleReqId);
       sendToHub({
         type: "turn_error",
         provider: staleProv,
@@ -2488,9 +2530,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if ((msg.type === "turn_stream" || msg.type === "turn_complete" || msg.type === "turn_error") && sender.tab) {
     if (msg.type === "turn_complete" || msg.type === "turn_error") {
-      stopActiveTurnTicker();
-    } else if (msg.type === "turn_stream" && sender.tab.id && !activeTurnTickTimer) {
-      startActiveTurnTicker(sender.tab.id);
+      stopActiveTurnTicker(sender.tab.id, msg.requestId);
+    } else if (msg.type === "turn_stream" && sender.tab.id && !hasActiveTurnOnTab(sender.tab.id)) {
+      startActiveTurnTicker(sender.tab.id, msg.requestId || null);
     }
     if (sender.tab.id && tabStates.has(sender.tab.id)) {
       const st = tabStates.get(sender.tab.id);
@@ -2641,10 +2683,11 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
-  if (tabId === activeTurnTabId && activeTurnRequestId) {
-    const orphanReqId = activeTurnRequestId;
-    const orphanProv = activeTurnProvider || "aistudio";
-    stopActiveTurnTicker();
+  const orphanTurn = activeTurnsByTab.get(tabId);
+  if (orphanTurn && orphanTurn.requestId) {
+    const orphanReqId = orphanTurn.requestId;
+    const orphanProv = orphanTurn.provider || "aistudio";
+    stopActiveTurnTicker(tabId, orphanReqId);
     enqueueOrSendTurnEvent({
       type: "turn_error",
       provider: orphanProv,

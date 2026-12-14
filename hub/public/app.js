@@ -72,7 +72,25 @@
     defaultAccountEmail: "",
     defaultAccountByProvider: {},
   };
+  let activeRuns = [];
   let activeRun = null;
+  function getRunForConv(convId = currentConvId) {
+    if (!convId) return null;
+    return activeRuns.find((r) => r && r.conversationId === convId) || null;
+  }
+  function syncActiveRunAlias() {
+    activeRun = getRunForConv(currentConvId);
+  }
+  function setActiveRunsFromPayload(payload) {
+    if (Array.isArray(payload?.activeRuns)) {
+      activeRuns = payload.activeRuns.filter((r) => r && typeof r === "object");
+    } else if (payload?.activeRun && typeof payload.activeRun === "object") {
+      activeRuns = [payload.activeRun];
+    } else {
+      activeRuns = [];
+    }
+    syncActiveRunAlias();
+  }
   let pendingQueueState = { steers: [], queued: [] };
   let streamPreview = null;
   let runningTools = [];
@@ -739,7 +757,7 @@
         if (Array.isArray(freshState.mcpServers)) mcpServers = freshState.mcpServers;
         if (Array.isArray(freshState.mentions)) mentionCatalog = freshState.mentions;
         if (freshState.hubSettings) hubSettings = freshState.hubSettings;
-        activeRun = freshState.activeRun || null;
+        setActiveRunsFromPayload(freshState);
         if (Array.isArray(freshState.conversations)) conversations = freshState.conversations;
       }
 
@@ -2033,6 +2051,7 @@
   }
 
   function renderStudioChromeAndSettings() {
+    syncActiveRunAlias();
     const ext = extensionState || {};
     const isRunning = Boolean(activeRun);
     const activeProvider = getActiveProvider();
@@ -4513,8 +4532,12 @@
   queuePromptBtn?.addEventListener("click", () => sendCurrentPrompt("queue"));
 
   runOrStopBtn.addEventListener("click", () => {
+    syncActiveRunAlias();
     if (activeRun) {
-      api("/api/cancel", { method: "POST" }).catch(() => {});
+      api("/api/cancel", {
+        method: "POST",
+        body: JSON.stringify({ conversationId: activeRun.conversationId || currentConvId }),
+      }).catch(() => {});
     } else {
       sendCurrentPrompt();
     }
@@ -5507,7 +5530,7 @@
           if (Array.isArray(freshState.mcpServers)) mcpServers = freshState.mcpServers;
           if (Array.isArray(freshState.mentions)) mentionCatalog = freshState.mentions;
           hubSettings = freshState.hubSettings || hubSettings;
-          activeRun = freshState.activeRun || null;
+          setActiveRunsFromPayload(freshState);
           if (freshState.queue) pendingQueueState = freshState.queue;
           if (!activeRun) {
             streamPreview = null;
@@ -5541,7 +5564,7 @@
     }
   });
   window.addEventListener("focus", () => {
-    if (activeRun || Date.now() - lastWsActivityAt > 10000) {
+    if (activeRuns.length > 0 || Date.now() - lastWsActivityAt > 10000) {
       triggerForegroundSync();
     }
   });
@@ -5553,7 +5576,7 @@
   // automatically reconcile via HTTP every few seconds so steps, thoughts, and final replies never stall!
   setInterval(() => {
     const now = Date.now();
-    if (activeRun) {
+    if (activeRuns.length > 0) {
       const wsQuietMs = now - lastWsActivityAt;
       const sinceLastHttpMs = now - lastReconcileAt;
       if ((wsQuietMs > 5000 && sinceLastHttpMs > 4500) || (document.visibilityState === "visible" && sinceLastHttpMs > 9000)) {
@@ -5601,7 +5624,7 @@
         if (msg.type === "pong") return;
 
         if (msg.type === "bridge_state") {
-          const hadActiveRun = Boolean(activeRun);
+          const hadActiveRun = Boolean(getRunForConv(currentConvId));
           applyIncomingExtensionState(msg.extension);
           mcpSummaries = msg.mcp || mcpSummaries;
           if (Array.isArray(msg.mcpServers)) {
@@ -5611,7 +5634,7 @@
             mentionCatalog = msg.mentions;
           }
           if (msg.hubSettings) hubSettings = msg.hubSettings;
-          activeRun = msg.activeRun || null;
+          setActiveRunsFromPayload(msg);
           if (msg.queue) pendingQueueState = msg.queue;
           if (hadActiveRun && !activeRun) {
             reconcileActiveConversationMessages();
@@ -5638,7 +5661,8 @@
         }
 
         if (msg.type === "bridge_reconnecting") {
-          if (activeRun) activeRun.reconnecting = true;
+          for (const r of activeRuns) r.reconnecting = true;
+          syncActiveRunAlias();
           extensionState.reconnecting = true;
           renderStudioChromeAndSettings();
           renderMessages();
@@ -5646,7 +5670,8 @@
         }
 
         if (msg.type === "bridge_reconnected") {
-          if (activeRun) activeRun.reconnecting = false;
+          for (const r of activeRuns) r.reconnecting = false;
+          syncActiveRunAlias();
           extensionState.reconnecting = false;
           renderStudioChromeAndSettings();
           renderMessages();
@@ -5673,7 +5698,7 @@
 
         if (msg.type === "run_started") {
           const initPhase = msg.phase || "thinking";
-          activeRun = {
+          const newRunObj = {
             conversationId: msg.conversationId,
             provider: msg.provider || getActiveProvider(),
             round: 1,
@@ -5682,42 +5707,57 @@
             startedAt: msg.startedAt || Date.now(),
             reconnecting: false,
           };
-          streamPreview = { round: 1, phase: initPhase, text: "", thought: "" };
-          runningTools = [];
+          activeRuns = activeRuns.filter((r) => r && r.conversationId !== msg.conversationId);
+          activeRuns.push(newRunObj);
           if (!currentConvId) currentConvId = msg.conversationId;
+          syncActiveRunAlias();
+          if (msg.conversationId === currentConvId) {
+            streamPreview = { round: 1, phase: initPhase, text: "", thought: "" };
+            runningTools = [];
+          }
           renderStudioChromeAndSettings();
           renderMessages();
           return;
         }
 
         if (msg.type === "compaction_started") {
-          if (activeRun) {
-            activeRun.phase = "compacting";
+          const targetRun = getRunForConv(msg.conversationId) || activeRun;
+          if (targetRun) {
+            targetRun.phase = "compacting";
           }
-          runningTools = [];
-          streamPreview = { round: 1, phase: "compacting", text: "", thought: "" };
+          syncActiveRunAlias();
+          if (!msg.conversationId || msg.conversationId === currentConvId) {
+            runningTools = [];
+            streamPreview = { round: 1, phase: "compacting", text: "", thought: "" };
+          }
           renderStudioChromeAndSettings();
           renderMessages();
           return;
         }
 
         if (msg.type === "synthesis_started") {
-          if (activeRun) {
-            activeRun.round = msg.round;
-            activeRun.phase = "synthesizing";
+          const targetRun = getRunForConv(msg.conversationId) || activeRun;
+          if (targetRun) {
+            targetRun.round = msg.round;
+            targetRun.phase = "synthesizing";
           }
-          runningTools = [];
-          streamPreview = { round: msg.round, phase: "synthesizing", text: "", thought: "" };
-          renderMessages();
+          syncActiveRunAlias();
+          if (!msg.conversationId || msg.conversationId === currentConvId) {
+            runningTools = [];
+            streamPreview = { round: msg.round, phase: "synthesizing", text: "", thought: "" };
+            renderMessages();
+          }
           return;
         }
 
         if (msg.type === "stream_chunk") {
-          if (activeRun) {
-            activeRun.phase = msg.phase || "streaming";
-            activeRun.round = msg.round || activeRun.round || 1;
-            activeRun.reconnecting = false;
+          const targetRun = getRunForConv(msg.conversationId);
+          if (targetRun) {
+            targetRun.phase = msg.phase || "streaming";
+            targetRun.round = msg.round || targetRun.round || 1;
+            targetRun.reconnecting = false;
           }
+          syncActiveRunAlias();
           if (typeof msg.tokenCount === "number" && msg.tokenCount > 0) {
             extensionState.tokenCount = msg.tokenCount;
             if (msg.tokenText) extensionState.tokenText = msg.tokenText;
@@ -5737,10 +5777,12 @@
         }
 
         if (msg.type === "tool_running") {
-          if (activeRun) {
-            activeRun.phase = "tool";
-            activeRun.round = msg.round || activeRun.round;
+          const targetRun = getRunForConv(msg.conversationId);
+          if (targetRun) {
+            targetRun.phase = "tool";
+            targetRun.round = msg.round || targetRun.round;
           }
+          syncActiveRunAlias();
           if (msg.conversationId === currentConvId) {
             streamPreview = null;
             runningTools = msg.calls || [];
@@ -5761,9 +5803,16 @@
         }
 
         if (msg.type === "run_finished") {
-          activeRun = null;
-          streamPreview = null;
-          runningTools = [];
+          if (msg.conversationId) {
+            activeRuns = activeRuns.filter((r) => r && r.conversationId !== msg.conversationId);
+          } else {
+            activeRuns = [];
+          }
+          syncActiveRunAlias();
+          if (!msg.conversationId || msg.conversationId === currentConvId) {
+            streamPreview = null;
+            runningTools = [];
+          }
           if (typeof msg.tokenCount === "number" && msg.tokenCount > 0) {
             extensionState.tokenCount = msg.tokenCount;
             if (msg.tokenText) extensionState.tokenText = msg.tokenText;
@@ -5837,7 +5886,7 @@
     mcpServers = init.mcpServers || [];
     if (Array.isArray(init.mentions)) mentionCatalog = init.mentions;
     hubSettings = init.hubSettings || hubSettings;
-    activeRun = init.activeRun || null;
+    setActiveRunsFromPayload(init);
     if (init.queue) pendingQueueState = init.queue;
     conversations = init.conversations || [];
 

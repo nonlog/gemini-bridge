@@ -1,0 +1,1 @@
+CreateObject("WScript.Shell").Run "cmd.exe /c ""D:\Workspace\gemini-bridge\hub\start-hub.cmd""", 0, False
