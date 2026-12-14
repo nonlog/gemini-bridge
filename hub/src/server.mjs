@@ -20,7 +20,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HUB_ROOT = path.resolve(__dirname, "..");
 const PUBLIC_DIR = path.join(HUB_ROOT, "public");
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(HUB_ROOT, "data"));
-export const HUB_VERSION = "3.12.15";
+export const HUB_VERSION = "3.12.16";
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -1475,7 +1475,9 @@ export async function createHubServer(options = {}) {
       }
       for (const c of clientConns) c.close();
       if (extensionConn) extensionConn.close();
-      await new Promise((resolve) => server.close(resolve));
+      const closePromise = new Promise((resolve) => server.close(resolve));
+      server.closeAllConnections?.();
+      await closePromise;
       db.close();
     },
   };

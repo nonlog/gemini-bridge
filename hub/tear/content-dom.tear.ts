@@ -284,6 +284,46 @@ function createContentHarness(bug: string | null): ContentHarness {
           }
         }
         emitted.push(payload);
+        if (payload?.type === "mcp_admin_request" && typeof cb === "function") {
+          cb({
+            ok: true,
+            mcpServers: [
+              {
+                name: "executor",
+                url: "https://mcp.example.test/mcp",
+                authType: "oauth2",
+                hasOAuthToken: true,
+                hasBearerToken: false,
+                connected: true,
+                authRequired: false,
+                toolCount: 2,
+                error: "",
+                tools: [
+                  { name: "call", description: "Call executor tool" },
+                  { name: "search", description: "Search executor tools" },
+                ],
+              },
+              {
+                name: "unauthed-srv",
+                url: "https://oauth.example.test/mcp",
+                authType: "oauth2",
+                hasOAuthToken: false,
+                hasBearerToken: false,
+                connected: false,
+                authRequired: true,
+                toolCount: 0,
+                error: "OAuth 2.1 login required",
+                tools: [],
+              },
+            ],
+            hubSettings: {
+              disabledMcpServers: [],
+              disabledMcpTools: [],
+              maxToolRounds: 30,
+            },
+          });
+          return;
+        }
         if (typeof cb === "function") cb({ ok: true });
       },
     },
@@ -387,7 +427,37 @@ const contentHost = host<ContentHarness, Act, unknown, ContentSnap>({
       const optimisticBubblePersistedBeforeHubSubmit = a.withBootstrap
         ? Boolean(String(stageBeforeHubSubmit?.textContent || "").includes("Run Tear audit"))
         : true;
-      const headerMcpBtnMounted = Boolean(doc.getElementById("gb-header-mcp-btn"));
+      const mcpBtn = doc.getElementById("gb-header-mcp-btn") as any;
+      const headerMcpBtnMounted = Boolean(mcpBtn);
+      let mcpPopoverLightThemeOk = true;
+      let mcpPopoverZeroEmojiAndCleanAuthOk = true;
+      if (mcpBtn && a.withBootstrap) {
+        doc.body.classList.add("light-theme");
+        doc.body.style.backgroundColor = "rgb(255, 255, 255)";
+        mcpBtn.click();
+        await h.advanceClock(40);
+        const pop = doc.getElementById("gb-mcp-popover") as any;
+        mcpPopoverLightThemeOk = Boolean(pop && pop.getAttribute("data-gb-theme") === "light");
+        const popText = String(pop?.textContent || "");
+        const hasBannedEmoji = /[🔑🗑✎↻＋🔒⚠️⚡🔌🗜]/u.test(popText);
+        const cards = Array.from(pop?.querySelectorAll?.(".gb-mp-card") || []) as any[];
+        const execCard = cards.find((c) => String(c.textContent || "").includes("executor"));
+        const unauthCard = cards.find((c) => String(c.textContent || "").includes("unauthed-srv"));
+        const execText = String(execCard?.textContent || "");
+        const unauthText = String(unauthCard?.textContent || "");
+        const hasM3Switches = Boolean(pop?.querySelector?.("button.gb-m3-switch[role='switch']"));
+        const noRawCheckboxes = !pop?.querySelector?.("input[type='checkbox']");
+        mcpPopoverZeroEmojiAndCleanAuthOk = Boolean(
+          !hasBannedEmoji &&
+            hasM3Switches &&
+            noRawCheckboxes &&
+            execText.includes("OAuth 已授权") &&
+            !execText.includes("去授权") &&
+            unauthText.includes("去授权")
+        );
+        // Close popover cleanly
+        mcpBtn.click();
+      }
       const ack = await h.sendToContent({
         type: "submit_prompt",
         requestId: reqId,
@@ -416,6 +486,8 @@ const contentHost = host<ContentHarness, Act, unknown, ContentSnap>({
         toolResultUncorrupted,
         optimisticBubblePersistedBeforeHubSubmit,
         headerMcpBtnMounted,
+        mcpPopoverLightThemeOk,
+        mcpPopoverZeroEmojiAndCleanAuthOk,
       };
     }
 
@@ -652,6 +724,8 @@ export default test<Act, Record<string, never>, { dom: typeof contentHost }>({
         toolResultUncorrupted?: boolean;
         optimisticBubblePersistedBeforeHubSubmit?: boolean;
         headerMcpBtnMounted?: boolean;
+        mcpPopoverLightThemeOk?: boolean;
+        mcpPopoverZeroEmojiAndCleanAuthOk?: boolean;
       };
       if (!r.skippedBusy) {
         assert(
@@ -678,6 +752,11 @@ export default test<Act, Record<string, never>, { dom: typeof contentHost }>({
           Boolean(r.headerMcpBtnMounted),
           "header-mcp-button-mounted-in-page-header",
           "Top-bar #gb-header-mcp-btn was not mounted in AI Studio Build .page-header!"
+        );
+        assert(
+          Boolean(r.mcpPopoverLightThemeOk) && Boolean(r.mcpPopoverZeroEmojiAndCleanAuthOk),
+          "mcp-popover-light-theme-m3-switches-zero-emoji-and-clean-oauth-state",
+          `MCP Popover UI invariant failed: lightTheme=${r.mcpPopoverLightThemeOk}, zeroEmojiAndCleanAuth=${r.mcpPopoverZeroEmojiAndCleanAuthOk}`
         );
       }
     }

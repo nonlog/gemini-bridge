@@ -207,7 +207,7 @@
     } else if (kind === "mcp") {
       path.setAttribute(
         "d",
-        "M7 3v4H5v4a5 5 0 0 0 4 4.9V21h6v-5.1A5 5 0 0 0 19 11V7h-2V3h-2v4H9V3H7zm0 6h10v2a3 3 0 0 1-3 3h-4a3 3 0 0 1-3-3V9z"
+        "M16 7V3h-2v4h-4V3H8v4H6v4.5C6 14.19 7.79 16.43 10.25 16.9V21h3.5v-4.1C16.21 16.43 18 14.19 18 11.5V7h-2zm0 4.5c0 1.93-1.57 3.5-3.5 3.5h-1C9.57 15 8 13.43 8 11.5V9h8v2.5z"
       );
     } else {
       path.setAttribute(
@@ -319,19 +319,73 @@
     return btn;
   }
 
+  const MCP_UI_SVG_PATHS = {
+    refresh:
+      "M17.65 6.35A7.958 7.958 0 0 0 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z",
+    plus: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z",
+    search:
+      "M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z",
+    chevron: "M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z",
+    edit:
+      "M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a.996.996 0 0 0 0-1.41l-2.34-2.34a.996.996 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z",
+    trash:
+      "M16 9v10H8V9h8m-1.5-6h-5l-1 1H5v2h14V4h-3.5l-1-1zM18 7H6v12c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7z",
+    key:
+      "M21 10h-8.35C11.83 7.67 9.61 6 7 6c-3.31 0-6 2.69-6 6s2.69 6 6 6c2.61 0 4.83-1.67 5.65-4H13l2 2 2-2 2 2 4-4.04L21 10zM7 15c-1.65 0-3-1.35-3-3s1.35-3 3-3 3 1.35 3 3-1.35 3-3 3z",
+    check: "M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z",
+    warn:
+      "M11 15h2v2h-2zm0-8h2v6h-2zm.99-5C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8z",
+  };
+
+  function makeUiSvgIcon(name, cls = "gb-mp-svg") {
+    const NS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(NS, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    if (cls) svg.setAttribute("class", cls);
+    const path = document.createElementNS(NS, "path");
+    path.setAttribute("d", MCP_UI_SVG_PATHS[name] || MCP_UI_SVG_PATHS.check);
+    svg.appendChild(path);
+    return svg;
+  }
+
+  function makeM3SwitchBtn(checked, small = false, title = "") {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "gb-m3-switch" + (small ? " sm" : "");
+    btn.setAttribute("role", "switch");
+    btn.setAttribute("aria-checked", checked ? "true" : "false");
+    if (title) btn.title = title;
+    return btn;
+  }
+
+  function formatShortMcpUrl(rawUrl) {
+    const s = String(rawUrl || "").trim();
+    if (!s) return "";
+    try {
+      const u = new URL(s);
+      const p = u.pathname === "/" ? "" : u.pathname;
+      return `${u.host}${p}`;
+    } catch (_) {
+      return s;
+    }
+  }
+
   function closeCompactPopover() {
     document.getElementById("gb-compact-popover")?.remove();
+    document.getElementById("gb-header-compact-btn")?.classList.remove("active");
   }
 
   function closeMcpPopover() {
     document.getElementById("gb-mcp-popover")?.remove();
+    document.getElementById("gb-header-mcp-btn")?.classList.remove("active");
   }
 
   function openCompactPopover(anchorBtn) {
     closeMcpPopover();
     const existing = document.getElementById("gb-compact-popover");
     if (existing) {
-      existing.remove();
+      closeCompactPopover();
       return;
     }
     const mode = detectMode();
@@ -341,10 +395,15 @@
       return;
     }
 
+    const theme = detectStageTheme();
+    document.documentElement?.setAttribute("data-gb-theme", theme);
+    anchorBtn.classList.add("active");
+
     const rect = anchorBtn.getBoundingClientRect();
     const pop = document.createElement("div");
     pop.id = "gb-compact-popover";
     pop.className = "gb-compact-popover";
+    pop.setAttribute("data-gb-theme", theme);
     pop.style.top = `${Math.round(rect.bottom + 8)}px`;
     pop.style.right = `${Math.max(12, Math.round(window.innerWidth - rect.right))}px`;
 
@@ -421,7 +480,7 @@
         return;
       }
       if (pop.contains(ev.target) || anchorBtn.contains(ev.target)) return;
-      pop.remove();
+      closeCompactPopover();
       document.removeEventListener("mousedown", onOutsideClick, true);
     };
     document.addEventListener("mousedown", onOutsideClick, true);
@@ -481,15 +540,20 @@
     closeCompactPopover();
     const existing = document.getElementById("gb-mcp-popover");
     if (existing) {
-      existing.remove();
+      closeMcpPopover();
       refreshOpenMcpPopoverFn = null;
       return;
     }
+
+    const theme = detectStageTheme();
+    document.documentElement?.setAttribute("data-gb-theme", theme);
+    anchorBtn.classList.add("active");
 
     const rect = anchorBtn.getBoundingClientRect();
     const pop = document.createElement("div");
     pop.id = "gb-mcp-popover";
     pop.className = "gb-mcp-popover";
+    pop.setAttribute("data-gb-theme", theme);
     pop.style.top = `${Math.round(rect.bottom + 8)}px`;
     pop.style.right = `${Math.max(12, Math.round(window.innerWidth - rect.right))}px`;
 
@@ -501,36 +565,48 @@
     titleWrap.className = "gb-mp-title-wrap";
     const titleEl = document.createElement("span");
     titleEl.className = "gb-mp-title";
-    titleEl.textContent = "MCP 服务与工具管理";
+    titleEl.textContent = "MCP 服务";
     const summaryBadge = document.createElement("span");
     summaryBadge.className = "gb-mp-badge";
-    summaryBadge.textContent = "读取中…";
+    summaryBadge.textContent = "同步中…";
     titleWrap.appendChild(titleEl);
     titleWrap.appendChild(summaryBadge);
     head.appendChild(titleWrap);
 
     const headBtns = document.createElement("div");
     headBtns.className = "gb-mp-head-btns";
+
     const reloadAllBtn = document.createElement("button");
     reloadAllBtn.type = "button";
-    reloadAllBtn.className = "gb-mp-btn";
-    reloadAllBtn.textContent = "↻ 刷新";
+    reloadAllBtn.className = "gb-mp-icon-btn";
+    reloadAllBtn.title = "刷新全部 MCP 服务与工具列表";
+    reloadAllBtn.setAttribute("aria-label", "刷新全部 MCP 服务");
+    reloadAllBtn.appendChild(makeUiSvgIcon("refresh"));
+
     const addSrvBtn = document.createElement("button");
     addSrvBtn.type = "button";
     addSrvBtn.className = "gb-mp-btn gb-mp-btn-primary";
-    addSrvBtn.textContent = "＋ 新增";
+    addSrvBtn.appendChild(makeUiSvgIcon("plus"));
+    const addSrvLbl = document.createElement("span");
+    addSrvLbl.textContent = "新增";
+    addSrvBtn.appendChild(addSrvLbl);
+
     headBtns.appendChild(reloadAllBtn);
     headBtns.appendChild(addSrvBtn);
     head.appendChild(headBtns);
     pop.appendChild(head);
 
-    // Search row
+    // Search row with leading SVG icon
+    const searchWrap = document.createElement("div");
+    searchWrap.className = "gb-mp-search-wrap";
+    searchWrap.appendChild(makeUiSvgIcon("search", "gb-mp-search-icon"));
     const searchInput = document.createElement("input");
     searchInput.type = "text";
-    searchInput.className = "gb-mp-input";
-    searchInput.placeholder = "搜索 MCP 服务、工具名或描述…";
+    searchInput.className = "gb-mp-search-input";
+    searchInput.placeholder = "搜索服务、工具名或功能描述…";
     searchInput.value = mcpPopoverState.searchQuery || "";
-    pop.appendChild(searchInput);
+    searchWrap.appendChild(searchInput);
+    pop.appendChild(searchWrap);
 
     // Feedback bar
     const feedbackEl = document.createElement("div");
@@ -539,14 +615,17 @@
     pop.appendChild(feedbackEl);
 
     function setFeedback(msg, tone = "info") {
+      while (feedbackEl.firstChild) feedbackEl.removeChild(feedbackEl.firstChild);
       if (!msg) {
         feedbackEl.hidden = true;
-        feedbackEl.textContent = "";
         return;
       }
       feedbackEl.hidden = false;
       feedbackEl.className = "gb-mp-feedback" + (tone === "err" ? " err" : tone === "ok" ? " ok" : "");
-      feedbackEl.textContent = String(msg);
+      feedbackEl.appendChild(makeUiSvgIcon(tone === "err" ? "warn" : "check", "gb-mp-svg sm"));
+      const span = document.createElement("span");
+      span.textContent = String(msg);
+      feedbackEl.appendChild(span);
     }
 
     // Inline Add/Edit drawer
@@ -605,37 +684,68 @@
     edHeaders.hidden = true;
     editorBox.appendChild(edHeaders);
 
-    function syncEdAuthVisibility() {
-      const m = edAuth.value || "auto";
-      edBearer.hidden = !(m === "auto" || m === "bearer");
-      edScopes.hidden = !(m === "auto" || m === "oauth2");
-      edHeaders.hidden = m !== "headers";
-    }
-    edAuth.addEventListener("change", syncEdAuthVisibility);
-
     const edActions = document.createElement("div");
     edActions.className = "gb-mp-ed-actions";
+
+    const edReauthBtn = document.createElement("button");
+    edReauthBtn.type = "button";
+    edReauthBtn.className = "gb-mp-btn gb-mp-btn-tonal";
+    edReauthBtn.style.marginRight = "auto";
+    edReauthBtn.hidden = true;
+    edReauthBtn.appendChild(makeUiSvgIcon("key", "gb-mp-svg sm"));
+    const edReauthLbl = document.createElement("span");
+    edReauthLbl.textContent = "重新 OAuth 授权";
+    edReauthBtn.appendChild(edReauthLbl);
+
     const edCancelBtn = document.createElement("button");
     edCancelBtn.type = "button";
     edCancelBtn.className = "gb-mp-btn";
     edCancelBtn.textContent = "取消";
+
     const edSaveBtn = document.createElement("button");
     edSaveBtn.type = "button";
     edSaveBtn.className = "gb-mp-btn gb-mp-btn-primary";
     edSaveBtn.textContent = "保存并连接";
+
+    edActions.appendChild(edReauthBtn);
     edActions.appendChild(edCancelBtn);
     edActions.appendChild(edSaveBtn);
     editorBox.appendChild(edActions);
     pop.appendChild(editorBox);
 
+    function syncEdAuthVisibility() {
+      const m = edAuth.value || "auto";
+      edBearer.hidden = !(m === "auto" || m === "bearer");
+      edScopes.hidden = !(m === "auto" || m === "oauth2");
+      edHeaders.hidden = m !== "headers";
+      edReauthBtn.hidden = !(mcpPopoverState.editingServer && (m === "auto" || m === "oauth2"));
+    }
+    edAuth.addEventListener("change", syncEdAuthVisibility);
+
+    edReauthBtn.addEventListener("click", async () => {
+      const targetName = mcpPopoverState.editingServer;
+      if (!targetName) return;
+      edReauthBtn.disabled = true;
+      const ack = await sendMcpAdminFromContent("start_oauth", { name: targetName }, true);
+      edReauthBtn.disabled = false;
+      if (ack && ack.ok) {
+        closeEditor();
+        setFeedback(`已打开 "${targetName}" 的 OAuth 2.1 授权页。`, "ok");
+      } else {
+        setFeedback(ack?.error || "启动 OAuth 授权失败", "err");
+      }
+    });
+
     function openEditor(srv = null) {
       mcpPopoverState.editingServer = srv ? srv.name : "";
       mcpPopoverState.editorOpen = true;
-      edTitle.textContent = srv ? `编辑 MCP 服务: ${srv.name}` : "新增远程 MCP 服务";
+      edTitle.textContent = srv ? `编辑 MCP 服务 · ${srv.name}` : "新增远程 MCP 服务";
       edName.value = srv ? srv.name : "";
       edUrl.value = srv ? srv.url || "" : "";
       edAuth.value = srv ? srv.authType || "auto" : "auto";
       edBearer.value = "";
+      edBearer.placeholder =
+        srv && srv.hasBearerToken ? "已配置 Token（留空保持不变）" : "可选静态 Bearer Token";
       edScopes.value = srv ? srv.oauthScopes || "" : "";
       edHeaders.value =
         srv && srv.headers && Object.keys(srv.headers).length > 0 ? JSON.stringify(srv.headers, null, 2) : "";
@@ -689,9 +799,11 @@
       let enabledSrvCount = 0;
       let enabledToolTotal = 0;
       let allToolTotal = 0;
+      let anyErrorOrAuth = false;
       for (const s of mcpPopoverState.servers) {
         const sOn = !disabledServers.has(s.name);
-        if (sOn && s.connected) enabledSrvCount += 1;
+        if (sOn && s.connected && !s.authRequired && !s.error) enabledSrvCount += 1;
+        if (sOn && (s.authRequired || s.error)) anyErrorOrAuth = true;
         const ts = Array.isArray(s.tools) ? s.tools : [];
         for (const t of ts) {
           const tn = typeof t === "string" ? t : t?.name || "";
@@ -700,12 +812,13 @@
           if (sOn && !disabledTools.has(`${s.name}:${tn}`)) enabledToolTotal += 1;
         }
       }
-      summaryBadge.textContent = `${enabledSrvCount}/${mcpPopoverState.servers.length} 服务 · ${enabledToolTotal}/${allToolTotal} 工具`;
+      summaryBadge.textContent = `${enabledSrvCount}/${mcpPopoverState.servers.length} 在线 · ${enabledToolTotal}/${allToolTotal} 工具`;
+      summaryBadge.className = "gb-mp-badge" + (anyErrorOrAuth ? " warn" : "");
 
       if (mcpPopoverState.servers.length === 0) {
         const empty = document.createElement("div");
         empty.className = "gb-mp-empty";
-        empty.textContent = "暂无已配置 MCP 服务，点击右上角「＋ 新增」即可直接添加。";
+        empty.textContent = "暂无已配置 MCP 服务，点击右上角「新增」即可直接添加。";
         listBox.appendChild(empty);
         return;
       }
@@ -713,7 +826,11 @@
       let rendered = 0;
       for (const srv of mcpPopoverState.servers) {
         const normTools = (Array.isArray(srv.tools) ? srv.tools : [])
-          .map((t) => (typeof t === "string" ? { name: t, description: "" } : { name: t?.name || "", description: t?.description || "" }))
+          .map((t) =>
+            typeof t === "string"
+              ? { name: t, description: "" }
+              : { name: t?.name || "", description: t?.description || "" }
+          )
           .filter((t) => t.name);
 
         const srvMatch = !q || srv.name.toLowerCase().includes(q) || String(srv.url || "").toLowerCase().includes(q);
@@ -725,120 +842,110 @@
         rendered += 1;
 
         const srvEnabled = !disabledServers.has(srv.name);
-        const enabledToolsHere = normTools.filter((t) => !disabledTools.has(`${srv.name}:${t.name}`)).length;
+        const enabledToolsHere = srvEnabled
+          ? normTools.filter((t) => !disabledTools.has(`${srv.name}:${t.name}`)).length
+          : 0;
+
+        const needsAuth = Boolean(srv.authRequired);
+        const hasErr = Boolean(srv.error);
+        const canOAuth = srv.authType !== "none" && srv.authType !== "headers" && srv.authType !== "bearer";
+        const hasSavedAuth = Boolean(srv.hasOAuthToken || srv.hasBearerToken);
+        const isConnected = Boolean(srv.connected) && !needsAuth && !hasErr;
+        const showSignInBtn = canOAuth && (needsAuth || (!srv.connected && !hasSavedAuth && !hasErr));
+        const expanded = mcpPopoverState.expandedServers.has(srv.name) || (Boolean(q) && toolMatches.length > 0);
 
         const card = document.createElement("div");
-        card.className = "gb-mp-card" + (srvEnabled ? "" : " is-disabled");
+        card.className =
+          "gb-mp-card" +
+          (srvEnabled ? "" : " is-disabled") +
+          (expanded ? " is-expanded" : "") +
+          (!isConnected && srvEnabled ? " has-issue" : "");
 
+        // Row 1: Expandable Left Title + Right Icon Actions & M3 Switch
         const topRow = document.createElement("div");
         topRow.className = "gb-mp-card-top";
 
-        const leftInfo = document.createElement("div");
-        leftInfo.className = "gb-mp-srv-left";
+        const titleBtn = document.createElement("button");
+        titleBtn.type = "button";
+        titleBtn.className = "gb-mp-title-btn";
+        titleBtn.title = normTools.length > 0 ? "点击展开或收起子工具开关" : srv.url || srv.name;
+        titleBtn.addEventListener("click", () => {
+          if (normTools.length === 0) return;
+          if (mcpPopoverState.expandedServers.has(srv.name)) mcpPopoverState.expandedServers.delete(srv.name);
+          else mcpPopoverState.expandedServers.add(srv.name);
+          renderList();
+        });
+
+        const chevWrap = document.createElement("span");
+        chevWrap.className = "gb-mp-chev" + (normTools.length === 0 ? " hidden-chev" : "");
+        chevWrap.appendChild(makeUiSvgIcon("chevron", "gb-mp-svg"));
+        titleBtn.appendChild(chevWrap);
+
         const dot = document.createElement("span");
-        dot.className = "gb-mp-dot " + (srv.connected ? "ok" : srv.authRequired ? "warn" : "err");
-        leftInfo.appendChild(dot);
+        dot.className = "gb-mp-dot " + (isConnected ? "ok" : showSignInBtn ? "warn" : "err");
+        titleBtn.appendChild(dot);
 
         const nm = document.createElement("span");
         nm.className = "gb-mp-srv-name";
         nm.textContent = srv.name;
-        leftInfo.appendChild(nm);
+        titleBtn.appendChild(nm);
 
         const cnt = document.createElement("span");
-        cnt.className = "gb-mp-chip";
-        cnt.textContent = `${enabledToolsHere}/${normTools.length}`;
-        leftInfo.appendChild(cnt);
-        topRow.appendChild(leftInfo);
+        cnt.className =
+          "gb-mp-chip" + (isConnected && srvEnabled ? " ok" : showSignInBtn ? " warn" : !isConnected ? " err" : "");
+        cnt.textContent = showSignInBtn
+          ? "待授权"
+          : !isConnected && normTools.length === 0
+            ? "离线"
+            : `${enabledToolsHere}/${normTools.length}`;
+        titleBtn.appendChild(cnt);
+        topRow.appendChild(titleBtn);
 
-        const sw = document.createElement("input");
-        sw.type = "checkbox";
-        sw.checked = srvEnabled;
-        sw.title = srvEnabled ? "点击停用此 MCP 服务" : "点击启用此 MCP 服务";
-        sw.addEventListener("change", async () => {
-          const next = new Set(mcpPopoverState.hubSettings.disabledMcpServers || []);
-          if (sw.checked) next.delete(srv.name);
-          else next.add(srv.name);
-          mcpPopoverState.hubSettings.disabledMcpServers = Array.from(next);
-          renderList();
-          const ack = await sendMcpAdminFromContent("update_settings", {
-            disabledMcpServers: mcpPopoverState.hubSettings.disabledMcpServers,
-          });
-          if (ack && ack.ok) applyAckAndRender(ack);
-          else setFeedback(ack?.error || "更新服务开关失败", "err");
-        });
-        topRow.appendChild(sw);
-        card.appendChild(topRow);
-
-        if (srv.error && !srv.connected) {
-          const errEl = document.createElement("div");
-          errEl.className = "gb-mp-err";
-          errEl.textContent = srv.authRequired ? "🔒 需要 OAuth 2.1 授权登录" : `⚠️ ${srv.error}`;
-          card.appendChild(errEl);
-        }
-
-        const actRow = document.createElement("div");
-        actRow.className = "gb-mp-card-acts";
-
-        const expanded = mcpPopoverState.expandedServers.has(srv.name) || (Boolean(q) && toolMatches.length > 0);
-        if (normTools.length > 0) {
-          const expBtn = document.createElement("button");
-          expBtn.type = "button";
-          expBtn.className = "gb-mp-mini-btn";
-          expBtn.textContent = `${expanded ? "▾" : "▸"} 工具 (${enabledToolsHere}/${normTools.length})`;
-          expBtn.addEventListener("click", () => {
-            if (mcpPopoverState.expandedServers.has(srv.name)) mcpPopoverState.expandedServers.delete(srv.name);
-            else mcpPopoverState.expandedServers.add(srv.name);
-            renderList();
-          });
-          actRow.appendChild(expBtn);
-        }
-
-        if (srv.authRequired || srv.authType === "oauth2" || srv.hasOAuthToken || srv.authType === "auto") {
-          const oaBtn = document.createElement("button");
-          oaBtn.type = "button";
-          oaBtn.className = "gb-mp-mini-btn" + (srv.authRequired ? " warn" : "");
-          oaBtn.textContent = srv.authRequired ? "🔑 立即授权" : "🔑 授权";
-          oaBtn.addEventListener("click", async () => {
-            oaBtn.disabled = true;
-            const ack = await sendMcpAdminFromContent("start_oauth", { name: srv.name }, true);
-            oaBtn.disabled = false;
-            if (ack && ack.ok) setFeedback(`已打开 "${srv.name}" OAuth 授权标签页。`, "ok");
-            else setFeedback(ack?.error || "启动 OAuth 失败", "err");
-          });
-          actRow.appendChild(oaBtn);
-        }
+        const rightCluster = document.createElement("div");
+        rightCluster.className = "gb-mp-right-cluster";
 
         const rlBtn = document.createElement("button");
         rlBtn.type = "button";
-        rlBtn.className = "gb-mp-mini-btn";
-        rlBtn.textContent = "↻ 重连";
+        rlBtn.className = "gb-mp-icon-btn sm";
+        rlBtn.title = "重新连接并刷新工具";
+        rlBtn.setAttribute("aria-label", "刷新服务");
+        rlBtn.appendChild(makeUiSvgIcon("refresh"));
         rlBtn.addEventListener("click", async () => {
           rlBtn.disabled = true;
-          rlBtn.textContent = "重连…";
+          rlBtn.classList.add("spinning");
           const ack = await sendMcpAdminFromContent("reload_server", { name: srv.name });
           rlBtn.disabled = false;
-          rlBtn.textContent = "↻ 重连";
+          rlBtn.classList.remove("spinning");
           if (ack && ack.ok) {
             applyAckAndRender(ack);
-            setFeedback(`✓ "${srv.name}" 已刷新`, "ok");
+            setFeedback(`"${srv.name}" 已同步 (${ack.server?.toolCount || 0} 个工具)`, "ok");
           } else {
             setFeedback(ack?.error || "重连失败", "err");
           }
         });
-        actRow.appendChild(rlBtn);
+        rightCluster.appendChild(rlBtn);
 
         const editBtn = document.createElement("button");
         editBtn.type = "button";
-        editBtn.className = "gb-mp-mini-btn";
-        editBtn.textContent = "✎ 编辑";
+        editBtn.className = "gb-mp-icon-btn sm";
+        editBtn.title = "编辑服务配置 / 重新授权";
+        editBtn.setAttribute("aria-label", "编辑服务");
+        editBtn.appendChild(makeUiSvgIcon("edit"));
         editBtn.addEventListener("click", () => openEditor(srv));
-        actRow.appendChild(editBtn);
+        rightCluster.appendChild(editBtn);
 
+        const confirming = mcpPopoverState.pendingDeleteTimers.has(srv.name);
         const delBtn = document.createElement("button");
         delBtn.type = "button";
-        const confirming = mcpPopoverState.pendingDeleteTimers.has(srv.name);
-        delBtn.className = "gb-mp-mini-btn" + (confirming ? " danger" : "");
-        delBtn.textContent = confirming ? "确认删除?" : "🗑";
+        if (confirming) {
+          delBtn.className = "gb-mp-mini-btn danger";
+          delBtn.textContent = "确认删除";
+        } else {
+          delBtn.className = "gb-mp-icon-btn sm danger-hover";
+          delBtn.title = "删除此 MCP 服务";
+          delBtn.setAttribute("aria-label", "删除服务");
+          delBtn.appendChild(makeUiSvgIcon("trash"));
+        }
         delBtn.addEventListener("click", async () => {
           if (!mcpPopoverState.pendingDeleteTimers.has(srv.name)) {
             const t = setTimeout(() => {
@@ -856,15 +963,109 @@
           if (ack && ack.ok) {
             mcpPopoverState.expandedServers.delete(srv.name);
             applyAckAndRender(ack);
-            setFeedback(`已删除 "${srv.name}"`, "ok");
+            setFeedback(`已移除 "${srv.name}"`, "ok");
           } else {
             setFeedback(ack?.error || "删除失败", "err");
             renderList();
           }
         });
-        actRow.appendChild(delBtn);
-        card.appendChild(actRow);
+        rightCluster.appendChild(delBtn);
 
+        const sw = makeM3SwitchBtn(
+          srvEnabled,
+          false,
+          srvEnabled ? "点击停用此 MCP 服务" : "点击启用此 MCP 服务"
+        );
+        sw.addEventListener("click", async () => {
+          const nextEnabled = sw.getAttribute("aria-checked") !== "true";
+          const next = new Set(mcpPopoverState.hubSettings.disabledMcpServers || []);
+          if (nextEnabled) next.delete(srv.name);
+          else next.add(srv.name);
+          mcpPopoverState.hubSettings.disabledMcpServers = Array.from(next);
+          renderList();
+          const ack = await sendMcpAdminFromContent("update_settings", {
+            disabledMcpServers: mcpPopoverState.hubSettings.disabledMcpServers,
+          });
+          if (ack && ack.ok) applyAckAndRender(ack);
+          else setFeedback(ack?.error || "更新服务开关失败", "err");
+        });
+        rightCluster.appendChild(sw);
+
+        topRow.appendChild(rightCluster);
+        card.appendChild(topRow);
+
+        // Row 2: Subtle explicit Auth Status + Short URL
+        const metaRow = document.createElement("div");
+        metaRow.className = "gb-mp-meta-row";
+
+        const statusTag = document.createElement("span");
+        if (!srvEnabled) {
+          statusTag.className = "gb-mp-auth-status muted";
+          statusTag.textContent = "已停用";
+        } else if (isConnected) {
+          statusTag.className = "gb-mp-auth-status ok";
+          statusTag.appendChild(makeUiSvgIcon("check", "gb-mp-svg xs"));
+          const stTxt = document.createElement("span");
+          stTxt.textContent = srv.hasOAuthToken
+            ? "OAuth 已授权"
+            : srv.hasBearerToken
+              ? "Token 已认证"
+              : srv.authType === "headers"
+                ? "Headers 已连接"
+                : "已连接";
+          statusTag.appendChild(stTxt);
+        } else if (showSignInBtn) {
+          statusTag.className = "gb-mp-auth-status warn";
+          statusTag.textContent = "未完成 OAuth 授权";
+        } else {
+          statusTag.className = "gb-mp-auth-status err";
+          statusTag.textContent = "连接失败";
+        }
+        metaRow.appendChild(statusTag);
+
+        const shortUrl = formatShortMcpUrl(srv.url);
+        if (shortUrl) {
+          const urlSpan = document.createElement("span");
+          urlSpan.className = "gb-mp-url-hint";
+          urlSpan.textContent = shortUrl;
+          urlSpan.title = srv.url || "";
+          metaRow.appendChild(urlSpan);
+        }
+        card.appendChild(metaRow);
+
+        // Conditional Callout Banner ONLY when authorization is actually required or connection errored!
+        if (showSignInBtn || (!isConnected && hasErr)) {
+          const banner = document.createElement("div");
+          banner.className = "gb-mp-callout " + (showSignInBtn ? "warn" : "err");
+
+          const bMsg = document.createElement("span");
+          bMsg.className = "gb-mp-callout-msg";
+          bMsg.textContent = showSignInBtn
+            ? "需要完成 OAuth 2.1 登录以加载该服务的工具"
+            : String(srv.error || "连接远程 MCP 服务失败");
+          banner.appendChild(bMsg);
+
+          if (showSignInBtn) {
+            const oaBtn = document.createElement("button");
+            oaBtn.type = "button";
+            oaBtn.className = "gb-mp-btn gb-mp-btn-primary sm";
+            oaBtn.appendChild(makeUiSvgIcon("key", "gb-mp-svg sm"));
+            const oaLbl = document.createElement("span");
+            oaLbl.textContent = "去授权";
+            oaBtn.appendChild(oaLbl);
+            oaBtn.addEventListener("click", async () => {
+              oaBtn.disabled = true;
+              const ack = await sendMcpAdminFromContent("start_oauth", { name: srv.name }, true);
+              oaBtn.disabled = false;
+              if (ack && ack.ok) setFeedback(`已打开 "${srv.name}" OAuth 授权页，授权后自动生效。`, "ok");
+              else setFeedback(ack?.error || "启动 OAuth 失败", "err");
+            });
+            banner.appendChild(oaBtn);
+          }
+          card.appendChild(banner);
+        }
+
+        // Expandable Tools Drawer
         if (expanded && normTools.length > 0) {
           const drawer = document.createElement("div");
           drawer.className = "gb-mp-tools";
@@ -872,7 +1073,9 @@
           const batchRow = document.createElement("div");
           batchRow.className = "gb-mp-tools-head";
           const batchLbl = document.createElement("span");
-          batchLbl.textContent = `工具开关 (${enabledToolsHere}/${normTools.length})`;
+          batchLbl.textContent = q
+            ? `匹配 ${toolMatches.length}/${normTools.length} 个工具`
+            : `工具列表 (${enabledToolsHere}/${normTools.length} 已启用)`;
           batchRow.appendChild(batchLbl);
 
           const bBtns = document.createElement("div");
@@ -925,13 +1128,15 @@
             }
             tRow.appendChild(tTxt);
 
-            const tSw = document.createElement("input");
-            tSw.type = "checkbox";
-            tSw.checked = !disabledTools.has(`${srv.name}:${tool.name}`);
-            tSw.addEventListener("change", async () => {
+            const toolOn = srvEnabled && !disabledTools.has(`${srv.name}:${tool.name}`);
+            const tSw = makeM3SwitchBtn(toolOn, true);
+            tSw.disabled = !srvEnabled;
+            tSw.addEventListener("click", async () => {
+              if (!srvEnabled) return;
+              const nextToolOn = tSw.getAttribute("aria-checked") !== "true";
               const set = new Set(mcpPopoverState.hubSettings.disabledMcpTools || []);
               const k = `${srv.name}:${tool.name}`;
-              if (tSw.checked) set.delete(k);
+              if (nextToolOn) set.delete(k);
               else set.add(k);
               mcpPopoverState.hubSettings.disabledMcpTools = Array.from(set);
               renderList();
@@ -964,14 +1169,14 @@
 
     reloadAllBtn.addEventListener("click", async () => {
       reloadAllBtn.disabled = true;
-      reloadAllBtn.textContent = "刷新中…";
+      reloadAllBtn.classList.add("spinning");
       setFeedback("");
       const ack = await sendMcpAdminFromContent("reload_all");
       reloadAllBtn.disabled = false;
-      reloadAllBtn.textContent = "↻ 刷新";
+      reloadAllBtn.classList.remove("spinning");
       if (ack && ack.ok) {
         applyAckAndRender(ack);
-        setFeedback("✓ 已刷新全部 MCP 服务与工具。", "ok");
+        setFeedback("已刷新全部 MCP 服务与工具", "ok");
       } else {
         setFeedback(ack?.error || "刷新失败", "err");
       }
@@ -1013,7 +1218,7 @@
       if (ack && ack.ok) {
         closeEditor();
         applyAckAndRender(ack);
-        setFeedback(`✓ 已保存 "${name}"`, "ok");
+        setFeedback(`已保存 "${name}"`, "ok");
       } else {
         setFeedback(ack?.error || "保存失败", "err");
       }
@@ -1042,7 +1247,7 @@
         return;
       }
       if (pop.contains(ev.target) || anchorBtn.contains(ev.target)) return;
-      pop.remove();
+      closeMcpPopover();
       refreshOpenMcpPopoverFn = null;
       document.removeEventListener("mousedown", onOutsideClick, true);
     };
@@ -1066,6 +1271,18 @@
 
   function ensureBuildHeaderToggleButton() {
     try {
+      const liveTheme = detectStageTheme();
+      if (document.documentElement && document.documentElement.getAttribute("data-gb-theme") !== liveTheme) {
+        document.documentElement.setAttribute("data-gb-theme", liveTheme);
+      }
+      const openMcpPop = document.getElementById("gb-mcp-popover");
+      if (openMcpPop && openMcpPop.getAttribute("data-gb-theme") !== liveTheme) {
+        openMcpPop.setAttribute("data-gb-theme", liveTheme);
+      }
+      const openCmpPop = document.getElementById("gb-compact-popover");
+      if (openCmpPop && openCmpPop.getAttribute("data-gb-theme") !== liveTheme) {
+        openCmpPop.setAttribute("data-gb-theme", liveTheme);
+      }
       applyWideBuildModeDom();
       applyBridgeUiModeDom();
       const buildHeader = document.querySelector("ms-console-embed .page-header, .page-header");
@@ -3263,6 +3480,10 @@
           border-color: rgba(15, 23, 42, 0.16) !important;
         }
       }
+      html[data-gb-theme="light"] .gb-header-preview-toggle {
+        border-color: #dadce0 !important;
+        color: #1f1f1f !important;
+      }
       .gb-header-preview-toggle:hover {
         background: rgba(255, 255, 255, 0.08) !important;
         border-color: rgba(255, 255, 255, 0.28) !important;
@@ -3271,15 +3492,14 @@
         background: rgba(138, 180, 248, 0.14) !important;
         border-color: rgba(138, 180, 248, 0.38) !important;
       }
-      @media (prefers-color-scheme: light) {
-        .gb-header-preview-toggle:hover {
-          background: rgba(15, 23, 42, 0.06) !important;
-          border-color: rgba(15, 23, 42, 0.24) !important;
-        }
-        .gb-header-preview-toggle.active {
-          background: rgba(11, 87, 208, 0.1) !important;
-          border-color: rgba(11, 87, 208, 0.32) !important;
-        }
+      html[data-gb-theme="light"] .gb-header-preview-toggle:hover {
+        background: #f1f3f4 !important;
+        border-color: #bdc1c6 !important;
+      }
+      html[data-gb-theme="light"] .gb-header-preview-toggle.active {
+        background: #e8f0fe !important;
+        border-color: #aecbfa !important;
+        color: #0b57d0 !important;
       }
       /* Playground-style Wide Chat Mode for AI Studio Build (hides right Preview & Code pane) */
       html[data-gb-wide-build="1"] ms-console-embed .console-right-panel,
@@ -3317,46 +3537,115 @@
       html[data-gb-wide-build="1"] ms-code-assistant-chat .bubble {
         max-width: 92% !important;
       }
+      /* Adaptive Material 3 Light & Dark Tokens for Compact & MCP Popovers */
+      .gb-compact-popover,
+      .gb-mcp-popover {
+        --mp-bg: #1e1f20;
+        --mp-card: #161718;
+        --mp-tonal: #282a2c;
+        --mp-tonal-hover: #333537;
+        --mp-drawer: #131314;
+        --mp-input-bg: #131314;
+        --mp-border: #3c4043;
+        --mp-border-subtle: rgba(255, 255, 255, 0.08);
+        --mp-text: #e3e3e3;
+        --mp-sub: #c4c7c5;
+        --mp-muted: #8e918f;
+        --mp-accent: #a8c7fa;
+        --mp-accent-hover: #d3e3fd;
+        --mp-on-accent: #062e6f;
+        --mp-accent-soft: rgba(168, 199, 250, 0.14);
+        --mp-switch-off: #444746;
+        --mp-switch-off-thumb: #c4c7c5;
+        --mp-switch-on: #a8c7fa;
+        --mp-switch-on-thumb: #062e6f;
+        --mp-ok: #34a853;
+        --mp-ok-text: #81c995;
+        --mp-ok-soft: rgba(52, 168, 83, 0.14);
+        --mp-warn: #f9ab00;
+        --mp-warn-text: #fdd663;
+        --mp-warn-soft: rgba(249, 171, 0, 0.14);
+        --mp-err: #f28b82;
+        --mp-err-text: #f28b82;
+        --mp-err-soft: rgba(242, 139, 130, 0.14);
+        --mp-shadow: 0 12px 32px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.06);
+      }
+      .gb-compact-popover[data-gb-theme="light"],
+      .gb-mcp-popover[data-gb-theme="light"],
+      html[data-gb-theme="light"] .gb-compact-popover,
+      html[data-gb-theme="light"] .gb-mcp-popover {
+        --mp-bg: #ffffff;
+        --mp-card: #ffffff;
+        --mp-tonal: #f1f3f4;
+        --mp-tonal-hover: #e8eaed;
+        --mp-drawer: #f8fafd;
+        --mp-input-bg: #f8fafd;
+        --mp-border: #dadce0;
+        --mp-border-subtle: #eceff1;
+        --mp-text: #1f1f1f;
+        --mp-sub: #444746;
+        --mp-muted: #5f6368;
+        --mp-accent: #0b57d0;
+        --mp-accent-hover: #0842a0;
+        --mp-on-accent: #ffffff;
+        --mp-accent-soft: #e8f0fe;
+        --mp-switch-off: #c4c7c5;
+        --mp-switch-off-thumb: #ffffff;
+        --mp-switch-on: #0b57d0;
+        --mp-switch-on-thumb: #ffffff;
+        --mp-ok: #146c2e;
+        --mp-ok-text: #146c2e;
+        --mp-ok-soft: #e6f4ea;
+        --mp-warn: #b06000;
+        --mp-warn-text: #b06000;
+        --mp-warn-soft: #fef7e0;
+        --mp-err: #c5221f;
+        --mp-err-text: #c5221f;
+        --mp-err-soft: #fce8e6;
+        --mp-shadow: 0 8px 28px rgba(60, 64, 67, 0.16), 0 1px 3px rgba(60, 64, 67, 0.08);
+      }
       /* Explicit Compact Popover */
       .gb-compact-popover {
         position: fixed !important;
         z-index: 2147483645 !important;
         width: 390px !important;
         max-width: calc(100vw - 24px) !important;
-        padding: 14px 16px !important;
-        border-radius: 14px !important;
-        background: #1e1f20 !important;
-        color: #e3e3e3 !important;
-        border: 1px solid rgba(255, 255, 255, 0.14) !important;
-        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45) !important;
-        font-family: Inter, 'Google Sans Text', Roboto, system-ui, sans-serif !important;
+        padding: 15px 16px !important;
+        border-radius: 16px !important;
+        background: var(--mp-bg) !important;
+        color: var(--mp-text) !important;
+        border: 1px solid var(--mp-border) !important;
+        box-shadow: var(--mp-shadow) !important;
+        font-family: 'Google Sans Text', Inter, Roboto, system-ui, sans-serif !important;
         box-sizing: border-box !important;
       }
       .gb-compact-popover .gb-cp-title {
         font-size: 13.5px !important;
         font-weight: 600 !important;
         margin-bottom: 6px !important;
+        color: var(--mp-text) !important;
       }
       .gb-compact-popover .gb-cp-desc {
         font-size: 12px !important;
-        line-height: 1.45 !important;
-        color: #9aa0a6 !important;
+        line-height: 1.48 !important;
+        color: var(--mp-muted) !important;
         margin-bottom: 10px !important;
       }
       .gb-compact-popover .gb-cp-input {
         width: 100% !important;
         padding: 7px 10px !important;
         border-radius: 8px !important;
-        border: 1px solid rgba(255, 255, 255, 0.16) !important;
-        background: #131314 !important;
-        color: #e3e3e3 !important;
+        border: 1px solid var(--mp-border) !important;
+        background: var(--mp-input-bg) !important;
+        color: var(--mp-text) !important;
         font-size: 12.5px !important;
         outline: none !important;
         box-sizing: border-box !important;
         margin-bottom: 12px !important;
       }
       .gb-compact-popover .gb-cp-input:focus {
-        border-color: #8ab4f8 !important;
+        border-color: var(--mp-accent) !important;
+        background: var(--mp-bg) !important;
       }
       .gb-compact-popover .gb-cp-actions {
         display: flex !important;
@@ -3366,8 +3655,8 @@
         flex-wrap: wrap !important;
       }
       .gb-compact-popover .gb-cp-btn {
-        height: 29px !important;
-        padding: 0 10px !important;
+        height: 30px !important;
+        padding: 0 11px !important;
         border-radius: 8px !important;
         font-size: 12px !important;
         font-weight: 500 !important;
@@ -3376,115 +3665,283 @@
       }
       .gb-compact-popover .gb-cp-btn-ghost {
         background: transparent !important;
-        color: #9aa0a6 !important;
+        color: var(--mp-muted) !important;
+      }
+      .gb-compact-popover .gb-cp-btn-ghost:hover {
+        background: var(--mp-tonal) !important;
+        color: var(--mp-text) !important;
       }
       .gb-compact-popover .gb-cp-btn-secondary {
-        background: rgba(255, 255, 255, 0.08) !important;
-        border-color: rgba(255, 255, 255, 0.14) !important;
-        color: #e3e3e3 !important;
+        background: var(--mp-tonal) !important;
+        border-color: var(--mp-border) !important;
+        color: var(--mp-text) !important;
+      }
+      .gb-compact-popover .gb-cp-btn-secondary:hover {
+        background: var(--mp-tonal-hover) !important;
       }
       .gb-compact-popover .gb-cp-btn-primary {
-        background: #8ab4f8 !important;
-        color: #0b1426 !important;
+        background: var(--mp-accent) !important;
+        color: var(--mp-on-accent) !important;
         font-weight: 600 !important;
       }
-      /* In-Page MCP Management Popover */
+      /* Official AI Studio M3 Pill Switch */
+      .gb-m3-switch {
+        position: relative !important;
+        width: 34px !important;
+        height: 20px !important;
+        border-radius: 9999px !important;
+        border: none !important;
+        background: var(--mp-switch-off) !important;
+        cursor: pointer !important;
+        flex: 0 0 auto !important;
+        padding: 0 !important;
+        transition: background 0.15s ease, opacity 0.15s ease !important;
+      }
+      .gb-m3-switch::after {
+        content: "" !important;
+        position: absolute !important;
+        top: 3px !important;
+        left: 3px !important;
+        width: 14px !important;
+        height: 14px !important;
+        border-radius: 50% !important;
+        background: var(--mp-switch-off-thumb) !important;
+        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2) !important;
+        transition: transform 0.15s cubic-bezier(0.2, 0, 0, 1), background 0.15s ease !important;
+      }
+      .gb-m3-switch[aria-checked="true"] {
+        background: var(--mp-switch-on) !important;
+      }
+      .gb-m3-switch[aria-checked="true"]::after {
+        background: var(--mp-switch-on-thumb) !important;
+        transform: translateX(14px) !important;
+      }
+      .gb-m3-switch.sm {
+        width: 28px !important;
+        height: 16px !important;
+      }
+      .gb-m3-switch.sm::after {
+        top: 2px !important;
+        left: 2px !important;
+        width: 12px !important;
+        height: 12px !important;
+      }
+      .gb-m3-switch.sm[aria-checked="true"]::after {
+        transform: translateX(12px) !important;
+      }
+      .gb-m3-switch:disabled {
+        opacity: 0.38 !important;
+        cursor: not-allowed !important;
+      }
+      /* In-Page MCP Management Popover (M3 Light & Dark) */
       .gb-mcp-popover {
         position: fixed !important;
         z-index: 2147483645 !important;
-        width: 410px !important;
+        width: 404px !important;
         max-width: calc(100vw - 24px) !important;
         max-height: min(560px, calc(100vh - 80px)) !important;
         display: flex !important;
         flex-direction: column !important;
-        padding: 13px 14px !important;
-        border-radius: 14px !important;
-        background: #1e1f20 !important;
-        color: #e3e3e3 !important;
-        border: 1px solid rgba(255, 255, 255, 0.14) !important;
-        box-shadow: 0 14px 36px rgba(0, 0, 0, 0.5) !important;
-        font-family: Inter, 'Google Sans Text', Roboto, system-ui, sans-serif !important;
+        padding: 14px !important;
+        border-radius: 16px !important;
+        background: var(--mp-bg) !important;
+        color: var(--mp-text) !important;
+        border: 1px solid var(--mp-border) !important;
+        box-shadow: var(--mp-shadow) !important;
+        font-family: 'Google Sans Text', Inter, Roboto, system-ui, sans-serif !important;
         box-sizing: border-box !important;
+      }
+      .gb-mcp-popover .gb-mp-svg {
+        width: 15px !important;
+        height: 15px !important;
+        fill: currentColor !important;
+        flex: 0 0 auto !important;
+        display: block !important;
+      }
+      .gb-mcp-popover .gb-mp-svg.sm {
+        width: 13.5px !important;
+        height: 13.5px !important;
+      }
+      .gb-mcp-popover .gb-mp-svg.xs {
+        width: 12px !important;
+        height: 12px !important;
+      }
+      @keyframes gbMpSpin {
+        to { transform: rotate(360deg); }
+      }
+      .gb-mcp-popover .spinning .gb-mp-svg {
+        animation: gbMpSpin 0.75s linear infinite !important;
       }
       .gb-mcp-popover .gb-mp-head {
         display: flex !important;
         align-items: center !important;
         justify-content: space-between !important;
         gap: 8px !important;
-        margin-bottom: 9px !important;
+        margin-bottom: 10px !important;
       }
       .gb-mcp-popover .gb-mp-title-wrap {
         display: flex !important;
         align-items: center !important;
-        gap: 6px !important;
+        gap: 7px !important;
         min-width: 0 !important;
       }
       .gb-mcp-popover .gb-mp-title {
-        font-size: 13px !important;
+        font-size: 13.5px !important;
         font-weight: 600 !important;
+        letter-spacing: -0.01em !important;
         white-space: nowrap !important;
       }
       .gb-mcp-popover .gb-mp-badge {
-        padding: 1px 7px !important;
+        padding: 2px 8px !important;
         border-radius: 999px !important;
-        font-size: 10.5px !important;
-        font-weight: 600 !important;
-        background: rgba(138, 180, 248, 0.14) !important;
-        color: #8ab4f8 !important;
+        font-size: 11px !important;
+        font-weight: 500 !important;
+        background: var(--mp-accent-soft) !important;
+        color: var(--mp-accent) !important;
         white-space: nowrap !important;
+        font-variant-numeric: tabular-nums !important;
+      }
+      .gb-mcp-popover .gb-mp-badge.warn {
+        background: var(--mp-warn-soft) !important;
+        color: var(--mp-warn-text) !important;
       }
       .gb-mcp-popover .gb-mp-head-btns {
         display: flex !important;
-        gap: 5px !important;
+        align-items: center !important;
+        gap: 6px !important;
+      }
+      .gb-mcp-popover .gb-mp-icon-btn {
+        width: 28px !important;
+        height: 28px !important;
+        padding: 0 !important;
+        border-radius: 8px !important;
+        border: 1px solid var(--mp-border) !important;
+        background: var(--mp-card) !important;
+        color: var(--mp-muted) !important;
+        display: inline-flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        cursor: pointer !important;
+        transition: background 0.12s ease, color 0.12s ease !important;
+      }
+      .gb-mcp-popover .gb-mp-icon-btn.sm {
+        width: 25px !important;
+        height: 25px !important;
+        border-color: transparent !important;
+        background: transparent !important;
+        border-radius: 6px !important;
+      }
+      .gb-mcp-popover .gb-mp-icon-btn:hover {
+        background: var(--mp-tonal) !important;
+        color: var(--mp-text) !important;
+      }
+      .gb-mcp-popover .gb-mp-icon-btn.danger-hover:hover {
+        background: var(--mp-err-soft) !important;
+        color: var(--mp-err-text) !important;
       }
       .gb-mcp-popover .gb-mp-btn,
       .gb-mcp-popover .gb-mp-mini-btn {
-        height: 26px !important;
-        padding: 0 9px !important;
-        border-radius: 7px !important;
-        border: 1px solid rgba(255, 255, 255, 0.14) !important;
-        background: rgba(255, 255, 255, 0.06) !important;
-        color: #e3e3e3 !important;
-        font-size: 11.5px !important;
+        display: inline-flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        gap: 4px !important;
+        height: 28px !important;
+        padding: 0 10px !important;
+        border-radius: 8px !important;
+        border: 1px solid var(--mp-border) !important;
+        background: var(--mp-tonal) !important;
+        color: var(--mp-text) !important;
+        font-size: 12px !important;
         font-weight: 500 !important;
         cursor: pointer !important;
         white-space: nowrap !important;
+        transition: background 0.12s ease, filter 0.12s ease !important;
+      }
+      .gb-mcp-popover .gb-mp-btn:hover,
+      .gb-mcp-popover .gb-mp-mini-btn:hover {
+        background: var(--mp-tonal-hover) !important;
+      }
+      .gb-mcp-popover .gb-mp-btn.sm {
+        height: 25px !important;
+        padding: 0 9px !important;
+        font-size: 11.5px !important;
+        border-radius: 999px !important;
       }
       .gb-mcp-popover .gb-mp-mini-btn {
-        height: 23px !important;
+        height: 22px !important;
         padding: 0 7px !important;
         font-size: 11px !important;
+        border-radius: 6px !important;
       }
       .gb-mcp-popover .gb-mp-btn-primary {
-        background: #8ab4f8 !important;
-        color: #0b1426 !important;
-        border-color: #8ab4f8 !important;
+        background: var(--mp-accent) !important;
+        color: var(--mp-on-accent) !important;
+        border-color: transparent !important;
         font-weight: 600 !important;
       }
-      .gb-mcp-popover .gb-mp-mini-btn.warn {
-        background: rgba(245, 158, 11, 0.16) !important;
-        color: #fbbf24 !important;
-        border-color: rgba(245, 158, 11, 0.38) !important;
+      .gb-mcp-popover .gb-mp-btn-primary:hover {
+        background: var(--mp-accent-hover) !important;
+      }
+      .gb-mcp-popover .gb-mp-btn-tonal {
+        background: var(--mp-accent-soft) !important;
+        color: var(--mp-accent) !important;
+        border-color: transparent !important;
       }
       .gb-mcp-popover .gb-mp-mini-btn.danger {
-        background: rgba(239, 68, 68, 0.18) !important;
-        color: #f87171 !important;
-        border-color: rgba(239, 68, 68, 0.42) !important;
+        background: var(--mp-err-soft) !important;
+        color: var(--mp-err-text) !important;
+        border-color: transparent !important;
+        font-weight: 600 !important;
+      }
+      .gb-mcp-popover .gb-mp-search-wrap {
+        position: relative !important;
+        display: flex !important;
+        align-items: center !important;
+        margin-bottom: 9px !important;
+      }
+      .gb-mcp-popover .gb-mp-search-icon {
+        position: absolute !important;
+        left: 10px !important;
+        width: 15px !important;
+        height: 15px !important;
+        fill: var(--mp-muted) !important;
+        pointer-events: none !important;
+      }
+      .gb-mcp-popover .gb-mp-search-input {
+        width: 100% !important;
+        height: 32px !important;
+        padding: 0 10px 0 31px !important;
+        border-radius: 9px !important;
+        border: 1px solid var(--mp-border) !important;
+        background: var(--mp-tonal) !important;
+        color: var(--mp-text) !important;
+        font-size: 12px !important;
+        box-sizing: border-box !important;
+        outline: none !important;
+        transition: border-color 0.12s ease, background 0.12s ease !important;
+      }
+      .gb-mcp-popover .gb-mp-search-input::placeholder {
+        color: var(--mp-muted) !important;
+      }
+      .gb-mcp-popover .gb-mp-search-input:focus {
+        border-color: var(--mp-accent) !important;
+        background: var(--mp-bg) !important;
       }
       .gb-mcp-popover .gb-mp-input {
         width: 100% !important;
-        padding: 6px 9px !important;
+        padding: 6.5px 9px !important;
         border-radius: 8px !important;
-        border: 1px solid rgba(255, 255, 255, 0.15) !important;
-        background: #131314 !important;
-        color: #e3e3e3 !important;
+        border: 1px solid var(--mp-border) !important;
+        background: var(--mp-input-bg) !important;
+        color: var(--mp-text) !important;
         font-size: 12px !important;
         box-sizing: border-box !important;
         margin-bottom: 7px !important;
         outline: none !important;
       }
       .gb-mcp-popover .gb-mp-input:focus {
-        border-color: #8ab4f8 !important;
+        border-color: var(--mp-accent) !important;
+        background: var(--mp-bg) !important;
       }
       .gb-mcp-popover .gb-mp-textarea {
         min-height: 48px !important;
@@ -3492,77 +3949,109 @@
         font-size: 11px !important;
       }
       .gb-mcp-popover .gb-mp-feedback {
-        padding: 6px 9px !important;
-        border-radius: 7px !important;
+        display: flex !important;
+        align-items: center !important;
+        gap: 6px !important;
+        padding: 6px 10px !important;
+        border-radius: 8px !important;
         font-size: 11.5px !important;
-        margin-bottom: 7px !important;
-        background: rgba(255, 255, 255, 0.06) !important;
+        margin-bottom: 8px !important;
+        background: var(--mp-tonal) !important;
+        color: var(--mp-sub) !important;
       }
       .gb-mcp-popover .gb-mp-feedback.err {
-        color: #f87171 !important;
-        background: rgba(239, 68, 68, 0.12) !important;
+        color: var(--mp-err-text) !important;
+        background: var(--mp-err-soft) !important;
       }
       .gb-mcp-popover .gb-mp-feedback.ok {
-        color: #4ade80 !important;
-        background: rgba(34, 197, 94, 0.12) !important;
+        color: var(--mp-ok-text) !important;
+        background: var(--mp-ok-soft) !important;
       }
       .gb-mcp-popover .gb-mp-editor {
-        padding: 9px 10px !important;
-        border-radius: 10px !important;
-        border: 1px solid rgba(138, 180, 248, 0.45) !important;
-        background: #17181a !important;
-        margin-bottom: 8px !important;
+        padding: 10px 11px !important;
+        border-radius: 11px !important;
+        border: 1px solid var(--mp-accent) !important;
+        background: var(--mp-drawer) !important;
+        margin-bottom: 9px !important;
       }
       .gb-mcp-popover .gb-mp-ed-title {
         font-size: 12px !important;
         font-weight: 600 !important;
-        margin-bottom: 6px !important;
+        margin-bottom: 7px !important;
       }
       .gb-mcp-popover .gb-mp-ed-actions {
         display: flex !important;
+        align-items: center !important;
         justify-content: flex-end !important;
         gap: 6px !important;
+        margin-top: 2px !important;
       }
       .gb-mcp-popover .gb-mp-list {
         overflow-y: auto !important;
         display: flex !important;
         flex-direction: column !important;
         gap: 7px !important;
-        max-height: 360px !important;
-        padding-right: 2px !important;
+        max-height: 370px !important;
+        padding-right: 1px !important;
       }
       .gb-mcp-popover .gb-mp-card {
-        padding: 8px 10px !important;
-        border-radius: 10px !important;
-        background: #141517 !important;
-        border: 1px solid rgba(255, 255, 255, 0.1) !important;
+        border-radius: 11px !important;
+        background: var(--mp-card) !important;
+        border: 1px solid var(--mp-border) !important;
+        overflow: hidden !important;
+        transition: border-color 0.14s ease, opacity 0.14s ease !important;
       }
       .gb-mcp-popover .gb-mp-card.is-disabled {
         opacity: 0.62 !important;
+      }
+      .gb-mcp-popover .gb-mp-card.has-issue {
+        border-color: var(--mp-warn) !important;
       }
       .gb-mcp-popover .gb-mp-card-top {
         display: flex !important;
         align-items: center !important;
         justify-content: space-between !important;
-        gap: 8px !important;
+        gap: 6px !important;
+        padding: 8px 10px 3px 8px !important;
       }
-      .gb-mcp-popover .gb-mp-srv-left {
+      .gb-mcp-popover .gb-mp-title-btn {
+        flex: 1 !important;
+        min-width: 0 !important;
         display: flex !important;
         align-items: center !important;
         gap: 6px !important;
-        min-width: 0 !important;
+        padding: 0 !important;
+        border: none !important;
+        background: transparent !important;
+        color: var(--mp-text) !important;
+        cursor: pointer !important;
+        text-align: left !important;
+      }
+      .gb-mcp-popover .gb-mp-chev {
+        display: inline-flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        color: var(--mp-muted) !important;
+        transition: transform 0.16s ease !important;
+      }
+      .gb-mcp-popover .gb-mp-chev.hidden-chev {
+        visibility: hidden !important;
+        width: 10px !important;
+      }
+      .gb-mcp-popover .gb-mp-card.is-expanded .gb-mp-chev {
+        transform: rotate(90deg) !important;
       }
       .gb-mcp-popover .gb-mp-dot {
-        width: 8px !important;
-        height: 8px !important;
+        width: 7.5px !important;
+        height: 7.5px !important;
         border-radius: 999px !important;
         flex: 0 0 auto !important;
       }
-      .gb-mcp-popover .gb-mp-dot.ok { background: #22c55e !important; }
-      .gb-mcp-popover .gb-mp-dot.warn { background: #f59e0b !important; }
-      .gb-mcp-popover .gb-mp-dot.err { background: #ef4444 !important; }
+      .gb-mcp-popover .gb-mp-dot.ok { background: var(--mp-ok) !important; }
+      .gb-mcp-popover .gb-mp-dot.warn { background: var(--mp-warn) !important; }
+      .gb-mcp-popover .gb-mp-dot.err { background: var(--mp-err) !important; }
       .gb-mcp-popover .gb-mp-srv-name {
-        font-size: 12.5px !important;
+        font-size: 13px !important;
         font-weight: 600 !important;
         overflow: hidden !important;
         text-overflow: ellipsis !important;
@@ -3570,30 +4059,95 @@
       }
       .gb-mcp-popover .gb-mp-chip {
         padding: 1px 6px !important;
-        border-radius: 999px !important;
-        font-size: 10px !important;
-        color: #9aa0a6 !important;
-        border: 1px solid rgba(255, 255, 255, 0.14) !important;
+        border-radius: 6px !important;
+        font-size: 10.5px !important;
+        font-weight: 500 !important;
+        font-variant-numeric: tabular-nums !important;
+        color: var(--mp-muted) !important;
+        background: var(--mp-tonal) !important;
+        flex: 0 0 auto !important;
       }
-      .gb-mcp-popover .gb-mp-err {
-        margin-top: 4px !important;
-        font-size: 11px !important;
-        color: #f87171 !important;
+      .gb-mcp-popover .gb-mp-chip.ok {
+        color: var(--mp-ok-text) !important;
+        background: var(--mp-ok-soft) !important;
       }
-      .gb-mcp-popover .gb-mp-card-acts {
+      .gb-mcp-popover .gb-mp-chip.warn {
+        color: var(--mp-warn-text) !important;
+        background: var(--mp-warn-soft) !important;
+      }
+      .gb-mcp-popover .gb-mp-chip.err {
+        color: var(--mp-err-text) !important;
+        background: var(--mp-err-soft) !important;
+      }
+      .gb-mcp-popover .gb-mp-right-cluster {
+        display: inline-flex !important;
+        align-items: center !important;
+        gap: 3px !important;
+        flex: 0 0 auto !important;
+      }
+      .gb-mcp-popover .gb-mp-right-cluster .gb-m3-switch {
+        margin-left: 4px !important;
+      }
+      .gb-mcp-popover .gb-mp-meta-row {
         display: flex !important;
-        flex-wrap: wrap !important;
-        gap: 5px !important;
-        margin-top: 6px !important;
+        align-items: center !important;
+        gap: 8px !important;
+        padding: 0 10px 8px 29px !important;
+        font-size: 11px !important;
+        min-width: 0 !important;
+      }
+      .gb-mcp-popover .gb-mp-auth-status {
+        display: inline-flex !important;
+        align-items: center !important;
+        gap: 3px !important;
+        font-weight: 500 !important;
+        white-space: nowrap !important;
+        flex: 0 0 auto !important;
+      }
+      .gb-mcp-popover .gb-mp-auth-status.ok { color: var(--mp-ok-text) !important; }
+      .gb-mcp-popover .gb-mp-auth-status.warn { color: var(--mp-warn-text) !important; }
+      .gb-mcp-popover .gb-mp-auth-status.err { color: var(--mp-err-text) !important; }
+      .gb-mcp-popover .gb-mp-auth-status.muted { color: var(--mp-muted) !important; }
+      .gb-mcp-popover .gb-mp-url-hint {
+        font-family: ui-monospace, SFMono-Regular, Consolas, monospace !important;
+        font-size: 10.5px !important;
+        color: var(--mp-muted) !important;
+        overflow: hidden !important;
+        text-overflow: ellipsis !important;
+        white-space: nowrap !important;
+        min-width: 0 !important;
+      }
+      .gb-mcp-popover .gb-mp-callout {
+        display: flex !important;
+        align-items: center !important;
+        justify-content: space-between !important;
+        gap: 8px !important;
+        padding: 7px 10px !important;
+        border-top: 1px solid var(--mp-border-subtle) !important;
+        font-size: 11.5px !important;
+      }
+      .gb-mcp-popover .gb-mp-callout.warn {
+        background: var(--mp-warn-soft) !important;
+        color: var(--mp-warn-text) !important;
+      }
+      .gb-mcp-popover .gb-mp-callout.err {
+        background: var(--mp-err-soft) !important;
+        color: var(--mp-err-text) !important;
+      }
+      .gb-mcp-popover .gb-mp-callout-msg {
+        flex: 1 !important;
+        min-width: 0 !important;
+        line-height: 1.35 !important;
+        word-break: break-word !important;
       }
       .gb-mcp-popover .gb-mp-tools {
-        margin-top: 7px !important;
-        padding-top: 6px !important;
-        border-top: 1px solid rgba(255, 255, 255, 0.1) !important;
+        padding: 7px 10px 9px !important;
+        border-top: 1px solid var(--mp-border-subtle) !important;
+        background: var(--mp-drawer) !important;
         display: flex !important;
         flex-direction: column !important;
         gap: 4px !important;
-        max-height: 170px !important;
+        max-height: 185px !important;
         overflow-y: auto !important;
       }
       .gb-mcp-popover .gb-mp-tools-head {
@@ -3601,17 +4155,18 @@
         align-items: center !important;
         justify-content: space-between !important;
         font-size: 11px !important;
-        color: #9aa0a6 !important;
-        margin-bottom: 2px !important;
+        color: var(--mp-muted) !important;
+        margin-bottom: 3px !important;
       }
       .gb-mcp-popover .gb-mp-tool-row {
         display: flex !important;
         align-items: center !important;
         justify-content: space-between !important;
         gap: 8px !important;
-        padding: 4px 6px !important;
-        border-radius: 6px !important;
-        background: #1b1c1e !important;
+        padding: 5px 7px !important;
+        border-radius: 7px !important;
+        background: var(--mp-card) !important;
+        border: 1px solid var(--mp-border-subtle) !important;
       }
       .gb-mcp-popover .gb-mp-tool-txt {
         min-width: 0 !important;
@@ -3621,22 +4176,25 @@
         font-family: ui-monospace, SFMono-Regular, Consolas, monospace !important;
         font-size: 11px !important;
         font-weight: 600 !important;
+        color: var(--mp-text) !important;
         overflow: hidden !important;
         text-overflow: ellipsis !important;
         white-space: nowrap !important;
       }
       .gb-mcp-popover .gb-mp-tool-desc {
         font-size: 10.5px !important;
-        color: #9aa0a6 !important;
+        color: var(--mp-muted) !important;
         overflow: hidden !important;
         text-overflow: ellipsis !important;
         white-space: nowrap !important;
       }
       .gb-mcp-popover .gb-mp-empty {
-        padding: 14px 10px !important;
+        padding: 16px 12px !important;
         text-align: center !important;
         font-size: 12px !important;
-        color: #9aa0a6 !important;
+        color: var(--mp-muted) !important;
+        border-radius: 10px !important;
+        border: 1px dashed var(--mp-border) !important;
       }
       /* Live Pending Steer / Queue Bar above Composer */
       #gb-pending-queue-bar {

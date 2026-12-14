@@ -8,37 +8,95 @@
       color-scheme: light dark;
       --bg: #131314;
       --card: #1e1f20;
-      --card-elev: #26282a;
-      --border: rgba(196, 199, 197, 0.22);
+      --tonal: #282a2c;
+      --tonal-hover: #333537;
+      --drawer: #161718;
+      --input-bg: #161718;
+      --border: #3c4043;
+      --border-subtle: rgba(255, 255, 255, 0.08);
       --text: #e3e3e3;
-      --muted: #9aa0a6;
+      --sub: #c4c7c5;
+      --muted: #8e918f;
       --accent: #a8c7fa;
+      --accent-hover: #d3e3fd;
       --on-accent: #062e6f;
-      --ok: #22c55e;
-      --warn: #f59e0b;
-      --err: #ef4444;
-      font-family: "Google Sans", Inter, Roboto, system-ui, -apple-system, sans-serif;
+      --accent-soft: rgba(168, 199, 250, 0.14);
+      --switch-off: #444746;
+      --switch-off-thumb: #c4c7c5;
+      --switch-on: #a8c7fa;
+      --switch-on-thumb: #062e6f;
+      --ok: #34a853;
+      --ok-text: #81c995;
+      --ok-soft: rgba(52, 168, 83, 0.14);
+      --warn: #f9ab00;
+      --warn-text: #fdd663;
+      --warn-soft: rgba(249, 171, 0, 0.14);
+      --err: #f28b82;
+      --err-text: #f28b82;
+      --err-soft: rgba(242, 139, 130, 0.14);
+      font-family: "Google Sans Text", "Google Sans", Inter, Roboto, system-ui, -apple-system, sans-serif;
     }
     @media (prefers-color-scheme: light) {
       :root {
         --bg: #ffffff;
-        --card: #f8fafd;
-        --card-elev: #eef3f9;
-        --border: #dfe3e8;
+        --card: #ffffff;
+        --tonal: #f1f3f4;
+        --tonal-hover: #e8eaed;
+        --drawer: #f8fafd;
+        --input-bg: #f8fafd;
+        --border: #dadce0;
+        --border-subtle: #eceff1;
         --text: #1f1f1f;
+        --sub: #444746;
         --muted: #5f6368;
         --accent: #0b57d0;
+        --accent-hover: #0842a0;
         --on-accent: #ffffff;
+        --accent-soft: #e8f0fe;
+        --switch-off: #c4c7c5;
+        --switch-off-thumb: #ffffff;
+        --switch-on: #0b57d0;
+        --switch-on-thumb: #ffffff;
+        --ok: #146c2e;
+        --ok-text: #146c2e;
+        --ok-soft: #e6f4ea;
+        --warn: #b06000;
+        --warn-text: #b06000;
+        --warn-soft: #fef7e0;
+        --err: #c5221f;
+        --err-text: #c5221f;
+        --err-soft: #fce8e6;
       }
     }
     body {
-      width: 396px;
+      width: 400px;
       margin: 0;
       padding: 13px 14px 14px;
       background: var(--bg);
       color: var(--text);
       font-size: 12.5px;
       box-sizing: border-box;
+    }
+    .ui-svg {
+      width: 15px;
+      height: 15px;
+      fill: currentColor;
+      flex: 0 0 auto;
+      display: block;
+    }
+    .ui-svg.sm {
+      width: 13.5px;
+      height: 13.5px;
+    }
+    .ui-svg.xs {
+      width: 12px;
+      height: 12px;
+    }
+    @keyframes spinAnim {
+      to { transform: rotate(360deg); }
+    }
+    .spinning .ui-svg {
+      animation: spinAnim 0.75s linear infinite;
     }
     .header {
       display: flex;
@@ -50,18 +108,21 @@
       font-weight: 600;
       font-size: 13.5px;
       letter-spacing: -0.01em;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
     }
     .badge {
       padding: 2px 9px;
       border-radius: 999px;
       font-size: 11px;
       font-weight: 600;
-      background: var(--card);
-      border: 1px solid var(--border);
+      background: var(--tonal);
+      color: var(--muted);
     }
-    .badge.ok { background: rgba(20, 108, 46, 0.16); color: var(--ok); border-color: rgba(34, 197, 94, 0.35); }
-    .badge.warn { background: rgba(245, 158, 11, 0.16); color: var(--warn); border-color: rgba(245, 158, 11, 0.35); }
-    .badge.err { background: rgba(239, 68, 68, 0.16); color: var(--err); border-color: rgba(239, 68, 68, 0.35); }
+    .badge.ok { background: var(--ok-soft); color: var(--ok-text); }
+    .badge.warn { background: var(--warn-soft); color: var(--warn-text); }
+    .badge.err { background: var(--err-soft); color: var(--err-text); }
 
     /* Segmented 2-Tab Navigation */
     .tab-bar {
@@ -69,8 +130,7 @@
       gap: 4px;
       padding: 3px;
       border-radius: 10px;
-      background: var(--card);
-      border: 1px solid var(--border);
+      background: var(--tonal);
       margin-bottom: 11px;
     }
     .tab-btn {
@@ -88,28 +148,77 @@
       font-size: 12px;
       font-weight: 600;
       cursor: pointer;
-      transition: background 0.14s ease, color 0.14s ease;
+      transition: background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
     }
     .tab-btn.active {
-      background: var(--accent);
-      color: var(--on-accent);
+      background: var(--bg);
+      color: var(--text);
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12), 0 0 0 1px var(--border-subtle);
     }
     .tab-pill {
       padding: 1px 6px;
       border-radius: 999px;
       font-size: 10.5px;
-      font-weight: 700;
-      background: rgba(128, 128, 128, 0.22);
-      color: inherit;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      background: var(--accent-soft);
+      color: var(--accent);
     }
-    .tab-btn.active .tab-pill {
-      background: rgba(0, 0, 0, 0.18);
+
+    /* Official M3 Pill Switch */
+    .m3-switch {
+      position: relative;
+      width: 34px;
+      height: 20px;
+      border-radius: 9999px;
+      border: none;
+      background: var(--switch-off);
+      cursor: pointer;
+      flex: 0 0 auto;
+      padding: 0;
+      transition: background 0.15s ease, opacity 0.15s ease;
+    }
+    .m3-switch::after {
+      content: "";
+      position: absolute;
+      top: 3px;
+      left: 3px;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: var(--switch-off-thumb);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+      transition: transform 0.15s cubic-bezier(0.2, 0, 0, 1), background 0.15s ease;
+    }
+    .m3-switch[aria-checked="true"] {
+      background: var(--switch-on);
+    }
+    .m3-switch[aria-checked="true"]::after {
+      background: var(--switch-on-thumb);
+      transform: translateX(14px);
+    }
+    .m3-switch.sm {
+      width: 28px;
+      height: 16px;
+    }
+    .m3-switch.sm::after {
+      top: 2px;
+      left: 2px;
+      width: 12px;
+      height: 12px;
+    }
+    .m3-switch.sm[aria-checked="true"]::after {
+      transform: translateX(12px);
+    }
+    .m3-switch:disabled {
+      opacity: 0.38;
+      cursor: not-allowed;
     }
 
     .status-box {
       padding: 9px 11px;
       border-radius: 10px;
-      background: var(--card);
+      background: var(--drawer);
       border: 1px solid var(--border);
       margin-bottom: 10px;
       line-height: 1.48;
@@ -130,14 +239,16 @@
       padding: 6.5px 9px;
       border-radius: 8px;
       border: 1px solid var(--border);
-      background: var(--card);
-      color: inherit;
+      background: var(--input-bg);
+      color: var(--text);
       font-size: 12px;
       font-family: inherit;
       outline: none;
+      transition: border-color 0.12s ease, background 0.12s ease;
     }
     input:focus, select:focus, textarea:focus {
       border-color: var(--accent);
+      background: var(--bg);
     }
     .row {
       display: flex;
@@ -153,19 +264,31 @@
     }
     button.act-btn {
       flex: 1;
-      padding: 7.5px 10px;
-      border-radius: 999px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 32px;
+      padding: 0 11px;
+      border-radius: 9px;
       border: 1px solid var(--border);
       cursor: pointer;
       font-weight: 600;
       font-size: 12px;
-      background: var(--card);
-      color: inherit;
+      background: var(--tonal);
+      color: var(--text);
+      transition: background 0.12s ease;
+    }
+    button.act-btn:hover {
+      background: var(--tonal-hover);
     }
     button.act-btn.primary {
       background: var(--accent);
       color: var(--on-accent);
-      border-color: var(--accent);
+      border-color: transparent;
+    }
+    button.act-btn.primary:hover {
+      background: var(--accent-hover);
     }
 
     /* MCP Management Panel */
@@ -175,21 +298,65 @@
       align-items: center;
       margin-bottom: 8px;
     }
-    .mcp-toolbar input {
+    .search-wrap {
+      position: relative;
       flex: 1;
+      display: flex;
+      align-items: center;
+    }
+    .search-wrap .search-icon {
+      position: absolute;
+      left: 9px;
+      width: 14.5px;
+      height: 14.5px;
+      fill: var(--muted);
+      pointer-events: none;
+    }
+    .search-wrap input {
       height: 30px;
-      padding: 0 9px;
+      padding: 0 9px 0 29px;
+      background: var(--tonal);
+    }
+    .icon-btn {
+      width: 30px;
+      height: 30px;
+      padding: 0;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex: 0 0 auto;
+      transition: background 0.12s ease, color 0.12s ease;
+    }
+    .icon-btn.sm {
+      width: 25px;
+      height: 25px;
+      border-color: transparent;
+      background: transparent;
+      border-radius: 6px;
+    }
+    .icon-btn:hover {
+      background: var(--tonal);
+      color: var(--text);
+    }
+    .icon-btn.danger-hover:hover {
+      background: var(--err-soft);
+      color: var(--err-text);
     }
     .mini-btn {
       display: inline-flex;
       align-items: center;
       justify-content: center;
       gap: 4px;
-      height: 28px;
-      padding: 0 9px;
+      height: 30px;
+      padding: 0 10px;
       border-radius: 8px;
       border: 1px solid var(--border);
-      background: var(--card);
+      background: var(--tonal);
       color: var(--text);
       font-size: 11.5px;
       font-weight: 600;
@@ -197,52 +364,63 @@
       white-space: nowrap;
       flex: 0 0 auto;
     }
-    .mini-btn:hover { background: var(--card-elev); }
+    .mini-btn:hover { background: var(--tonal-hover); }
+    .mini-btn.xs {
+      height: 22px;
+      padding: 0 7px;
+      font-size: 11px;
+      font-weight: 500;
+      border-radius: 6px;
+    }
     .mini-btn.primary {
       background: var(--accent);
       color: var(--on-accent);
-      border-color: var(--accent);
+      border-color: transparent;
     }
-    .mini-btn.warn {
-      background: rgba(245, 158, 11, 0.16);
-      color: var(--warn);
-      border-color: rgba(245, 158, 11, 0.38);
+    .mini-btn.primary:hover {
+      background: var(--accent-hover);
+    }
+    .mini-btn.tonal {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border-color: transparent;
     }
     .mini-btn.danger {
-      background: rgba(239, 68, 68, 0.15);
-      color: var(--err);
-      border-color: rgba(239, 68, 68, 0.38);
+      background: var(--err-soft);
+      color: var(--err-text);
+      border-color: transparent;
     }
     .mcp-feedback {
+      display: flex;
+      align-items: center;
+      gap: 6px;
       padding: 7px 10px;
       border-radius: 8px;
       font-size: 11.5px;
       margin-bottom: 8px;
-      border: 1px solid var(--border);
-      background: var(--card);
+      background: var(--tonal);
+      color: var(--sub);
       word-break: break-word;
     }
     .mcp-feedback.err {
-      border-color: rgba(239, 68, 68, 0.4);
-      color: var(--err);
-      background: rgba(239, 68, 68, 0.1);
+      color: var(--err-text);
+      background: var(--err-soft);
     }
     .mcp-feedback.ok {
-      border-color: rgba(34, 197, 94, 0.36);
-      color: var(--ok);
-      background: rgba(34, 197, 94, 0.1);
+      color: var(--ok-text);
+      background: var(--ok-soft);
     }
     .mcp-editor {
       padding: 10px 11px;
       border-radius: 11px;
-      background: var(--card);
+      background: var(--drawer);
       border: 1px solid var(--accent);
       margin-bottom: 9px;
     }
     .mcp-editor-head {
       font-weight: 600;
       font-size: 12.5px;
-      margin-bottom: 6px;
+      margin-bottom: 4px;
     }
     .mcp-editor textarea {
       min-height: 52px;
@@ -252,44 +430,69 @@
     }
     .mcp-editor-actions {
       display: flex;
+      align-items: center;
       justify-content: flex-end;
       gap: 6px;
       margin-top: 9px;
     }
     .mcp-list {
-      max-height: 336px;
+      max-height: 344px;
       overflow-y: auto;
       display: flex;
       flex-direction: column;
       gap: 7px;
-      padding-right: 2px;
+      padding-right: 1px;
     }
     .mcp-card {
-      border-radius: 10px;
+      border-radius: 11px;
       background: var(--card);
       border: 1px solid var(--border);
-      padding: 8px 10px;
+      overflow: hidden;
+      transition: border-color 0.14s ease, opacity 0.14s ease;
     }
     .mcp-card.disabled {
-      opacity: 0.66;
+      opacity: 0.62;
+    }
+    .mcp-card.has-issue {
+      border-color: var(--warn);
     }
     .mcp-card-top {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 6px;
+      padding: 8px 10px 3px 8px;
     }
-    .mcp-srv-title {
+    .mcp-title-btn {
+      flex: 1;
+      min-width: 0;
       display: flex;
       align-items: center;
       gap: 6px;
-      min-width: 0;
-      font-weight: 600;
-      font-size: 12.5px;
+      padding: 0;
+      border: none;
+      background: transparent;
+      color: var(--text);
+      cursor: pointer;
+      text-align: left;
+    }
+    .mcp-chev {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--muted);
+      transition: transform 0.16s ease;
+    }
+    .mcp-chev.hidden-chev {
+      visibility: hidden;
+      width: 10px;
+    }
+    .mcp-card.expanded .mcp-chev {
+      transform: rotate(90deg);
     }
     .mcp-dot {
-      width: 8px;
-      height: 8px;
+      width: 7.5px;
+      height: 7.5px;
       border-radius: 999px;
       flex: 0 0 auto;
       background: var(--muted);
@@ -298,50 +501,90 @@
     .mcp-dot.warn { background: var(--warn); }
     .mcp-dot.err { background: var(--err); }
     .mcp-srv-name {
+      font-weight: 600;
+      font-size: 12.5px;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
     }
     .mcp-chip {
       padding: 1px 6px;
-      border-radius: 999px;
-      font-size: 10px;
-      font-weight: 600;
-      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-size: 10.5px;
+      font-weight: 500;
+      font-variant-numeric: tabular-nums;
+      background: var(--tonal);
       color: var(--muted);
       flex: 0 0 auto;
     }
-    .mcp-srv-url {
-      margin-top: 3px;
+    .mcp-chip.ok { background: var(--ok-soft); color: var(--ok-text); }
+    .mcp-chip.warn { background: var(--warn-soft); color: var(--warn-text); }
+    .mcp-chip.err { background: var(--err-soft); color: var(--err-text); }
+    .mcp-right-cluster {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      flex: 0 0 auto;
+    }
+    .mcp-right-cluster .m3-switch {
+      margin-left: 4px;
+    }
+    .mcp-meta-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 0 10px 8px 29px;
       font-size: 11px;
+      min-width: 0;
+    }
+    .mcp-auth-status {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      font-weight: 500;
+      white-space: nowrap;
+      flex: 0 0 auto;
+    }
+    .mcp-auth-status.ok { color: var(--ok-text); }
+    .mcp-auth-status.warn { color: var(--warn-text); }
+    .mcp-auth-status.err { color: var(--err-text); }
+    .mcp-auth-status.muted { color: var(--muted); }
+    .mcp-srv-url {
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 10.5px;
       color: var(--muted);
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+      min-width: 0;
     }
-    .mcp-srv-err {
-      margin-top: 4px;
-      font-size: 11px;
-      color: var(--err);
-      word-break: break-word;
-    }
-    .mcp-card-actions {
+    .mcp-callout {
       display: flex;
       align-items: center;
-      gap: 5px;
-      margin-top: 7px;
-      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 10px;
+      border-top: 1px solid var(--border-subtle);
+      font-size: 11.5px;
     }
-    .mcp-card-actions .mini-btn {
-      height: 24px;
-      padding: 0 7px;
-      font-size: 11px;
-      border-radius: 6px;
+    .mcp-callout.warn {
+      background: var(--warn-soft);
+      color: var(--warn-text);
+    }
+    .mcp-callout.err {
+      background: var(--err-soft);
+      color: var(--err-text);
+    }
+    .mcp-callout-msg {
+      flex: 1;
+      min-width: 0;
+      line-height: 1.35;
+      word-break: break-word;
     }
     .mcp-tools-drawer {
-      margin-top: 8px;
-      padding-top: 7px;
-      border-top: 1px solid var(--border);
+      padding: 7px 10px 9px;
+      border-top: 1px solid var(--border-subtle);
+      background: var(--drawer);
     }
     .mcp-tools-bar {
       display: flex;
@@ -363,10 +606,10 @@
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      padding: 4px 6px;
-      border-radius: 6px;
-      background: var(--bg);
-      border: 1px solid var(--border);
+      padding: 5px 7px;
+      border-radius: 7px;
+      background: var(--card);
+      border: 1px solid var(--border-subtle);
     }
     .mcp-tool-info {
       min-width: 0;
@@ -409,7 +652,6 @@
       color: var(--muted);
       font-size: 12px;
       border-radius: 10px;
-      background: var(--card);
       border: 1px dashed var(--border);
     }
     [hidden] { display: none !important; }
@@ -417,7 +659,7 @@
 </head>
 <body>
   <div class="header">
-    <span class="title" style="display:inline-flex;align-items:center;gap:7px">
+    <span class="title">
       <img src="icons/icon32.png" width="20" height="20" style="border-radius:5px;display:block" alt="" />
       <span>Gemini &amp; AI Studio Bridge</span>
     </span>
@@ -426,10 +668,16 @@
 
   <div class="tab-bar" role="tablist">
     <button id="tabBtnConn" class="tab-btn active" type="button" role="tab" aria-selected="true">
-      <span>⚡ 页面与连接</span>
+      <svg class="ui-svg sm" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z"/>
+      </svg>
+      <span>页面与连接</span>
     </button>
     <button id="tabBtnMcp" class="tab-btn" type="button" role="tab" aria-selected="false">
-      <span>🔌 MCP 管理</span>
+      <svg class="ui-svg sm" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M16 7V3h-2v4h-4V3H8v4H6v4.5C6 14.19 7.79 16.43 10.25 16.9V21h3.5v-4.1C16.21 16.43 18 14.19 18 11.5V7h-2zm0 4.5c0 1.93-1.57 3.5-3.5 3.5h-1C9.57 15 8 13.43 8 11.5V9h8v2.5z"/>
+      </svg>
+      <span>MCP 管理</span>
       <span id="mcpTabCount" class="tab-pill">…</span>
     </button>
   </div>
@@ -451,31 +699,46 @@
 
     <div class="row">
       <span>Enable remote bridge</span>
-      <input id="enabled" type="checkbox" checked />
+      <button id="enabled" type="button" class="m3-switch" role="switch" aria-checked="true"></button>
     </div>
 
     <div class="row">
       <span>AI Studio: Enter / Send uses MCP</span>
-      <input id="directIntercept" type="checkbox" checked />
+      <button id="directIntercept" type="button" class="m3-switch" role="switch" aria-checked="true"></button>
     </div>
 
     <div class="row">
       <span>AI Studio: Bridge Chat UI (1:1 Web)</span>
-      <input id="bridgeChatUi" type="checkbox" checked />
+      <button id="bridgeChatUi" type="button" class="m3-switch" role="switch" aria-checked="true"></button>
     </div>
 
     <div class="row">
       <span>AI Studio Build: Wide Chat (hide Preview)</span>
-      <input id="wideBuildChat" type="checkbox" checked />
+      <button id="wideBuildChat" type="button" class="m3-switch" role="switch" aria-checked="true"></button>
     </div>
 
-    <div class="btns" style="margin-top:11px">
-      <button id="runTabMcpBtn" class="act-btn primary" type="button">⚡ Run Draft (MCP)</button>
-      <button id="compactTabBtn" class="act-btn" type="button" title="Compact current AI Studio conversation into a fresh window (/compact)">🗜️ Compact (/compact)</button>
+    <div class="btns" style="margin-top:12px">
+      <button id="runTabMcpBtn" class="act-btn primary" type="button">
+        <svg class="ui-svg sm" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M11 21h-1l1-7H7.5c-.58 0-.57-.32-.38-.66l.1-.16L13 3h1l-1 7h3.5c.49 0 .56.33.47.51l-.07.15L11 21z"/>
+        </svg>
+        <span id="runTabMcpLabel">Run Draft (MCP)</span>
+      </button>
+      <button id="compactTabBtn" class="act-btn" type="button" title="Compact current AI Studio conversation into a fresh window (/compact)">
+        <svg class="ui-svg sm" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M4 7h16v2H4V7zm3 4h10v2H7v-2zm3 4h4v2h-4v-2z"/>
+        </svg>
+        <span id="compactTabLabel">Compact</span>
+      </button>
     </div>
 
     <div class="btns" style="margin-top:8px">
-      <button id="openWebBtn" class="act-btn" type="button">Open Workspace</button>
+      <button id="openWebBtn" class="act-btn" type="button">
+        <svg class="ui-svg sm" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M19 19H5V5h7V3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14c1.1 0 2-.9 2-2v-7h-2v7zM14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3h-7z"/>
+        </svg>
+        <span>Open Workspace</span>
+      </button>
       <button id="saveBtn" class="act-btn" type="button">Save &amp; Reconnect</button>
     </div>
   </section>
@@ -483,9 +746,23 @@
   <!-- Tab 2: Native MCP Server & Tool Management -->
   <section id="panelMcp" hidden>
     <div class="mcp-toolbar">
-      <input id="mcpSearchInput" type="text" placeholder="搜索 MCP 服务、工具名或描述…" autocomplete="off" />
-      <button id="mcpReloadAllBtn" class="mini-btn" type="button" title="重新拉取全部 MCP 服务与工具列表">↻ 刷新</button>
-      <button id="mcpAddServerBtn" class="mini-btn primary" type="button">＋ 新增</button>
+      <div class="search-wrap">
+        <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/>
+        </svg>
+        <input id="mcpSearchInput" type="text" placeholder="搜索服务、工具名或功能描述…" autocomplete="off" />
+      </div>
+      <button id="mcpReloadAllBtn" class="icon-btn" type="button" title="刷新全部 MCP 服务与工具列表" aria-label="刷新全部">
+        <svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M17.65 6.35A7.958 7.958 0 0 0 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/>
+        </svg>
+      </button>
+      <button id="mcpAddServerBtn" class="mini-btn primary" type="button">
+        <svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/>
+        </svg>
+        <span>新增</span>
+      </button>
     </div>
 
     <div id="mcpFeedbackBar" class="mcp-feedback" hidden></div>
@@ -523,6 +800,12 @@
       </div>
 
       <div class="mcp-editor-actions">
+        <button id="mcpEditReauthBtn" class="mini-btn tonal" type="button" style="margin-right:auto" hidden>
+          <svg class="ui-svg sm" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M21 10h-8.35C11.83 7.67 9.61 6 7 6c-3.31 0-6 2.69-6 6s2.69 6 6 6c2.61 0 4.83-1.67 5.65-4H13l2 2 2-2 2 2 4-4.04L21 10zM7 15c-1.65 0-3-1.35-3-3s1.35-3 3-3 3 1.35 3 3-1.35 3-3 3z"/>
+          </svg>
+          <span>重新 OAuth 授权</span>
+        </button>
         <button id="mcpEditCancelBtn" class="mini-btn" type="button">取消</button>
         <button id="mcpEditSaveBtn" class="mini-btn primary" type="button">保存并连接</button>
       </div>
