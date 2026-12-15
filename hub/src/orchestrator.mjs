@@ -2421,17 +2421,19 @@ export class BridgeOrchestrator {
     const handoffPrompt = [
       "[Context Compaction & Session Handoff]",
       "You are compacting an ongoing multi-turn engineering conversation into a fresh context window so the next turn can continue seamlessly with zero prior memory.",
-      "Review the structured conversation digest below and output ONLY a dense, operational **Context Handoff Brief** in the user's primary language (e.g. Chinese if the user writes in Chinese).",
+      "HARD RULE: Output ONLY a dense, plain-text **Context Handoff Brief** in the user's primary language (e.g. Chinese if the user writes in Chinese) and STOP IMMEDIATELY. Do NOT call any tools, do NOT emit @@MCP-CALL@@, do NOT edit files, do NOT run commands, and do NOT execute any pending next step.",
       "CRITICAL RULES:",
       "1. Treat the user's messages as the highest-authority specification. Preserve the original task, every constraint, preference, and later correction (state old requirement -> final position). Never let an assistant plan override user intent.",
       "2. Distinguish tool-verified facts from verbal claims: state clearly what tool evidence confirms as completed vs. what was only discussed or planned.",
       "3. Preserve exact identifiers verbatim: file paths, repo locations, symbol/function names, URLs, hostnames, ports, versions, git commit hashes, commands, and raw error text. Keep failure -> root cause -> tried-and-failed dead ends -> fix -> verification chains together.",
-      "4. Do NOT emit any @@MCP-CALL@@ block and do NOT execute any tools in this summary turn.",
+      "4. NEVER emit any @@MCP-CALL@@ block and NEVER invoke any built-in or external tools in this summary turn.",
       "5. Put continuation-critical state first with adaptive length (target 2,000-6,000 tokens normally, up to 8,000 for complex sessions). No preamble or fluff.",
-      "6. Structure under these headings (omit empty sections): (1) TASK, (2) USER SPECIFICATION, (3) CURRENT STATE, (4) DONE, (5) IN PROGRESS, (6) PLANNED / DECIDED, (7) FAILED / UNRESOLVED, (8) FILES & CODE, (9) VERIFICATION & ENVIRONMENT, (10) NEXT STEP (quote user's latest instruction verbatim if applicable).",
+      "6. Structure under these headings (omit empty sections): (1) TASK, (2) USER SPECIFICATION, (3) CURRENT STATE, (4) DONE, (5) IN PROGRESS, (6) PLANNED / DECIDED, (7) FAILED / UNRESOLVED, (8) FILES & CODE, (9) VERIFICATION & ENVIRONMENT, (10) PENDING NEXT STEP (record only — DO NOT EXECUTE NOW; quote user's latest instruction verbatim if applicable).",
       focusHint ? `7. Compaction focus (prioritize preserving): ${focusHint}` : "",
       "",
       digest,
+      "",
+      "[HARD STOP] Output ONLY the plain-text Context Handoff Brief above and end your reply immediately. Do NOT call any tools, do NOT emit @@MCP-CALL@@, do NOT run commands, do NOT edit files, and do NOT act on PENDING NEXT STEP. Wait for the user's next message.",
       "[/Context Compaction & Session Handoff]",
     ]
       .filter(Boolean)
@@ -2765,7 +2767,10 @@ export class BridgeOrchestrator {
         forceReinjectTools = true;
         effectiveUserPrompt = effectiveUserPrompt.replace(/^\/reinject\s*/i, "").trim() || "继续";
       }
-      const isInPlaceSummarizePrompt = /structured operational handoff summary/i.test(effectiveUserPrompt);
+      const isInPlaceSummarizePrompt =
+        /\[Context Compaction\b|我们正在压缩当前会话|We are compacting this conversation|structured operational handoff summary/i.test(
+          effectiveUserPrompt
+        );
 
       const promptWithMentions = mentionResolution.directiveBlock
         ? `${mentionResolution.directiveBlock}\n\nUser request:\n${effectiveUserPrompt}`
@@ -2774,7 +2779,7 @@ export class BridgeOrchestrator {
       let outboundPrompt = adoptedCheckpoint?.outboundPrompt || promptWithMentions || "继续";
       let nextRoundAttachments = initialAttachments;
       let markToolsInjectedAfterRound1 = false;
-      if (!adoptedCheckpoint) {
+      if (!adoptedCheckpoint && !isInPlaceSummarizePrompt) {
         if (!conv.tools_injected || forceReinjectTools) {
           const bootstrap = buildCompactToolsBootstrap(
             bridgeServers,
@@ -2996,15 +3001,16 @@ export class BridgeOrchestrator {
           this.broadcastToClients({ type: "conversation_updated", conversation: conv });
         }
 
-        let calls = parseMcpCallBlocks(assistantText);
+        let calls = isInPlaceSummarizePrompt ? [] : parseMcpCallBlocks(assistantText);
 
         // Server-side truncation recovery (works even before reloading the Chrome extension!):
         // If a background tab fired turn_complete prematurely while an unclosed @@MCP-CALL@@ was still streaming,
         // wait 3.5s and re-read the latest assistant turn directly from the browser tab DOM!
         const hasMalformedOrUnclosed =
-          calls.some((c) => !c.ok) ||
-          ((assistantText.match(/@@MCP-CALL@@/g) || []).length >
-            (assistantText.match(/@@(?:END-MCP-CALL|END_MCP_CALL|\/MCP-CALL)@@/g) || []).length);
+          !isInPlaceSummarizePrompt &&
+          (calls.some((c) => !c.ok) ||
+            (assistantText.match(/@@MCP-CALL@@/g) || []).length >
+              (assistantText.match(/@@(?:END-MCP-CALL|END_MCP_CALL|\/MCP-CALL)@@/g) || []).length);
         if (hasMalformedOrUnclosed && !run.cancelled) {
           for (let waitPass = 1; waitPass <= 2; waitPass++) {
             await new Promise((r) => setTimeout(r, 3500));
@@ -3041,7 +3047,7 @@ export class BridgeOrchestrator {
 
         const cleanProse = stripMcpCallBlocks(assistantText);
         if (cleanProse) lastFinalProse = cleanProse;
-        let isFinalRound = calls.length === 0 || run.cancelled;
+        let isFinalRound = isInPlaceSummarizePrompt || calls.length === 0 || run.cancelled;
 
         // Auto-heal MCP tool amnesia (e.g. after AI Studio server-side context compression or in-place summary):
         // If the model reports missing MCP/local bridge tools or /app/applet sandbox isolation while enabled
@@ -3103,7 +3109,8 @@ export class BridgeOrchestrator {
           if (latestTokenText) assistantMeta.tokenText = latestTokenText;
         }
 
-        const assistantMsg = this.db.addMessage(conversationId, "assistant", assistantText, assistantMeta);
+        const persistedAssistantText = isInPlaceSummarizePrompt && cleanProse ? cleanProse : assistantText;
+        const assistantMsg = this.db.addMessage(conversationId, "assistant", persistedAssistantText, assistantMeta);
         this.broadcastToClients({ type: "message_added", conversationId, message: assistantMsg });
 
         if (isFinalRound) {

@@ -486,7 +486,9 @@
       closeCompactPopover();
       const promptLines = isZhLocale()
         ? [
-            "我们正在压缩当前会话，以便后续（或新会话中的代理）在没有完整聊天记录的情况下无缝接续工作。请停止当前任务，仅输出一份高密度、可操作的结构化交接单（纯文本回复，不要调用任何外部工具）：",
+            "[Context Compaction — Summary Only, No Tools]",
+            "我们正在压缩当前会话，以便后续（或新会话中的代理）在没有完整聊天记录的情况下无缝接续工作。",
+            "【严禁执行任何动作】请立刻停止当前任务，本轮仅允许输出一份纯文本结构化交接单：严禁调用任何工具、严禁输出 @@MCP-CALL@@、严禁运行命令或修改文件、严禁顺手执行交接单里的“待办下一步”。",
             "",
             "核心规则：",
             "- 用户消息为最高权威：完整保留原始目标、每一条约束、偏好、中途纠偏与改口（写明旧要求→变更后最终口径），严禁让助手计划覆盖用户原话。",
@@ -504,13 +506,17 @@
             "7. FAILED / UNRESOLVED — 未解决的报错/缺陷、原文与已排除的死路",
             "8. FILES & CODE — 涉及的关键文件路径、改动摘要、核心符号/行号或关键代码片段",
             "9. VERIFICATION & ENVIRONMENT — 关键命令、测试结果、版本、端口与运行环境",
-            "10. NEXT STEP — 下一轮可直接执行的第一步动作（如适用请原样引用用户最新指示）",
+            "10. PENDING NEXT STEP — 待办下一步（本轮严禁执行，仅记录供下一轮用户发出指令后参考；如适用可原样引用用户最新指示）",
             hint ? `\n本次压缩重点保留：${hint}` : "",
+            "",
+            "【硬性终止指令】本轮只允许输出上述纯文本交接单。严禁调用任何外部或内置工具、严禁输出 @@MCP-CALL@@、严禁动手执行“待办下一步”中的任何命令或改代码。写完交接单后立刻结束回复，等待用户下一条指令。",
           ]
             .filter((x) => x !== "")
             .join("\n")
         : [
-            "We are compacting this conversation so a fresh agent with zero prior memory can seamlessly continue the work. Stop whatever you were doing and output ONLY a dense, operational handoff brief (plain text reply only; do not call any external tools):",
+            "[Context Compaction — Summary Only, No Tools]",
+            "We are compacting this conversation so a fresh agent with zero prior memory can seamlessly continue the work.",
+            "HARD RULE: Stop whatever you were doing and output ONLY a dense, plain-text operational handoff brief. Do NOT call any tools, do NOT emit @@MCP-CALL@@, do NOT run commands or edit files, and do NOT start executing the PENDING NEXT STEP.",
             "",
             "Rules:",
             "- Treat the user's messages as the highest-authority specification. Preserve the original goal, every constraint, preference, and later correction (explicitly state old requirement -> final position). Never let an assistant plan override what the user said.",
@@ -528,8 +534,10 @@
             "7. FAILED / UNRESOLVED — open bugs, exact errors, and dead ends already tried",
             "8. FILES & CODE — touched/inspected paths, key symbols/line regions, and critical code snippets",
             "9. VERIFICATION & ENVIRONMENT — exact test/build commands, results, versions, ports, and host setup",
-            "10. NEXT STEP — exact immediate next action (quote the user's latest instruction verbatim if applicable)",
+            "10. PENDING NEXT STEP — record only (DO NOT EXECUTE NOW; for the next user turn only; quote the user's latest instruction verbatim if applicable)",
             hint ? `\nCompaction focus (prioritize preserving): ${hint}` : "",
+            "",
+            "[HARD STOP] Output ONLY the plain-text handoff brief above and stop immediately. Do NOT call any tools, do NOT emit @@MCP-CALL@@, do NOT run commands, do NOT edit files, and do NOT execute anything listed under PENDING NEXT STEP. Wait for the user's next message.",
           ]
             .filter((x) => x !== "")
             .join("\n");

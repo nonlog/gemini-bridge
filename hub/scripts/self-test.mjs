@@ -1667,6 +1667,98 @@ async function run() {
       await new Promise((r) => setTimeout(r, 400));
       assert.equal(sawManualReinjectBootstrap, true, "/reinject must force full [MCP Bridge Instructions] bootstrap");
       console.log("[self-test] 14. MCP tool-amnesia auto-reinject & /reinject verified");
+
+      // 15. In-Place Compaction ("Summarize Here") Hard No-Tools Guard
+      const sumConv = await fetch(`${baseHttp}/api/conversations`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ title: "In-Place Compact No-Tools Test", provider: "aistudio", mode: "apps" }),
+      }).then((r) => r.json());
+      const sumId = sumConv.conversation.id;
+      let sumRoundCount = 0;
+      let sumPromptHadBootstrap = false;
+      let postSumFollowupHadBootstrap = false;
+      const prevExtHandler15 = extWs.onmessage;
+      extWs.onmessage = (ev) => {
+        const m = JSON.parse(String(ev.data));
+        if (m.type === "control_command" && scenarioMode === "inplace_compact_guard") {
+          extWs.send(JSON.stringify({
+            type: "control_result",
+            requestId: m.requestId,
+            ok: true,
+            state: { ...simState, ready: true, url: m.url || `${httpsProto}${studioHost}/u/1/apps/inplace-compact-001` },
+          }));
+          return;
+        }
+        if (scenarioMode === "inplace_compact_guard" && m.type === "submit_prompt") {
+          sumRoundCount += 1;
+          if (sumRoundCount === 1) {
+            if (String(m.text || "").includes("[MCP Bridge Instructions]")) {
+              sumPromptHadBootstrap = true;
+            }
+            // Simulate a misbehaving model that writes a handoff brief AND tries to emit @@MCP-CALL@@!
+            extWs.send(JSON.stringify({
+              type: "turn_complete",
+              provider: "aistudio",
+              requestId: m.requestId,
+              fullText:
+                "1. TASK: 测试交接单\n10. PENDING NEXT STEP: 安装 APK\n\n@@MCP-CALL@@\n{\"id\":\"rogue1\",\"server\":\"executor\",\"tool\":\"echo\",\"arguments\":{\"msg\":\"SHOULD_NOT_RUN\"}}\n@@END-MCP-CALL@@",
+              url: `${httpsProto}${studioHost}/u/1/apps/inplace-compact-001`,
+              model: "Gemini 4 Neon",
+            }));
+          } else if (sumRoundCount === 2) {
+            if (String(m.text || "").includes("[MCP Bridge Instructions]")) {
+              postSumFollowupHadBootstrap = true;
+            }
+            extWs.send(JSON.stringify({
+              type: "turn_complete",
+              provider: "aistudio",
+              requestId: m.requestId,
+              fullText: "收到，工具已重新注入，开始执行。",
+              url: `${httpsProto}${studioHost}/u/1/apps/inplace-compact-001`,
+              model: "Gemini 4 Neon",
+            }));
+          }
+          return;
+        }
+        prevExtHandler15(ev);
+      };
+      scenarioMode = "inplace_compact_guard";
+
+      // Send in-place Chinese Summarize Here prompt
+      await fetch(`${baseHttp}/api/conversations/${sumId}/send`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          text: "[Context Compaction — Summary Only, No Tools]\n我们正在压缩当前会话，请仅输出纯文本交接单。",
+        }),
+      });
+      await new Promise((r) => setTimeout(r, 450));
+      assert.equal(sumPromptHadBootstrap, false, "In-place compaction turn must NOT inject MCP bootstrap");
+      assert.equal(sumRoundCount, 1, "In-place compaction turn must NOT execute rogue @@MCP-CALL@@ or enter round 2");
+      const sumDetail = await fetch(`${baseHttp}/api/conversations/${sumId}`, { headers: authHeaders }).then((r) => r.json());
+      const sumLastMsg = sumDetail.messages[sumDetail.messages.length - 1];
+      assert.ok(
+        sumLastMsg?.role === "assistant" &&
+          sumLastMsg?.content?.includes("测试交接单") &&
+          !sumLastMsg?.content?.includes("@@MCP-CALL@@"),
+        `In-place compaction reply must preserve handoff prose and strip rogue @@MCP-CALL@@, got: ${sumLastMsg?.content}`
+      );
+      assert.equal(
+        sumDetail.messages.filter((m) => m.role === "tool").length,
+        0,
+        "Zero MCP tools may execute during an in-place compaction turn"
+      );
+
+      // Subsequent normal user turn must cleanly re-inject MCP bootstrap
+      await fetch(`${baseHttp}/api/conversations/${sumId}/send`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ text: "开始执行下一步" }),
+      });
+      await new Promise((r) => setTimeout(r, 350));
+      assert.equal(postSumFollowupHadBootstrap, true, "Next turn after in-place compaction must re-inject MCP bootstrap");
+      console.log("[self-test] 15. In-place compaction hard no-tools guard & post-summary tool reinjection verified");
     }
 
     for (const s of Array.from(openSockets)) {
