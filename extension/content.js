@@ -4493,6 +4493,14 @@
       }
       [data-gb-isolated-input-wrap="1"] {
         position: relative !important;
+        height: auto !important;
+        min-height: 0 !important;
+      }
+      [data-gb-isolated-input-wrap="1"]::before,
+      [data-gb-isolated-input-wrap="1"]::after {
+        content: none !important;
+        display: none !important;
+        height: 0 !important;
       }
       textarea[data-gb-hidden-native-input="1"] {
         position: absolute !important;
@@ -4515,6 +4523,7 @@
       #gb-bridge-user-input {
         display: block !important;
         width: 100% !important;
+        align-self: flex-start !important;
         min-height: 26px;
         max-height: 220px;
         margin: 0 !important;
@@ -7741,9 +7750,22 @@
   function autoResizeIsolatedUserInput(el) {
     if (!el) return;
     try {
-      el.style.height = "auto";
+      const rawVal = String(el.value || "");
+      const cs = window.getComputedStyle(el);
+      const padY = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+      const lh = parseFloat(cs.lineHeight) || Math.round((parseFloat(cs.fontSize) || 14) * 1.5);
+      const singleLineH = Math.max(26, Math.ceil(lh + padY));
+      if (!rawVal) {
+        el.style.height = `${singleLineH}px`;
+        el.style.overflowY = "hidden";
+        return;
+      }
+      const prevMin = el.style.minHeight;
+      el.style.minHeight = "0px";
+      el.style.height = "0px";
       const sh = Number(el.scrollHeight) || 0;
-      const nextH = Math.min(220, Math.max(26, sh));
+      el.style.minHeight = prevMin;
+      const nextH = Math.min(220, Math.max(singleLineH, sh));
       el.style.height = `${nextH}px`;
       el.style.overflowY = sh > 220 ? "auto" : "hidden";
     } catch (_) {}
@@ -8181,7 +8203,12 @@
             .filter(Boolean);
           for (let j = lines.length - 1; j >= 0; j--) {
             const line = lines[j];
-            if (/^[A-Z][a-z]{2,18}(?:\s+[a-z]{2,14})?\.{0,3}$/.test(line) && !/^(Gemini|Model|Thought|Copy|Edit|Retry|Stop|More|Expand)$/i.test(line)) {
+            if (
+              /^[A-Z][a-z]{2,18}ing(?:\s+[a-z]{2,16})?\.{0,3}$/.test(line) &&
+              !/^(Warning|String|Nothing|Everything|Something|Anything|Missing|Setting|Heading|Padding|Spacing|Binding|Timing|Pricing|Listing|Hosting|Pairing|Morning|Evening|Feeling|Meaning|Finding|Opening|Closing|Ending|Beginning|Showing|Pending)\b/i.test(
+                line
+              )
+            ) {
               out.statusVerb = line;
               break;
             }
