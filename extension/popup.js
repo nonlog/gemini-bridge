@@ -33,6 +33,7 @@ const STATIC_I18N = {
   swDirectIntercept: ["AI Studio：回车 / 发送直连 MCP", "AI Studio: Enter / Send uses MCP"],
   swBridgeChatUi: ["AI Studio：启用 Bridge UI 视图", "AI Studio: Bridge Chat UI (1:1 Web)"],
   swWideBuildChat: ["AI Studio Build：宽屏对话（隐藏预览）", "AI Studio Build: Wide Chat (hide Preview)"],
+  swNotifyOnComplete: ["任务完成时发送桌面通知（仅最终回复）", "Desktop notification on task finish"],
   btnRunDraft: ["执行草稿 (MCP)", "Run Draft (MCP)"],
   btnCompact: ["压缩上下文", "Compact"],
   tipCompact: ["压缩当前 AI Studio 会话并在新标签页接续 (/compact)", "Compact current AI Studio conversation into a fresh window (/compact)"],
@@ -94,6 +95,7 @@ const enabledSwitch = document.getElementById("enabled");
 const directInterceptSwitch = document.getElementById("directIntercept");
 const bridgeChatUiSwitch = document.getElementById("bridgeChatUi");
 const wideBuildChatSwitch = document.getElementById("wideBuildChat");
+const notifyOnCompleteSwitch = document.getElementById("notifyOnComplete");
 const saveBtn = document.getElementById("saveBtn");
 const openWebBtn = document.getElementById("openWebBtn");
 const runTabMcpBtn = document.getElementById("runTabMcpBtn");
@@ -1014,6 +1016,7 @@ function renderState(res) {
   setSwitchChecked(directInterceptSwitch, settings.directIntercept !== false);
   setSwitchChecked(bridgeChatUiSwitch, settings.bridgeChatUi !== false);
   setSwitchChecked(wideBuildChatSwitch, settings.wideBuildChat !== false);
+  setSwitchChecked(notifyOnCompleteSwitch, settings.notifyOnComplete !== false);
 
   pinnedTabSelect.textContent = "";
   const autoOpt = document.createElement("option");
@@ -1094,6 +1097,12 @@ wideBuildChatSwitch?.addEventListener("click", () => {
   chrome.runtime.sendMessage({ type: "content_toggle_wide_build", enabled: next });
 });
 
+notifyOnCompleteSwitch?.addEventListener("click", () => {
+  const next = !isSwitchChecked(notifyOnCompleteSwitch);
+  setSwitchChecked(notifyOnCompleteSwitch, next);
+  chrome.runtime.sendMessage({ type: "content_toggle_notify", enabled: next });
+});
+
 saveBtn.addEventListener("click", () => {
   const pinnedVal = pinnedTabSelect.value ? Number(pinnedTabSelect.value) : null;
   saveBtn.textContent = t("重连中…", "Reconnecting…");
@@ -1106,6 +1115,7 @@ saveBtn.addEventListener("click", () => {
       directIntercept: isSwitchChecked(directInterceptSwitch),
       bridgeChatUi: isSwitchChecked(bridgeChatUiSwitch),
       wideBuildChat: isSwitchChecked(wideBuildChatSwitch),
+      notifyOnComplete: isSwitchChecked(notifyOnCompleteSwitch),
       pinnedTabId: pinnedVal,
     },
     () => {

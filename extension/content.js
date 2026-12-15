@@ -9613,11 +9613,12 @@
         return;
       }
 
-      // Never prematurely kill long 150+ turn prompt prefills or Max thinking in Build before a positive ".turn-header .duration" mounts!
+      // Never prematurely kill long 150+ turn prompt prefills or Max thinking in Build while Stop button is still active,
+      // BUT if AI Studio drops/aborts generation with NO Stop button (!isStillGenerating) for 15s, fail cleanly instead of hanging 20 minutes!
       const emptyTurnReadyToFail =
         mode === "apps"
-          ? appsTurnDefinitivelyDone && quietMs >= 6000
-          : elapsed >= 180000 && quietMs >= 30000;
+          ? (appsTurnDefinitivelyDone && quietMs >= 6000) || (!isStillGenerating && quietMs >= 15000)
+          : (elapsed >= 180000 && quietMs >= 30000) || (!isStillGenerating && quietMs >= 20000);
       if (!isStillGenerating && runState.sawActivity && extracted.prose.length === 0 && emptyTurnReadyToFail) {
         clearInterval(runState.timer);
         if (activeRun === runState) activeRun = null;
@@ -9668,6 +9669,31 @@
           chrome.runtime.sendMessage(errPayload);
           pushStatusToBackground();
           return;
+        }
+      }
+
+      // Fast deadlock breaker: if the user bubble landed in the DOM (userTurnAccepted) but AI Studio
+      // already dropped/cancelled generation (Stop button gone -> !isStillGenerating, zero activity) for 12s straight,
+      // fail fast instead of spinning Bridge UI for 5 minutes!
+      if (!runState.sawActivity && runState.userTurnAccepted) {
+        if (!isStillGenerating) {
+          if (!runState.postAcceptIdleSince) runState.postAcceptIdleSince = Date.now();
+          if (Date.now() - runState.postAcceptIdleSince >= 12000) {
+            clearInterval(runState.timer);
+            if (activeRun === runState) activeRun = null;
+            const errPayload = {
+              type: "turn_error",
+              requestId,
+              error: "AI Studio stopped without starting a response (generation interrupted or dropped). Please resend.",
+            };
+            rememberCompletedTurn(requestId, errPayload);
+            updateFloatingBar();
+            chrome.runtime.sendMessage(errPayload);
+            pushStatusToBackground();
+            return;
+          }
+        } else {
+          runState.postAcceptIdleSince = 0;
         }
       }
 

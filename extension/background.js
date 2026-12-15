@@ -104,11 +104,86 @@ let settings = {
   directIntercept: true,
   wideBuildChat: true,
   bridgeChatUi: true,
+  notifyOnComplete: true,
   pinnedTabId: null,
   activeProvider: "aistudio",
   defaultAccountEmail: "",
   defaultAccountByProvider: {},
 };
+
+// Map notificationId -> { tabId, windowId } for click-to-focus on task completion
+const notificationTabMap = new Map();
+function fmtNotifyDuration(ms) {
+  const sec = Math.max(1, Math.round(Number(ms || 0) / 1000));
+  if (sec < 60) return `${sec}s`;
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return s > 0 ? `${m}m ${s}s` : `${m}m`;
+}
+async function showRunFinishedNotification(msg) {
+  try {
+    if (settings.notifyOnComplete === false) return;
+    if (!chrome.notifications?.create) return;
+
+    let targetTab = null;
+    if (typeof msg.targetTabId === "number") {
+      try {
+        targetTab = await chrome.tabs.get(msg.targetTabId);
+      } catch (_) {}
+    }
+    if (!targetTab && msg.aistudioUrl) {
+      const targetKey = canonicalSessionKeyBg(msg.aistudioUrl);
+      if (targetKey) {
+        const tabs = await chrome.tabs.query({ url: ALL_PROVIDER_MATCHES }).catch(() => []);
+        targetTab = tabs.find((t) => canonicalSessionKeyBg(t.url || "") === targetKey) || null;
+      }
+    }
+
+    // Suppress notification if the user is already actively viewing that exact tab in a focused Chrome window
+    if (targetTab && targetTab.active && typeof targetTab.windowId === "number") {
+      try {
+        const win = await chrome.windows.get(targetTab.windowId);
+        if (win && win.focused) return;
+      } catch (_) {}
+    }
+
+    const convTitle = String(msg.title || "Gemini Bridge").trim() || "Gemini Bridge";
+    const ok = msg.ok !== false;
+    const title = ok ? `Gemini Bridge · ${convTitle} 已完成` : `Gemini Bridge · ${convTitle} 运行中断`;
+    const metaParts = [fmtNotifyDuration(msg.durationMs)];
+    if (Number(msg.steps || 0) > 0) metaParts.push(`${msg.steps} 步工具`);
+    const preview = String(msg.preview || msg.error || (ok ? "回复已完成" : "任务已中断")).trim();
+    const message = `${metaParts.join(" · ")}\n${preview}`.slice(0, 180);
+
+    const notifId = `gb-done-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    if (targetTab && targetTab.id) {
+      notificationTabMap.set(notifId, { tabId: targetTab.id, windowId: targetTab.windowId });
+      if (notificationTabMap.size > 30) {
+        const oldest = notificationTabMap.keys().next().value;
+        notificationTabMap.delete(oldest);
+      }
+    }
+    chrome.notifications.create(notifId, {
+      type: "basic",
+      iconUrl: chrome.runtime.getURL("icons/icon128.png"),
+      title,
+      message,
+      priority: 2,
+    });
+  } catch (_) {}
+}
+if (chrome.notifications?.onClicked) {
+  chrome.notifications.onClicked.addListener((notifId) => {
+    const info = notificationTabMap.get(notifId);
+    notificationTabMap.delete(notifId);
+    chrome.notifications.clear(notifId, () => {});
+    if (!info || !info.tabId) return;
+    if (typeof info.windowId === "number") {
+      chrome.windows.update(info.windowId, { focused: true }).catch(() => {});
+    }
+    chrome.tabs.update(info.tabId, { active: true }).catch(() => {});
+  });
+}
 
 // Track user's most recently focused foreground AI Studio / Gemini tabs
 let lastActiveProviderTabId = null;
@@ -318,6 +393,7 @@ async function loadSettings() {
     "directIntercept",
     "wideBuildChat",
     "bridgeChatUi",
+    "notifyOnComplete",
     "pinnedTabId",
     "activeProvider",
     "cachedAccountPrefix",
@@ -387,6 +463,7 @@ async function loadSettings() {
     directIntercept: resolvedDirectIntercept,
     wideBuildChat: stored.wideBuildChat !== false,
     bridgeChatUi: stored.bridgeChatUi !== false,
+    notifyOnComplete: stored.notifyOnComplete !== false,
     pinnedTabId: typeof stored.pinnedTabId === "number" ? stored.pinnedTabId : null,
     activeProvider: stored.activeProvider === "gemini" ? "gemini" : "aistudio",
     defaultAccountEmail: typeof stored.defaultAccountEmail === "string" ? stored.defaultAccountEmail : "",
@@ -1923,6 +2000,11 @@ async function handleHubMessage(msg) {
     return;
   }
 
+  if (msg.type === "run_finished_notify") {
+    showRunFinishedNotification(msg);
+    return;
+  }
+
   if (msg.type === "hub_run_state") {
     hubActiveRuns = Array.isArray(msg.activeRuns)
       ? msg.activeRuns.filter((r) => r && typeof r === "object")
@@ -2580,6 +2662,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if (msg.type === "content_toggle_notify") {
+    (async () => {
+      settings.notifyOnComplete = Boolean(msg.enabled);
+      await chrome.storage.local.set({ notifyOnComplete: settings.notifyOnComplete });
+      sendResponse({ ok: true, notifyOnComplete: settings.notifyOnComplete });
+    })();
+    return true;
+  }
+
   if (msg.type === "popup_save_settings") {
     (async () => {
       const next = {
@@ -2589,6 +2680,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         directIntercept: msg.directIntercept !== undefined ? Boolean(msg.directIntercept) : settings.directIntercept,
         wideBuildChat: msg.wideBuildChat !== undefined ? Boolean(msg.wideBuildChat) : settings.wideBuildChat,
         bridgeChatUi: msg.bridgeChatUi !== undefined ? Boolean(msg.bridgeChatUi) : settings.bridgeChatUi,
+        notifyOnComplete: msg.notifyOnComplete !== undefined ? Boolean(msg.notifyOnComplete) : settings.notifyOnComplete,
         pinnedTabId: typeof msg.pinnedTabId === "number" ? msg.pinnedTabId : null,
         activeProvider: msg.activeProvider === "gemini" ? "gemini" : settings.activeProvider || "aistudio",
         defaultAccountEmail:

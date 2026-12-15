@@ -2685,6 +2685,7 @@ export class BridgeOrchestrator {
     let latestTokenCount = 0;
     let peakTokenCount = 0;
     let latestTokenText = "";
+    let lastFinalProse = "";
 
     try {
       if (shouldAutoCompactFirst) {
@@ -3039,6 +3040,7 @@ export class BridgeOrchestrator {
         }
 
         const cleanProse = stripMcpCallBlocks(assistantText);
+        if (cleanProse) lastFinalProse = cleanProse;
         let isFinalRound = calls.length === 0 || run.cancelled;
 
         // Auto-heal MCP tool amnesia (e.g. after AI Studio server-side context compression or in-place summary):
@@ -3372,6 +3374,7 @@ export class BridgeOrchestrator {
         if (!finalCleanProse) {
           finalCleanProse = `Reached the maximum tool-call round limit (${maxToolRounds} rounds). All ${totalToolSteps} prior tool results are saved in the worklog above — expand to inspect details, or increase "Max tool rounds" in Run settings to continue.`;
         }
+        lastFinalProse = finalCleanProse;
 
         const synthMsg = this.db.addMessage(conversationId, "assistant", finalCleanProse, {
           round: synthRound,
@@ -3405,6 +3408,21 @@ export class BridgeOrchestrator {
         tokenCount: latestTokenCount,
         tokenText: latestTokenText,
       });
+      if (!run.cancelled) {
+        this.sendToExtension({
+          type: "run_finished_notify",
+          conversationId,
+          title: conv?.title || "Gemini Bridge",
+          provider: convProvider,
+          targetTabId: run?.targetTabId || null,
+          aistudioUrl: conv?.aistudio_url || "",
+          ok: true,
+          error: null,
+          durationMs: totalElapsedMs,
+          steps: totalToolSteps,
+          preview: String(lastFinalProse || "").replace(/\s+/g, " ").trim().slice(0, 110),
+        });
+      }
       this._drainNextQueuedRun(conversationId);
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
@@ -3427,6 +3445,19 @@ export class BridgeOrchestrator {
           totalThoughts,
         });
         this.broadcastToClients({ type: "message_added", conversationId, message: errAssistantMsg });
+        this.sendToExtension({
+          type: "run_finished_notify",
+          conversationId,
+          title: conv?.title || "Gemini Bridge",
+          provider: convProvider,
+          targetTabId: run?.targetTabId || null,
+          aistudioUrl: conv?.aistudio_url || "",
+          ok: false,
+          error: errMsg,
+          durationMs: totalElapsedMs,
+          steps: totalToolSteps,
+          preview: String(errMsg || "").slice(0, 110),
+        });
       }
 
       this.broadcastToClients({ type: "run_finished", conversationId, error: errMsg });
