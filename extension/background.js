@@ -105,6 +105,7 @@ let settings = {
   wideBuildChat: true,
   bridgeChatUi: true,
   notifyOnComplete: true,
+  tabGroupMode: "group", // "group" | "window" | "none"
   pinnedTabId: null,
   activeProvider: "aistudio",
   defaultAccountEmail: "",
@@ -394,6 +395,8 @@ async function loadSettings() {
     "wideBuildChat",
     "bridgeChatUi",
     "notifyOnComplete",
+    "tabGroupMode",
+    "bridgeWindowId",
     "pinnedTabId",
     "activeProvider",
     "cachedAccountPrefix",
@@ -464,6 +467,8 @@ async function loadSettings() {
     wideBuildChat: stored.wideBuildChat !== false,
     bridgeChatUi: stored.bridgeChatUi !== false,
     notifyOnComplete: stored.notifyOnComplete !== false,
+    tabGroupMode:
+      stored.tabGroupMode === "window" || stored.tabGroupMode === "none" ? stored.tabGroupMode : "group",
     pinnedTabId: typeof stored.pinnedTabId === "number" ? stored.pinnedTabId : null,
     activeProvider: stored.activeProvider === "gemini" ? "gemini" : "aistudio",
     defaultAccountEmail: typeof stored.defaultAccountEmail === "string" ? stored.defaultAccountEmail : "",
@@ -1325,14 +1330,89 @@ function defaultHomeUrlForProvider(provider, mode = "chat", accountEmail = "", e
   return `${AISTUDIO_ORIGIN}${prefix}${route}`;
 }
 
-async function ensureBridgeTabGroup(tabId) {
+let bridgeWindowId = null;
+
+function normalizeTabGroupMode(val) {
+  return val === "window" || val === "none" ? val : "group";
+}
+
+async function resolveOpenBridgeWindowId() {
+  if (typeof bridgeWindowId === "number") {
+    try {
+      const win = await chrome.windows.get(bridgeWindowId);
+      if (win && win.id) return win.id;
+    } catch (_) {}
+    bridgeWindowId = null;
+  }
+  try {
+    const stored = await chrome.storage.local.get(["bridgeWindowId"]);
+    if (typeof stored?.bridgeWindowId === "number") {
+      const win = await chrome.windows.get(stored.bridgeWindowId);
+      if (win && win.id) {
+        bridgeWindowId = win.id;
+        return win.id;
+      }
+    }
+  } catch (_) {}
+  return null;
+}
+
+if (chrome.windows?.onRemoved) {
+  chrome.windows.onRemoved.addListener((winId) => {
+    if (winId === bridgeWindowId) {
+      bridgeWindowId = null;
+      chrome.storage.local.set({ bridgeWindowId: null }).catch(() => {});
+    }
+  });
+}
+
+async function ensureBridgeTabGroup(tabId, defaultCollapsed = true) {
   if (!tabId) return;
   try {
-    // Disable Chrome memory-saver / freeze discarding on Bridge worker tabs.
-    // Do NOT auto-create "Bridge" tab groups: Chrome auto-saves closed groups and MV3 cannot reopen them,
-    // which previously caused duplicate "Bridge" saved groups on every Chrome restart.
+    // Always disable Chrome memory-saver / freeze discarding on Bridge worker tabs.
     if (typeof chrome.tabs.update === "function") {
       await chrome.tabs.update(tabId, { autoDiscardable: false }).catch(() => {});
+    }
+    const mode = normalizeTabGroupMode(settings.tabGroupMode);
+    if (mode === "none") return;
+
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (!tab || tab.pinned) return;
+
+    if (mode === "window") {
+      const targetWinId = await resolveOpenBridgeWindowId();
+      if (targetWinId && tab.windowId !== targetWinId && !tab.active) {
+        await chrome.tabs.move(tabId, { windowId: targetWinId, index: -1 }).catch(() => {});
+      }
+      return;
+    }
+
+    // mode === "group": shared collapsed "Bridge" tab group pinned right after pinned tabs
+    if (!chrome.tabGroups || typeof chrome.tabs.group !== "function") return;
+    const pinnedTabs = await chrome.tabs.query({ windowId: tab.windowId, pinned: true }).catch(() => []);
+    const topIndex = Array.isArray(pinnedTabs) ? pinnedTabs.length : 0;
+
+    const existingGroups = await chrome.tabGroups.query({ title: "Bridge", windowId: tab.windowId }).catch(() => []);
+    const targetGroup = existingGroups && existingGroups.length > 0 ? existingGroups[0] : null;
+    let groupId = targetGroup ? targetGroup.id : null;
+    if (targetGroup) {
+      if (tab.groupId !== targetGroup.id) {
+        await chrome.tabs.group({ groupId: targetGroup.id, tabIds: [tabId] });
+      }
+      if (defaultCollapsed && !tab.active && !targetGroup.collapsed) {
+        await chrome.tabGroups.update(targetGroup.id, { collapsed: true }).catch(() => {});
+      }
+    } else {
+      groupId = await chrome.tabs.group({ tabIds: [tabId] });
+      await chrome.tabGroups.update(groupId, {
+        title: "Bridge",
+        color: "blue",
+        collapsed: Boolean(defaultCollapsed && !tab.active),
+      });
+    }
+
+    if (groupId !== null && typeof chrome.tabGroups.move === "function") {
+      await chrome.tabGroups.move(groupId, { index: topIndex }).catch(() => {});
     }
   } catch (_) {}
 }
@@ -1403,13 +1483,29 @@ async function ensureTargetTabId(provider, initialUrlIfMissing = null) {
   }
 
   const urlToOpen = initialUrlIfMissing || defaultHomeUrlForProvider(prov, prov === "gemini" ? "chat" : "apps");
-  const created = await chrome.tabs.create({ url: urlToOpen, active: false });
-  if (created.id) {
+  let created = null;
+  if (normalizeTabGroupMode(settings.tabGroupMode) === "window" && chrome.windows?.create) {
+    const existingWinId = await resolveOpenBridgeWindowId();
+    if (existingWinId) {
+      created = await chrome.tabs.create({ windowId: existingWinId, url: urlToOpen, active: false });
+    } else {
+      const win = await chrome.windows.create({ url: urlToOpen, focused: false, type: "normal" }).catch(() => null);
+      if (win && win.id) {
+        bridgeWindowId = win.id;
+        chrome.storage.local.set({ bridgeWindowId: win.id }).catch(() => {});
+        created = Array.isArray(win.tabs) && win.tabs[0] ? win.tabs[0] : null;
+      }
+    }
+  }
+  if (!created) {
+    created = await chrome.tabs.create({ url: urlToOpen, active: false });
+  }
+  if (created?.id) {
     dedicatedTabIds[prov] = created.id;
     persistDedicatedTabIds();
     await ensureBridgeTabGroup(created.id, true);
   }
-  return created.id || null;
+  return created?.id || null;
 }
 
 async function navigateTabAndWaitReady(targetUrl, providerHint = null, maxWaitMs = 32000, explicitTabId = null) {
@@ -2671,6 +2767,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if (msg.type === "content_set_tab_group_mode") {
+    (async () => {
+      settings.tabGroupMode = normalizeTabGroupMode(msg.mode);
+      await chrome.storage.local.set({ tabGroupMode: settings.tabGroupMode });
+      sendResponse({ ok: true, tabGroupMode: settings.tabGroupMode });
+    })();
+    return true;
+  }
+
   if (msg.type === "popup_save_settings") {
     (async () => {
       const next = {
@@ -2681,6 +2786,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         wideBuildChat: msg.wideBuildChat !== undefined ? Boolean(msg.wideBuildChat) : settings.wideBuildChat,
         bridgeChatUi: msg.bridgeChatUi !== undefined ? Boolean(msg.bridgeChatUi) : settings.bridgeChatUi,
         notifyOnComplete: msg.notifyOnComplete !== undefined ? Boolean(msg.notifyOnComplete) : settings.notifyOnComplete,
+        tabGroupMode:
+          msg.tabGroupMode !== undefined ? normalizeTabGroupMode(msg.tabGroupMode) : settings.tabGroupMode,
         pinnedTabId: typeof msg.pinnedTabId === "number" ? msg.pinnedTabId : null,
         activeProvider: msg.activeProvider === "gemini" ? "gemini" : settings.activeProvider || "aistudio",
         defaultAccountEmail:

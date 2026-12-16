@@ -34,6 +34,10 @@ const STATIC_I18N = {
   swBridgeChatUi: ["AI Studio：启用 Bridge UI 视图", "AI Studio: Bridge Chat UI (1:1 Web)"],
   swWideBuildChat: ["AI Studio Build：宽屏对话（隐藏预览）", "AI Studio Build: Wide Chat (hide Preview)"],
   swNotifyOnComplete: ["任务完成时发送桌面通知（仅最终回复）", "Desktop notification on task finish"],
+  lblTabGroupMode: ["远程会话标签页归类模式", "Remote Session Tab Grouping"],
+  optTabGroupShared: ["共享折叠 Bridge 标签组（默认）", "Shared collapsed \"Bridge\" tab group (default)"],
+  optTabGroupWindow: ["独立 Bridge 窗口", "Dedicated \"Bridge\" window"],
+  optTabGroupNone: ["不分组", "No grouping"],
   btnRunDraft: ["执行草稿 (MCP)", "Run Draft (MCP)"],
   btnCompact: ["压缩上下文", "Compact"],
   tipCompact: ["压缩当前 AI Studio 会话并在新标签页接续 (/compact)", "Compact current AI Studio conversation into a fresh window (/compact)"],
@@ -96,6 +100,7 @@ const directInterceptSwitch = document.getElementById("directIntercept");
 const bridgeChatUiSwitch = document.getElementById("bridgeChatUi");
 const wideBuildChatSwitch = document.getElementById("wideBuildChat");
 const notifyOnCompleteSwitch = document.getElementById("notifyOnComplete");
+const tabGroupModeSelect = document.getElementById("tabGroupMode");
 const saveBtn = document.getElementById("saveBtn");
 const openWebBtn = document.getElementById("openWebBtn");
 const runTabMcpBtn = document.getElementById("runTabMcpBtn");
@@ -1017,6 +1022,10 @@ function renderState(res) {
   setSwitchChecked(bridgeChatUiSwitch, settings.bridgeChatUi !== false);
   setSwitchChecked(wideBuildChatSwitch, settings.wideBuildChat !== false);
   setSwitchChecked(notifyOnCompleteSwitch, settings.notifyOnComplete !== false);
+  if (tabGroupModeSelect) {
+    tabGroupModeSelect.value =
+      settings.tabGroupMode === "window" || settings.tabGroupMode === "none" ? settings.tabGroupMode : "group";
+  }
 
   pinnedTabSelect.textContent = "";
   const autoOpt = document.createElement("option");
@@ -1103,6 +1112,11 @@ notifyOnCompleteSwitch?.addEventListener("click", () => {
   chrome.runtime.sendMessage({ type: "content_toggle_notify", enabled: next });
 });
 
+tabGroupModeSelect?.addEventListener("change", () => {
+  const next = tabGroupModeSelect.value || "group";
+  chrome.runtime.sendMessage({ type: "content_set_tab_group_mode", mode: next });
+});
+
 saveBtn.addEventListener("click", () => {
   const pinnedVal = pinnedTabSelect.value ? Number(pinnedTabSelect.value) : null;
   saveBtn.textContent = t("重连中…", "Reconnecting…");
@@ -1116,6 +1130,7 @@ saveBtn.addEventListener("click", () => {
       bridgeChatUi: isSwitchChecked(bridgeChatUiSwitch),
       wideBuildChat: isSwitchChecked(wideBuildChatSwitch),
       notifyOnComplete: isSwitchChecked(notifyOnCompleteSwitch),
+      tabGroupMode: tabGroupModeSelect ? tabGroupModeSelect.value || "group" : "group",
       pinnedTabId: pinnedVal,
     },
     () => {
