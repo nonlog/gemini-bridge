@@ -2465,6 +2465,21 @@ export class BridgeOrchestrator {
     this.broadcastToClients({ type: "conversation_updated", conversation: updatedConv });
 
     const afterTokens = Math.max(1200, Math.round(estimateTextTokens(summaryText) * 2.1));
+    if (convProvider === "aistudio" && newUrl && /\/apps\/[^/?#]+/i.test(newUrl)) {
+      const carryTitle = String(updatedConv?.title || conv?.title || "").trim();
+      if (carryTitle && !/^(?:new\s+chat|新对话|untitled(?:\s+prompt|\s+app)?|build)$/i.test(carryTitle)) {
+        this.sendControlCommand(
+          {
+            action: "rename_session",
+            provider: "aistudio",
+            url: newUrl,
+            title: carryTitle.slice(0, 48),
+            ...(typeof options.targetTabId === "number" ? { targetTabId: options.targetTabId } : {}),
+          },
+          8000
+        ).catch(() => {});
+      }
+    }
     const compactDurationMs = Date.now() - compactStartedAt;
     const compactMsg = this.db.addMessage(conversationId, "assistant", summaryText, {
       isCompaction: true,
@@ -2999,6 +3014,39 @@ export class BridgeOrchestrator {
         if (Object.keys(patch).length > 0) {
           conv = this.db.updateConversation(conversationId, patch);
           this.broadcastToClients({ type: "conversation_updated", conversation: conv });
+        }
+
+        // Auto-rename untitled AI Studio Build apps (/apps/<uuid>) right after Round 1 using the session's concise title
+        if (
+          round === startingRound &&
+          convProvider === "aistudio" &&
+          conv.aistudio_url &&
+          /\/apps\/[^/?#]+/i.test(conv.aistudio_url) &&
+          !isInPlaceSummarizePrompt
+        ) {
+          const cleanPageTitle = String(turnRes.title || "")
+            .replace(/\s*[-|·]\s*Google\s+(?:AI\s+Studio|Gemini).*$/i, "")
+            .replace(/\b(?:edit|more_vert|lock|share|check)\b/gi, "")
+            .replace(/\s+/g, " ")
+            .trim();
+          const pageNeedsRename =
+            !cleanPageTitle ||
+            /^(?:new\s+chat|untitled(?:\s+prompt|\s+app)?|google\s+ai\s+studio|ai\s+studio|build)$/i.test(
+              cleanPageTitle
+            );
+          const candidateTitle = String(conv.title || "").trim();
+          if (pageNeedsRename && candidateTitle && !isPlaceholderConvTitle(candidateTitle)) {
+            this.sendControlCommand(
+              {
+                action: "rename_session",
+                provider: "aistudio",
+                url: conv.aistudio_url,
+                title: candidateTitle.slice(0, 48),
+                ...(explicitTargetTabId ? { targetTabId: explicitTargetTabId } : {}),
+              },
+              8000
+            ).catch(() => {});
+          }
         }
 
         let calls = isInPlaceSummarizePrompt ? [] : parseMcpCallBlocks(assistantText);

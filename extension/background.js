@@ -1740,6 +1740,44 @@ async function handleControlCommand(msg) {
       return;
     }
 
+    if (action === "rename_session") {
+      const desiredTitle = String(msg.title || "").trim();
+      const targetUrl = String(msg.url || "");
+      let tabId = typeof msg.targetTabId === "number" ? msg.targetTabId : null;
+      if (!tabId && targetUrl) {
+        const key = canonicalSessionKeyBg(targetUrl);
+        if (key) {
+          const openTabs = await chrome.tabs.query({ url: ALL_PROVIDER_MATCHES }).catch(() => []);
+          const matched = openTabs.find((t) => t.id && canonicalSessionKeyBg(t.url) === key);
+          if (matched?.id) tabId = matched.id;
+        }
+      }
+      if (!tabId) {
+        tabId = pickUiTargetTab("aistudio")?.tabId || dedicatedTabIds.aistudio || null;
+      }
+      if (!tabId || !desiredTitle) {
+        sendToHub({
+          type: "control_result",
+          requestId,
+          ok: false,
+          error: !desiredTitle ? "Missing title" : "No AI Studio tab available",
+        });
+        return;
+      }
+      const renameRes = await sendToTabWithAutoInject(
+        tabId,
+        { type: "rename_session", title: desiredTitle, force: Boolean(msg.force) },
+        "aistudio"
+      );
+      sendToHub({
+        type: "control_result",
+        requestId,
+        ok: Boolean(renameRes?.ok),
+        ...renameRes,
+      });
+      return;
+    }
+
     if (action === "extract_session_history") {
       const targetUrl = String(msg.url || "");
       const extracted = await extractOfficialSessionHistory(
