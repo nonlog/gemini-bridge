@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { upgradeToWebSocket } from "./ws.mjs";
 import { BridgeDb, isConcreteAiStudioSessionUrl } from "./db.mjs";
 import { McpPool, importLocalMcpCredentials } from "./mcp-client.mjs";
+import { PushNotificationManager } from "./push.mjs";
 import {
   BridgeOrchestrator,
   DEFAULT_RECONNECT_GRACE_MS,
@@ -20,7 +21,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HUB_ROOT = path.resolve(__dirname, "..");
 const PUBLIC_DIR = path.join(HUB_ROOT, "public");
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(HUB_ROOT, "data"));
-export const HUB_VERSION = "3.13.10";
+export const HUB_VERSION = "3.13.11";
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -242,6 +243,7 @@ export async function createHubServer(options = {}) {
   }
 
   const db = new BridgeDb(dbPath);
+  const pushManager = new PushNotificationManager(path.dirname(dbPath));
   const mcpConfigs = options.mcpServers || db.seedDefaultMcpServers(defaultMcpSeeds);
   const mcpPool = new McpPool(mcpConfigs, tokenStoreFile);
 
@@ -257,6 +259,11 @@ export async function createHubServer(options = {}) {
   }
 
   function sendToExtension(payload) {
+    if (payload && payload.type === "run_finished_notify") {
+      try {
+        pushManager.notifyRunFinished(payload);
+      } catch (_) {}
+    }
     if (extensionConn && extensionConn.isOpen) {
       return extensionConn.sendJson(payload);
     }
@@ -548,6 +555,36 @@ export async function createHubServer(options = {}) {
           }
           broadcastToClients({ type: "hub_settings_updated", hubSettings });
           return sendJson(res, 200, { ok: true, hubSettings });
+        }
+
+        if (req.method === "GET" && pathname === "/api/push/vapid-public-key") {
+          return sendJson(res, 200, {
+            ok: true,
+            publicKey: pushManager.getPublicKey(),
+            subscriptionCount: pushManager.getSubscriptionCount(),
+          });
+        }
+
+        if (req.method === "POST" && pathname === "/api/push/subscribe") {
+          const body = await readJsonBody(req);
+          const result = pushManager.subscribe(body?.subscription || body, req.headers["user-agent"] || "");
+          return sendJson(res, 200, result);
+        }
+
+        if (req.method === "POST" && pathname === "/api/push/unsubscribe") {
+          const body = await readJsonBody(req);
+          const result = pushManager.unsubscribe(body?.endpoint || "");
+          return sendJson(res, 200, result);
+        }
+
+        if (req.method === "POST" && pathname === "/api/push/test") {
+          const stats = await pushManager.sendToAll({
+            title: "Gemini Bridge",
+            body: "Push notifications are active on this device.",
+            tag: "gemini-bridge-test",
+            url: "/",
+          });
+          return sendJson(res, 200, { ok: true, ...stats });
         }
 
         if (req.method === "GET" && pathname === "/api/mentions") {
@@ -1034,11 +1071,15 @@ export async function createHubServer(options = {}) {
         return;
       }
       const ext = path.extname(safeFile).toLowerCase();
-      res.writeHead(200, {
+      const headers = {
         "Content-Type": MIME_TYPES[ext] || "application/octet-stream",
         "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
         "CDN-Cache-Control": "no-store",
-      });
+      };
+      if (relPath === "sw.js") {
+        headers["Service-Worker-Allowed"] = "/";
+      }
+      res.writeHead(200, headers);
       fs.createReadStream(safeFile).pipe(res);
     } catch (err) {
       sendJson(res, 500, { ok: false, error: err instanceof Error ? err.message : String(err) });

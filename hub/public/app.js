@@ -4838,6 +4838,121 @@
     );
   });
 
+  // --- PWA Web Push Completion Notifications ---
+  const swPushNotify = document.getElementById("swPushNotify");
+  const pushNotifySub = document.getElementById("pushNotifySub");
+  const testPushNotifyBtn = document.getElementById("testPushNotifyBtn");
+  let pushSwReg = null;
+
+  function urlBase64ToUint8Array(base64String) {
+    const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+    const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+    const rawData = atob(base64);
+    const out = new Uint8Array(rawData.length);
+    for (let i = 0; i < rawData.length; i++) out[i] = rawData.charCodeAt(i);
+    return out;
+  }
+
+  function updatePushUiState(subscribed, statusText = "") {
+    if (swPushNotify) swPushNotify.setAttribute("aria-checked", subscribed ? "true" : "false");
+    if (testPushNotifyBtn) testPushNotifyBtn.hidden = !subscribed;
+    if (pushNotifySub && statusText) pushNotifySub.textContent = statusText;
+  }
+
+  async function initPushNotifications() {
+    if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
+      updatePushUiState(false, "Push notifications are not supported in this browser");
+      return;
+    }
+    try {
+      pushSwReg = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
+      navigator.serviceWorker.addEventListener("message", (event) => {
+        const msg = event?.data;
+        if (msg && msg.type === "open_conversation" && msg.conversationId) {
+          selectConversation(msg.conversationId).catch(() => {});
+        }
+      });
+      const existing = await pushSwReg.pushManager.getSubscription();
+      if (existing) {
+        updatePushUiState(true, "Push alerts enabled on this device");
+        // Ensure server has latest subscription (e.g. after server restart/migration)
+        api("/api/push/subscribe", {
+          method: "POST",
+          body: JSON.stringify({ subscription: existing.toJSON() }),
+        }).catch(() => {});
+      } else if (Notification.permission === "denied") {
+        updatePushUiState(false, "Blocked in browser settings — allow notifications to enable");
+      } else {
+        updatePushUiState(false, "Web Push alerts when a run finishes (works in background PWA)");
+      }
+    } catch (err) {
+      updatePushUiState(false, `Push init failed: ${err?.message || err}`);
+    }
+  }
+
+  swPushNotify?.addEventListener("click", async () => {
+    if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
+      showToast("Push notifications require HTTPS + a modern browser/PWA.", 3200);
+      return;
+    }
+    const isCurrentlyOn = swPushNotify.getAttribute("aria-checked") === "true";
+    try {
+      if (!pushSwReg) {
+        pushSwReg = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
+      }
+      await navigator.serviceWorker.ready;
+
+      if (isCurrentlyOn) {
+        const existing = await pushSwReg.pushManager.getSubscription();
+        if (existing) {
+          const endpoint = existing.endpoint;
+          await existing.unsubscribe();
+          await api("/api/push/unsubscribe", {
+            method: "POST",
+            body: JSON.stringify({ endpoint }),
+          }).catch(() => {});
+        }
+        updatePushUiState(false, "Web Push alerts disabled on this device");
+        showToast("Completion notifications: OFF", 2200);
+        return;
+      }
+
+      const perm = await Notification.requestPermission();
+      if (perm !== "granted") {
+        updatePushUiState(false, "Notification permission denied");
+        showToast("Notification permission was not granted.", 2800);
+        return;
+      }
+
+      const keyRes = await api("/api/push/vapid-public-key");
+      const appServerKey = urlBase64ToUint8Array(keyRes.publicKey);
+      let sub = await pushSwReg.pushManager.getSubscription();
+      if (!sub) {
+        sub = await pushSwReg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: appServerKey,
+        });
+      }
+      await api("/api/push/subscribe", {
+        method: "POST",
+        body: JSON.stringify({ subscription: sub.toJSON() }),
+      });
+      updatePushUiState(true, "Push alerts enabled on this device");
+      showToast("Completion notifications: ON", 2400);
+    } catch (err) {
+      showToast(`Push toggle failed: ${err?.message || err}`, 3400);
+    }
+  });
+
+  testPushNotifyBtn?.addEventListener("click", async () => {
+    try {
+      const res = await api("/api/push/test", { method: "POST", body: "{}" });
+      showToast(`Test push sent (${res.sent || 0} device${res.sent === 1 ? "" : "s"})`, 2400);
+    } catch (err) {
+      showToast(`Test push failed: ${err?.message || err}`, 3200);
+    }
+  });
+
   swGeminiPreferNative?.addEventListener("click", () => {
     const next = swGeminiPreferNative.getAttribute("aria-checked") !== "true";
     saveHubSettingsPatch(
@@ -5897,9 +6012,16 @@
       console.error("[Gemini Bridge] renderStudioChromeAndSettings failed:", uiErr);
     }
     connectWs();
+    initPushNotifications();
 
-    if (conversations.length > 0) {
-      await selectConversation(conversations[0].id).catch((selErr) => {
+    const deepConvId = new URLSearchParams(window.location.search).get("conv");
+    const initialConvId =
+      deepConvId && conversations.some((c) => c.id === deepConvId)
+        ? deepConvId
+        : conversations[0]?.id || null;
+
+    if (initialConvId) {
+      await selectConversation(initialConvId).catch((selErr) => {
         console.error("[Gemini Bridge] selectConversation failed:", selErr);
         renderMessages();
       });
