@@ -4532,7 +4532,7 @@
         display: block !important;
         width: 100% !important;
         align-self: flex-start !important;
-        min-height: 26px;
+        min-height: 36px;
         max-height: 220px;
         margin: 0 !important;
         border: none !important;
@@ -7761,8 +7761,9 @@
       const rawVal = String(el.value || "");
       const cs = window.getComputedStyle(el);
       const padY = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+      const borderY = (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
       const lh = parseFloat(cs.lineHeight) || Math.round((parseFloat(cs.fontSize) || 14) * 1.5);
-      const singleLineH = Math.max(26, Math.ceil(lh + padY));
+      const singleLineH = Math.max(36, Math.ceil(lh + padY + borderY + 6));
       if (!rawVal) {
         el.style.height = `${singleLineH}px`;
         el.style.overflowY = "hidden";
