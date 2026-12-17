@@ -4,15 +4,15 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
   <meta id="metaThemeColor" name="theme-color" content="#ffffff" />
-  <link rel="icon" href="/icon-192.png?v=3.13.11" sizes="192x192" type="image/png" />
-  <link rel="icon" href="/icon.svg?v=3.13.11" type="image/svg+xml" />
-  <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=3.13.11" />
-  <link rel="manifest" href="/manifest.webmanifest?v=3.13.11" />
+  <link rel="icon" href="/icon-192.png?v=3.13.12" sizes="192x192" type="image/png" />
+  <link rel="icon" href="/icon.svg?v=3.13.12" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=3.13.12" />
+  <link rel="manifest" href="/manifest.webmanifest?v=3.13.12" />
   <title>Gemini Bridge</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Google+Sans+Text:wght@400;500&family=Inter:wght@400;500;600&family=Inter+Tight:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=3.13.11" />
+  <link rel="stylesheet" href="/styles.css?v=3.13.12" />
 </head>
 <body>
   <!-- Shared Gemini Brand Gradient SVG Defs -->
@@ -33,7 +33,7 @@
     <aside class="left-rail" aria-label="Navigation">
       <div class="rail-header">
         <div class="studio-wordmark">
-          <img class="brand-logo-img" src="/icon-192.png?v=3.13.11" alt="" width="22" height="22" />
+          <img class="brand-logo-img" src="/icon-192.png?v=3.13.12" alt="" width="22" height="22" />
           <span class="google-g">Gemini</span>
           <span id="brandSubTitle" class="studio-sub">Bridge</span>
         </div>
@@ -660,7 +660,24 @@
     </div>
   </div>
 
+  <div id="imageLightbox" class="image-lightbox" hidden role="dialog" aria-modal="true" aria-label="Image preview">
+    <div class="image-lightbox-bar">
+      <span id="imageLightboxTitle" class="image-lightbox-title"></span>
+      <div class="image-lightbox-actions">
+        <a id="imageLightboxDownload" class="image-lightbox-btn" download title="Download image" aria-label="Download image">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        </a>
+        <button id="imageLightboxClose" class="image-lightbox-btn" type="button" title="Close" aria-label="Close image preview">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+    </div>
+    <div id="imageLightboxStage" class="image-lightbox-stage">
+      <img id="imageLightboxImg" class="image-lightbox-img" src="" alt="" />
+    </div>
+  </div>
+
   <div id="studioToast" class="studio-toast"></div>
-  <script type="module" src="/app.js?v=3.13.11"></script>
+  <script type="module" src="/app.js?v=3.13.12"></script>
 </body>
 </html>

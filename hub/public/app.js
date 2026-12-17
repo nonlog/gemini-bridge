@@ -3651,10 +3651,85 @@
     }
   }, 1000);
 
+  // --- In-App Image Lightbox (prevents standalone PWA from navigating away to raw image URL) ---
+  const imageLightbox = document.getElementById("imageLightbox");
+  const imageLightboxImg = document.getElementById("imageLightboxImg");
+  const imageLightboxTitle = document.getElementById("imageLightboxTitle");
+  const imageLightboxDownload = document.getElementById("imageLightboxDownload");
+  const imageLightboxClose = document.getElementById("imageLightboxClose");
+  const imageLightboxStage = document.getElementById("imageLightboxStage");
+  let lightboxOpen = false;
+  let lightboxPushedHistory = false;
+
+  function openImageLightbox(src, title = "Image") {
+    if (!imageLightbox || !imageLightboxImg || !src) return;
+    imageLightboxImg.src = src;
+    imageLightboxImg.alt = title || "Image";
+    if (imageLightboxTitle) imageLightboxTitle.textContent = title || "Image";
+    if (imageLightboxDownload) {
+      imageLightboxDownload.href = src;
+      imageLightboxDownload.setAttribute("download", title && title !== "Image" ? title : "image.png");
+    }
+    imageLightbox.hidden = false;
+    lightboxOpen = true;
+    try {
+      window.history.pushState({ ...(window.history.state || {}), __gbLightbox: true }, "");
+      lightboxPushedHistory = true;
+    } catch (_) {
+      lightboxPushedHistory = false;
+    }
+  }
+
+  function closeImageLightbox(fromPopState = false) {
+    if (!lightboxOpen || !imageLightbox) return;
+    lightboxOpen = false;
+    imageLightbox.hidden = true;
+    if (imageLightboxImg) imageLightboxImg.src = "";
+    if (!fromPopState && lightboxPushedHistory) {
+      lightboxPushedHistory = false;
+      try {
+        if (window.history.state?.__gbLightbox) window.history.back();
+      } catch (_) {}
+    } else {
+      lightboxPushedHistory = false;
+    }
+  }
+
+  imageLightboxClose?.addEventListener("click", () => closeImageLightbox(false));
+  imageLightboxStage?.addEventListener("click", (ev) => {
+    if (ev.target === imageLightboxStage) closeImageLightbox(false);
+  });
+  window.addEventListener("popstate", () => {
+    if (lightboxOpen) closeImageLightbox(true);
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && lightboxOpen) {
+      ev.preventDefault();
+      closeImageLightbox(false);
+    }
+  });
+
   // --- Event Delegation on Chat Stream ---
   chatColumn.addEventListener("click", (ev) => {
     const target = ev.target instanceof Element ? ev.target : null;
     if (!target) return;
+
+    const attImgLink = target.closest("a.user-att-img-link");
+    if (attImgLink) {
+      ev.preventDefault();
+      const imgEl = attImgLink.querySelector("img");
+      const src = attImgLink.getAttribute("href") || imgEl?.getAttribute("src") || "";
+      const title = attImgLink.getAttribute("title") || imgEl?.getAttribute("alt") || "Image";
+      if (src) openImageLightbox(src, title);
+      return;
+    }
+
+    const mdImg = target.closest(".turn-md img");
+    if (mdImg && mdImg.getAttribute("src")) {
+      ev.preventDefault();
+      openImageLightbox(mdImg.getAttribute("src"), mdImg.getAttribute("alt") || "Image");
+      return;
+    }
 
     const toggleBtn = target.closest("[data-toggle-expand]");
     if (toggleBtn) {
@@ -4385,12 +4460,19 @@
   });
 
   attachmentStrip?.addEventListener("click", (ev) => {
-    const btn = ev.target instanceof Element ? ev.target.closest("[data-remove-att]") : null;
-    if (!btn) return;
-    const id = btn.getAttribute("data-remove-att");
-    pendingAttachments = pendingAttachments.filter((a) => a.id !== id);
-    renderAttachmentStrip();
-    renderStudioChromeAndSettings();
+    const target = ev.target instanceof Element ? ev.target : null;
+    const btn = target?.closest("[data-remove-att]") || null;
+    if (btn) {
+      const id = btn.getAttribute("data-remove-att");
+      pendingAttachments = pendingAttachments.filter((a) => a.id !== id);
+      renderAttachmentStrip();
+      renderStudioChromeAndSettings();
+      return;
+    }
+    const thumb = target?.closest("img.att-chip-thumb");
+    if (thumb && thumb.getAttribute("src")) {
+      openImageLightbox(thumb.getAttribute("src"), thumb.getAttribute("alt") || "Image");
+    }
   });
 
   // Drag & Drop Images / Files onto Composer Box
