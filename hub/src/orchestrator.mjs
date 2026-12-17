@@ -1292,6 +1292,8 @@ export class BridgeOrchestrator {
     this.pendingRequests = new Map();
     this.pendingControls = new Map();
     this.activeRuns = new Map(); // Map<conversationId, runState> — true multi-session concurrent runs!
+    this.conversationTabIds = new Map(); // Map<conversationId, chromeTabId> — isolated per-conversation worker tabs
+    this._tabAcquireLock = Promise.resolve();
     this.pendingSteers = []; // Array<{ id, conversationId, text, attachments, attachmentMetas, createdAt }>
     this.pendingQueue = [];  // Array<{ id, conversationId, text, attachments, attachmentMetas, createdAt }>
     this.restoredCheckpoint = null;
@@ -1335,19 +1337,15 @@ export class BridgeOrchestrator {
     return conversationId ? this.activeRuns.get(conversationId) || null : null;
   }
 
-  _getConflictingActiveRun(conversationId, provider = null, targetTabId = null) {
+  _getConflictingActiveRun(conversationId, _provider = null, targetTabId = null) {
     if (conversationId && this.activeRuns.has(conversationId)) {
       return this.activeRuns.get(conversationId);
     }
-    const conv = conversationId ? this.db.getConversation?.(conversationId) : null;
-    const effProvider = provider || (conv?.provider === "gemini" ? "gemini" : "aistudio");
-    for (const r of this.activeRuns.values()) {
-      const rProv = r.provider === "gemini" ? "gemini" : "aistudio";
-      if (rProv !== effProvider) continue;
-      // Distinct explicit browser tabs (e.g. native tab runs) may run concurrently;
-      // shared-tab PWA/Hub runs (targetTabId == null) MUST serialize per provider to prevent URL/prompt cross-talk!
-      if (!targetTabId || !r.targetTabId || r.targetTabId === targetTabId) {
-        return r;
+    if (typeof targetTabId === "number") {
+      for (const r of this.activeRuns.values()) {
+        if (typeof r.targetTabId === "number" && r.targetTabId === targetTabId) {
+          return r;
+        }
       }
     }
     return null;
@@ -2241,50 +2239,99 @@ export class BridgeOrchestrator {
     throw new Error("Auto-heal exhausted maximum attempts.");
   }
 
-  async _alignTabForConversation(conv, options = {}, hubSettings = {}) {
-    if (options.fromNativeTab) return;
+  async _alignTabForConversation(conv, options = {}, hubSettings = {}, run = null) {
+    if (options.fromNativeTab) return typeof options.targetTabId === "number" ? options.targetTabId : null;
+    const prevLock = this._tabAcquireLock || Promise.resolve();
+    let releaseLock = null;
+    this._tabAcquireLock = new Promise((r) => {
+      releaseLock = r;
+    });
+    await prevLock;
+    try {
+      return await this._alignTabForConversationInner(conv, options, hubSettings, run);
+    } finally {
+      if (releaseLock) releaseLock();
+    }
+  }
+
+  async _alignTabForConversationInner(conv, options = {}, hubSettings = {}, run = null) {
+    if (options.fromNativeTab) return typeof options.targetTabId === "number" ? options.targetTabId : null;
     if (this.inFlightNavPromise) {
       await this.inFlightNavPromise;
     }
     const ext = this.getExtensionState();
-    if (!ext || !ext.connected) return;
+    if (!ext || !ext.connected) return null;
 
     const desiredProvider = conv.provider === "gemini" ? "gemini" : "aistudio";
     const provState = ext.providers?.[desiredProvider] || (ext.provider === desiredProvider ? ext : null);
+    const desiredMode =
+      desiredProvider === "gemini"
+        ? "chat"
+        : conv.mode === "chat" || conv.mode === "apps"
+        ? conv.mode
+        : provState?.mode === "chat" || provState?.mode === "apps"
+        ? provState.mode
+        : "apps";
+    const preferredEmail = String(
+      hubSettings?.defaultAccountByProvider?.[desiredProvider] || hubSettings?.defaultAccountEmail || ""
+    )
+      .trim()
+      .toLowerCase();
+
+    // True multi-tab isolation: ask extension to acquire an idle or newly-created worker tab for this conversation,
+    // excluding all tabIds currently occupied by OTHER concurrent active runs!
+    const excludeTabIds = Array.from(this.activeRuns.values())
+      .filter((r) => r && r.conversationId !== conv.id && typeof r.targetTabId === "number")
+      .map((r) => r.targetTabId);
+    const preferredTabId =
+      (run && typeof run.targetTabId === "number" ? run.targetTabId : null) ||
+      this.conversationTabIds.get(conv.id) ||
+      null;
+    const concreteUrl = conv.aistudio_url && isConcreteAiStudioSessionUrl(conv.aistudio_url) ? conv.aistudio_url : "";
+    try {
+      const acquired = await this.sendControlCommand(
+        {
+          action: "acquire_worker_tab",
+          provider: desiredProvider,
+          targetMode: desiredMode,
+          url: concreteUrl || undefined,
+          accountEmail: preferredEmail || undefined,
+          preferredTabId: preferredTabId && !excludeTabIds.includes(preferredTabId) ? preferredTabId : undefined,
+          excludeTabIds,
+        },
+        28000
+      );
+      if (acquired && acquired.ok && typeof acquired.tabId === "number") {
+        if (run) run.targetTabId = acquired.tabId;
+        this.conversationTabIds.set(conv.id, acquired.tabId);
+        this._saveRunCheckpoint();
+        return acquired.tabId;
+      }
+    } catch (_) {
+      // Fall back cleanly to legacy single-tab alignment if extension hasn't been reloaded yet (or in unit test mocks)
+    }
+
     const currentProvUrl = provState?.url || (ext.provider === desiredProvider ? ext.url : "") || "";
 
-    if (conv.aistudio_url && isConcreteAiStudioSessionUrl(conv.aistudio_url)) {
-      const targetNorm = normalizeAiStudioUrl(conv.aistudio_url);
+    if (concreteUrl) {
+      const targetNorm = normalizeAiStudioUrl(concreteUrl);
       const currentNorm = normalizeAiStudioUrl(currentProvUrl);
       if (targetNorm && (targetNorm !== currentNorm || ext.provider !== desiredProvider || !provState?.ready)) {
         await this.sendControlCommand(
-          { action: "navigate_url", provider: desiredProvider, url: conv.aistudio_url },
+          { action: "navigate_url", provider: desiredProvider, url: concreteUrl },
           24000
         );
       }
-      return;
+      return null;
     }
 
     if (!conv.aistudio_url) {
-      const desiredMode =
-        desiredProvider === "gemini"
-          ? "chat"
-          : conv.mode === "chat" || conv.mode === "apps"
-          ? conv.mode
-          : provState?.mode === "chat" || provState?.mode === "apps"
-          ? provState.mode
-          : "apps";
       const boundOther = currentProvUrl ? this.db.findConversationByAiStudioUrl(currentProvUrl) : null;
       const providerMismatch = ext.provider !== desiredProvider;
       const modeMismatch =
         desiredProvider === "aistudio" &&
         (desiredMode === "apps" || desiredMode === "chat") &&
         provState?.mode !== desiredMode;
-      const preferredEmail = String(
-        hubSettings?.defaultAccountByProvider?.[desiredProvider] || hubSettings?.defaultAccountEmail || ""
-      )
-        .trim()
-        .toLowerCase();
       const currentEmail = String(provState?.accountEmail || "").trim().toLowerCase();
       const accountMismatch = Boolean(preferredEmail && currentEmail && preferredEmail !== currentEmail);
       const tabOnExistingSession = Boolean(
@@ -2694,7 +2741,7 @@ export class BridgeOrchestrator {
       );
     const initialMaxRounds = resolveEffectiveMaxRounds(initialSettings);
 
-    const explicitTargetTabId =
+    let explicitTargetTabId =
       adoptedCheckpoint?.targetTabId ||
       (options.fromNativeTab && typeof options.targetTabId === "number" ? options.targetTabId : null);
 
@@ -2747,12 +2794,19 @@ export class BridgeOrchestrator {
       }
 
       if (!adoptedCheckpoint) {
-        await this._alignTabForConversation(conv, options, initialSettings);
+        const acquiredTabId = await this._alignTabForConversation(conv, options, initialSettings, run);
+        if (typeof acquiredTabId === "number") {
+          explicitTargetTabId = acquiredTabId;
+          run.targetTabId = acquiredTabId;
+        }
 
         const extNow = this.getExtensionState();
         const provNow = extNow?.providers?.[convProvider] || (extNow?.provider === convProvider ? extNow : null);
         const composerReady = Boolean(
-          options.fromNativeTab || provNow?.ready || (extNow?.provider === convProvider && extNow?.ready)
+          options.fromNativeTab ||
+            typeof explicitTargetTabId === "number" ||
+            provNow?.ready ||
+            (extNow?.provider === convProvider && extNow?.ready)
         );
         if (!extNow || (!composerReady && !run.reconnecting)) {
           throw new Error(

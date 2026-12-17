@@ -1906,6 +1906,85 @@ async function handleControlCommand(msg) {
       return;
     }
 
+    if (action === "acquire_worker_tab") {
+      const prov = msg.provider === "gemini" ? "gemini" : "aistudio";
+      const desiredMode = prov === "gemini" ? "chat" : msg.targetMode === "chat" ? "chat" : "apps";
+      const rawUrl = String(msg.url || "").trim();
+      const targetUrl =
+        rawUrl && detectProviderFromUrl(rawUrl) === prov
+          ? rawUrl
+          : defaultHomeUrlForProvider(prov, desiredMode, msg.accountEmail || "", msg.prefix || "");
+      const preferredTabId = typeof msg.preferredTabId === "number" ? msg.preferredTabId : null;
+      const excluded = new Set(
+        (Array.isArray(msg.excludeTabIds) ? msg.excludeTabIds : []).filter((id) => typeof id === "number")
+      );
+      for (const activeTid of activeTurnsByTab.keys()) {
+        if (typeof activeTid === "number" && activeTid !== preferredTabId) {
+          excluded.add(activeTid);
+        }
+      }
+
+      let chosenTabId = null;
+      if (typeof preferredTabId === "number" && !excluded.has(preferredTabId)) {
+        try {
+          const pref = await chrome.tabs.get(preferredTabId);
+          if (pref && pref.id && detectProviderFromUrl(pref.url || "") === prov) {
+            chosenTabId = pref.id;
+          }
+        } catch (_) {}
+      }
+
+      if (!chosenTabId) {
+        const provMatches = prov === "gemini" ? GEMINI_MATCHES : [STUDIO_MATCH];
+        const tabs = await chrome.tabs.query({ url: provMatches }).catch(() => []);
+        const targetKey = canonicalSessionKeyBg(targetUrl);
+        if (targetKey) {
+          const exact = tabs.find(
+            (t) => t.id && !excluded.has(t.id) && canonicalSessionKeyBg(t.url || "") === targetKey
+          );
+          if (exact?.id) chosenTabId = exact.id;
+        }
+        if (!chosenTabId) {
+          const dedId = dedicatedTabIds[prov];
+          const ded = dedId && !excluded.has(dedId) ? tabs.find((t) => t.id === dedId) : null;
+          const idle = ded || tabs.find((t) => t.id && !excluded.has(t.id));
+          if (idle?.id) chosenTabId = idle.id;
+        }
+      }
+
+      if (!chosenTabId) {
+        let created = null;
+        try {
+          const existingWins = await chrome.windows.getAll({ windowTypes: ["normal"] });
+          const targetWin = existingWins[0];
+          created = await chrome.tabs.create({
+            url: targetUrl,
+            active: false,
+            ...(targetWin?.id ? { windowId: targetWin.id } : {}),
+          });
+        } catch (_) {
+          created = await chrome.tabs.create({ url: targetUrl, active: false });
+        }
+        if (created?.id) {
+          chosenTabId = created.id;
+          await ensureBridgeTabGroup(created.id, true).catch(() => {});
+        }
+      }
+
+      const readyState = await navigateTabAndWaitReady(targetUrl, prov, 24000, chosenTabId);
+      const finalTabId = readyState?.tabId || chosenTabId;
+      sendToHub({
+        type: "control_result",
+        requestId,
+        ok: true,
+        tabId: finalTabId,
+        url: readyState?.url || targetUrl,
+        ready: Boolean(readyState?.ready),
+        state: buildStatusPayload("bridge_status"),
+      });
+      return;
+    }
+
     if (action === "navigate_url") {
       const rawUrl = String(msg.url || "");
       const urlProv = detectProviderFromUrl(rawUrl);
@@ -1913,11 +1992,13 @@ async function handleControlCommand(msg) {
         throw new Error("Invalid provider URL (expected aistudio.google.com or gemini.google.com)");
       }
       await setActiveProvider(urlProv);
-      await navigateTabAndWaitReady(rawUrl, urlProv, 19000);
+      const explicitTabId = typeof msg.targetTabId === "number" ? msg.targetTabId : null;
+      const navState = await navigateTabAndWaitReady(rawUrl, urlProv, 19000, explicitTabId);
       sendToHub({
         type: "control_result",
         requestId,
         ok: true,
+        tabId: navState?.tabId || explicitTabId || null,
         state: buildStatusPayload("bridge_status"),
       });
       return;
