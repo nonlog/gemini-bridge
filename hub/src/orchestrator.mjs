@@ -2776,11 +2776,11 @@ export class BridgeOrchestrator {
         `${hubSettings.systemInstructions || ""}||gemNat:${useGeminiNativeMcp}||disNat:${disabledNativeNames.join(",")}`
       );
 
-      // Support explicit /reinject [optional prompt] to force full MCP protocol + tool re-injection
+      // Support explicit /reinject (or /inject alias) [optional prompt] to force full MCP protocol + tool re-injection
       let forceReinjectTools = false;
-      if (/^\/reinject(?:\s|$)/i.test(effectiveUserPrompt)) {
+      if (/^\/(?:re)?inject(?:\s|$)/i.test(effectiveUserPrompt)) {
         forceReinjectTools = true;
-        effectiveUserPrompt = effectiveUserPrompt.replace(/^\/reinject\s*/i, "").trim() || "继续";
+        effectiveUserPrompt = effectiveUserPrompt.replace(/^\/(?:re)?inject\s*/i, "").trim() || "继续";
       }
       const isInPlaceSummarizePrompt =
         /\[Context Compaction\b|我们正在压缩当前会话|We are compacting this conversation|structured operational handoff summary/i.test(

@@ -4178,9 +4178,46 @@
     return Boolean(mentionPopover && !mentionPopover.hidden && mentionMatches.length > 0);
   }
 
+  const SLASH_COMMANDS = [
+    {
+      kind: "command",
+      handle: "reinject",
+      aliases: ["inject", "mcp"],
+      label: "[可选指令，默认继续]",
+      badge: "MCP",
+      description: "强制重新注入 MCP 协议与本地工具清单并继续执行",
+    },
+    {
+      kind: "command",
+      handle: "compact",
+      aliases: ["compress", "handoff"],
+      label: "[可选保留重点]",
+      badge: "Session",
+      description: "压缩当前上下文并自动无感交接到全新会话",
+    },
+    {
+      kind: "command",
+      handle: "new",
+      aliases: ["clear"],
+      label: "",
+      badge: "Action",
+      description: "新建一个空白对话",
+      action: () => createNewConversation(true),
+    },
+    {
+      kind: "command",
+      handle: "sync",
+      aliases: ["refresh"],
+      label: "",
+      badge: "Sync",
+      description: "从 AI Studio / Gemini 同步官方会话列表",
+      action: () => syncOfficialSessions(false),
+    },
+  ];
+
   function closeMentionPopover(suppressCurrent = false) {
     if (suppressCurrent && activeMentionAnchor) {
-      suppressedMentionAnchorKey = `${activeMentionAnchor.startOffset}:${activeMentionAnchor.query}`;
+      suppressedMentionAnchorKey = `${activeMentionAnchor.trigger || "@"}:${activeMentionAnchor.startOffset}:${activeMentionAnchor.query}`;
     }
     if (mentionPopover) mentionPopover.hidden = true;
     mentionMatches = [];
@@ -4206,12 +4243,41 @@
     if (node.nodeType !== Node.TEXT_NODE) return null;
 
     const before = String(node.nodeValue || "").slice(0, offset);
+
+    // 1. Slash command at the very start of the prompt (e.g. "/", "/re", "/comp")
+    const slashMatch = before.match(/^\s*\/([A-Za-z0-9_-]{0,30})$/);
+    if (slashMatch) {
+      // Ensure there is no prior text before this node inside promptTextarea
+      let hasPriorText = false;
+      let cur = node;
+      while (cur && cur !== promptTextarea) {
+        let prev = cur.previousSibling;
+        while (prev) {
+          if (String(prev.textContent || "").trim()) {
+            hasPriorText = true;
+            break;
+          }
+          prev = prev.previousSibling;
+        }
+        if (hasPriorText) break;
+        cur = cur.parentNode;
+      }
+      if (!hasPriorText) {
+        const query = slashMatch[1] || "";
+        const startOffset = offset - 1 - query.length;
+        if (startOffset >= 0) {
+          return { trigger: "/", node, startOffset, endOffset: offset, query };
+        }
+      }
+    }
+
+    // 2. @ Mention anywhere after whitespace/punctuation
     const m = before.match(/(?:^|[\s([{，。！？、；：])@([A-Za-z0-9_/-]{0,40})$/);
     if (!m) return null;
     const query = m[1] || "";
     const startOffset = offset - 1 - query.length;
     if (startOffset < 0) return null;
-    return { node, startOffset, endOffset: offset, query };
+    return { trigger: "@", node, startOffset, endOffset: offset, query };
   }
 
   function scoreMentionItem(item, q) {
@@ -4246,7 +4312,7 @@
       closeMentionPopover(false);
       return;
     }
-    const anchorKey = `${anchor.startOffset}:${anchor.query}`;
+    const anchorKey = `${anchor.trigger || "@"}:${anchor.startOffset}:${anchor.query}`;
     if (suppressedMentionAnchorKey && suppressedMentionAnchorKey === anchorKey) {
       return;
     }
@@ -4255,6 +4321,63 @@
     lastValidMentionAnchor = anchor;
 
     const q = anchor.query.toLowerCase();
+
+    if (anchor.trigger === "/") {
+      const filteredCmds = SLASH_COMMANDS.map((cmd) => {
+        if (!q) return { item: cmd, score: 10 };
+        const h = cmd.handle.toLowerCase();
+        const aliases = (cmd.aliases || []).map((a) => a.toLowerCase());
+        const d = (cmd.description || "").toLowerCase();
+        let score = 0;
+        if (h === q || aliases.includes(q)) score = 120;
+        else if (h.startsWith(q)) score = 100;
+        else if (aliases.some((a) => a.startsWith(q))) score = 90;
+        else if (h.includes(q) || aliases.some((a) => a.includes(q))) score = 70;
+        else if (d.includes(q)) score = 30;
+        return { item: cmd, score };
+      })
+        .filter((x) => x.score > 0)
+        .sort((a, b) => b.score - a.score);
+
+      mentionMatches = filteredCmds.map((x) => x.item);
+      if (mentionActiveIdx >= mentionMatches.length) mentionActiveIdx = 0;
+      if (mentionActiveIdx < 0) mentionActiveIdx = 0;
+
+      if (openPopoverKind) closeComposerPopover();
+
+      const listHtml =
+        mentionMatches.length === 0
+          ? `<div class="mention-empty">No matching command for "/${escapeHtml(anchor.query)}"</div>`
+          : mentionMatches
+              .map(
+                (it, idx) => `
+                  <button type="button" role="option" aria-selected="${idx === mentionActiveIdx ? "true" : "false"}" class="mention-item${idx === mentionActiveIdx ? " active" : ""}" data-mention-idx="${idx}">
+                    <span class="mention-icon is-skill">${SPARKLE_SVG}</span>
+                    <span class="mention-body">
+                      <span class="mention-title-row">
+                        <span class="mention-handle">/${escapeHtml(it.handle)}</span>
+                        ${it.label ? `<span class="mention-label">${escapeHtml(it.label)}</span>` : ""}
+                        <span class="mention-badge">${escapeHtml(it.badge || "Command")}</span>
+                      </span>
+                      ${it.description ? `<span class="mention-desc">${escapeHtml(it.description)}</span>` : ""}
+                    </span>
+                  </button>
+                `
+              )
+              .join("");
+
+      mentionPopover.innerHTML = `
+        <div class="mention-head">
+          <div class="mention-filter-tabs">
+            <span class="mention-filter-btn active" style="cursor:default">Commands</span>
+          </div>
+          <span class="mention-kbd-hint">↑↓ Navigate · ↵ Insert</span>
+        </div>
+        <div class="mention-list">${listHtml}</div>
+      `;
+      mentionPopover.hidden = false;
+      return;
+    }
     const catalog = getEffectiveMentionCatalog();
     const filtered = catalog
       .filter((it) => (mentionFilter === "all" ? true : it.kind === mentionFilter))
@@ -4338,7 +4461,16 @@
       range.setStart(anchor.node, s);
       range.setEnd(anchor.node, e);
       range.deleteContents();
-      const tokenNode = document.createTextNode(`@${item.handle} `);
+      if (anchor.trigger === "/" && typeof item.action === "function") {
+        setPromptText("");
+        lastValidMentionAnchor = null;
+        closeMentionPopover(false);
+        syncPromptEmptyState();
+        item.action();
+        return true;
+      }
+      const prefix = anchor.trigger === "/" ? "/" : "@";
+      const tokenNode = document.createTextNode(`${prefix}${item.handle} `);
       range.insertNode(tokenNode);
       range.setStartAfter(tokenNode);
       range.collapse(true);
