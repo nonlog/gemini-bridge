@@ -585,6 +585,8 @@ button, input, select, textarea {
   display: flex;
   align-items: center;
   gap: 6px;
+  text-decoration: none;
+  color: inherit;
 }
 
 .history-title {

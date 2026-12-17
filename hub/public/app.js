@@ -2485,13 +2485,14 @@
           : c.mode === "apps"
           ? `<span class="history-prov-badge">Build</span>`
           : `<span class="history-prov-badge">Chat</span>`;
+        const convHref = `/?conv=${encodeURIComponent(c.id)}`;
         html.push(`
           <div class="history-item ${activeCls}" data-conv-id="${escapeHtml(c.id)}">
-            <div class="history-main">
+            <a class="history-main" href="${convHref}">
               ${badgeHtml}
               <span class="history-title">${escapeHtml(c.title || "Untitled prompt")}</span>
               <span class="history-time">${escapeHtml(formatRelativeTime(c.updated_at))}</span>
-            </div>
+            </a>
             <div class="history-actions">
               <button type="button" class="mini-icon-btn" data-rename-conv="${escapeHtml(c.id)}" title="Rename">${EDIT_SVG}</button>
               <button type="button" class="mini-icon-btn" data-delete-conv="${escapeHtml(c.id)}" title="Delete">${TRASH_SVG}</button>
@@ -2540,9 +2541,18 @@
 
     const row = el.closest("[data-conv-id]");
     if (row) {
+      if (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey || ev.button !== 0) {
+        return;
+      }
+      if (el.closest("a.history-main")) {
+        ev.preventDefault();
+      }
       const id = row.getAttribute("data-conv-id");
       closeAllMobileDrawers();
       await selectConversation(id);
+      try {
+        window.history.replaceState(null, "", `/?conv=${encodeURIComponent(id)}`);
+      } catch (_) {}
     }
   });
 

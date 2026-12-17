@@ -3106,7 +3106,7 @@ export class BridgeOrchestrator {
           autoReinjectCountThisRun < 2 &&
           !isInPlaceSummarizePrompt &&
           bridgeServers.length > 0 &&
-          /(?:无法调用(?:外部|本地)(?:工具|命令)|断开[^\n。]{0,30}(?:本地|仓库|连接|桥接)|重新连接[^\n。]{0,30}(?:桥接|工作区|本地)|\/app\/applet|隔离的\s*Linux|没有[^\n。]{0,30}(?:MCP|桥接|外部工具|本地[^\n。]{0,12}文件|gemini-workspace|agentdock)|缺少[^\n。]{0,20}(?:MCP|桥接)|未注入[^\n。]{0,20}(?:MCP|工具)|桥接(?:调用)?协议[^\n。]{0,20}(?:清掉|丢失|缺失|没有)|重新注入[^\n。]{0,20}MCP|no\s+(?:mcp|external|local)\s+tools|cannot\s+call\s+(?:external|local)\s+(?:tools|commands)|disconnected\s+from\s+(?:local|workspace)|mcp\s+bridge\s+protocol\s+(?:missing|lost|not\s+available))/i.test(
+          /(?:无法调用(?:外部|本地)(?:工具|命令)|无法访问\s*(?:Windows|本地)|仅[有在]?[^\n。]{0,16}Linux\s*沙箱|丢失了?[^\n。]{0,30}(?:MCP|桥接|工具|gemini-workspace|executor)|重新(?:连接|挂载|注入)[^\n。]{0,30}(?:MCP|桥接|工作区|本地|工具|gemini-workspace|executor)|断开[^\n。]{0,30}(?:本地|仓库|连接|桥接)|\/app\/applet|隔离的\s*Linux|没有[^\n。]{0,30}(?:MCP|桥接|外部工具|本地[^\n。]{0,12}文件|gemini-workspace|agentdock)|缺少[^\n。]{0,20}(?:MCP|桥接)|未注入[^\n。]{0,20}(?:MCP|工具)|桥接(?:调用)?协议[^\n。]{0,20}(?:清掉|丢失|缺失|没有)|no\s+(?:mcp|external|local)\s+tools|lost\s+(?:the\s+)?(?:mcp|bridge|local|gemini-workspace|executor)\s+tools?|re-?(?:mount|attach|inject)\s+(?:the\s+)?(?:mcp|bridge|gemini-workspace)|cannot\s+call\s+(?:external|local)\s+(?:tools|commands)|disconnected\s+from\s+(?:local|workspace)|mcp\s+bridge\s+protocol\s+(?:missing|lost|not\s+available))/i.test(
             cleanProse
           );
         if (looksLikeToolAmnesia && round < maxToolRounds) {
