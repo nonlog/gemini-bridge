@@ -1335,6 +1335,28 @@ export class BridgeOrchestrator {
     return conversationId ? this.activeRuns.get(conversationId) || null : null;
   }
 
+  _getConflictingActiveRun(conversationId, provider = null, targetTabId = null) {
+    if (conversationId && this.activeRuns.has(conversationId)) {
+      return this.activeRuns.get(conversationId);
+    }
+    const conv = conversationId ? this.db.getConversation?.(conversationId) : null;
+    const effProvider = provider || (conv?.provider === "gemini" ? "gemini" : "aistudio");
+    for (const r of this.activeRuns.values()) {
+      const rProv = r.provider === "gemini" ? "gemini" : "aistudio";
+      if (rProv !== effProvider) continue;
+      // Distinct explicit browser tabs (e.g. native tab runs) may run concurrently;
+      // shared-tab PWA/Hub runs (targetTabId == null) MUST serialize per provider to prevent URL/prompt cross-talk!
+      if (!targetTabId || !r.targetTabId || r.targetTabId === targetTabId) {
+        return r;
+      }
+    }
+    return null;
+  }
+
+  getConflictingActiveRun(conversationId, targetTabId = null) {
+    return this._serializeRun(this._getConflictingActiveRun(conversationId, null, targetTabId));
+  }
+
   _getRunByRequestId(requestId) {
     if (!requestId) return null;
     for (const r of this.activeRuns.values()) {
@@ -1445,7 +1467,7 @@ export class BridgeOrchestrator {
     }
     this._saveRunCheckpoint();
     this.broadcastQueueUpdate();
-    if (!this.activeRuns.has(conversationId)) {
+    if (!this._getConflictingActiveRun(conversationId, null, item.targetTabId)) {
       this._drainNextQueuedRun(conversationId);
     }
     return {
@@ -1537,11 +1559,15 @@ export class BridgeOrchestrator {
     const ext = this.getExtensionState?.();
     if (!ext || !ext.connected) return;
     let pickIdx = -1;
-    if (preferredConvId && !this.activeRuns.has(preferredConvId)) {
-      pickIdx = this.pendingQueue.findIndex((q) => q && q.conversationId === preferredConvId);
+    if (preferredConvId) {
+      pickIdx = this.pendingQueue.findIndex(
+        (q) => q && q.conversationId === preferredConvId && !this._getConflictingActiveRun(q.conversationId, null, q.targetTabId)
+      );
     }
     if (pickIdx === -1) {
-      pickIdx = this.pendingQueue.findIndex((q) => q && q.conversationId && !this.activeRuns.has(q.conversationId));
+      pickIdx = this.pendingQueue.findIndex(
+        (q) => q && q.conversationId && !this._getConflictingActiveRun(q.conversationId, null, q.targetTabId)
+      );
     }
     if (pickIdx === -1) return;
     const [next] = this.pendingQueue.splice(pickIdx, 1);
@@ -1550,7 +1576,7 @@ export class BridgeOrchestrator {
     if (!next || !next.conversationId) return;
     setTimeout(() => {
       const extNow = this.getExtensionState?.();
-      if (this.activeRuns.has(next.conversationId) || !extNow || !extNow.connected) {
+      if (this._getConflictingActiveRun(next.conversationId, null, next.targetTabId) || !extNow || !extNow.connected) {
         this.pendingQueue.unshift(next);
         this._saveRunCheckpoint();
         this.broadcastQueueUpdate();
@@ -2981,7 +3007,12 @@ export class BridgeOrchestrator {
           patch.tools_signature = currentSig;
           markToolsInjectedAfterRound1 = false;
         }
-        if (turnRes.url && turnRes.url !== conv.aistudio_url) {
+        if (
+          turnRes.url &&
+          turnRes.url !== conv.aistudio_url &&
+          (!isConcreteAiStudioSessionUrl(conv.aistudio_url) ||
+            normalizeAiStudioUrl(turnRes.url) === normalizeAiStudioUrl(conv.aistudio_url))
+        ) {
           patch.aistudio_url = turnRes.url;
         }
         if (turnRes.model && turnRes.model !== conv.model) {

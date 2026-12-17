@@ -4739,8 +4739,10 @@
         showToast(
           res.mode === "steer"
             ? "Steered — will inject right after current tool step"
+            : res.queuedBehindOtherConv
+            ? "同平台另一会话正在运行，已自动排队（防止串台），完成后立即执行"
             : "Queued — will run automatically when current turn finishes",
-          2400
+          2800
         );
       }
       renderStudioChromeAndSettings();

@@ -21,7 +21,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HUB_ROOT = path.resolve(__dirname, "..");
 const PUBLIC_DIR = path.join(HUB_ROOT, "public");
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(HUB_ROOT, "data"));
-export const HUB_VERSION = "3.13.14";
+export const HUB_VERSION = "3.13.15";
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -967,8 +967,9 @@ export async function createHubServer(options = {}) {
             return sendJson(res, 400, { ok: false, error: "Prompt or attachment required" });
           }
 
-          const activeNow = orchestrator.getActiveRun(id);
-          if (activeNow && requestedMode === "normal") {
+          const activeSameConv = orchestrator.getActiveRun(id);
+          const activeConflict = activeSameConv || orchestrator.getConflictingActiveRun(id);
+          if (activeSameConv && requestedMode === "normal") {
             return sendJson(res, 409, { ok: false, error: "A run is already in progress for this conversation. Use Steer, Queue, or Run Now." });
           }
 
@@ -1008,19 +1009,33 @@ export async function createHubServer(options = {}) {
             });
           }
 
-          if (activeNow) {
-            const enqMode = requestedMode === "interrupt" ? "queue" : requestedMode;
+          if (activeConflict) {
+            const enqMode =
+              !activeSameConv && requestedMode === "normal"
+                ? "queue"
+                : requestedMode === "interrupt"
+                ? "queue"
+                : requestedMode;
             const enq = orchestrator.enqueueMidRunMessage(id, text, enqMode, {
               attachments: dispatchAttachments,
               attachmentMetas: storedAttachmentMetas,
             });
             if (requestedMode === "interrupt") {
-              orchestrator.interruptWithPendingItem(enq.id);
+              if (activeConflict.conversationId && activeConflict.conversationId !== id) {
+                orchestrator.cancelActiveRun(activeConflict.conversationId);
+              } else {
+                orchestrator.interruptWithPendingItem(enq.id);
+              }
               broadcastBridgeState();
               return sendJson(res, 202, { ok: true, interrupted: true, itemId: enq.id });
             }
             broadcastBridgeState();
-            return sendJson(res, 202, { ok: true, enqueued: true, ...enq });
+            return sendJson(res, 202, {
+              ok: true,
+              enqueued: true,
+              queuedBehindOtherConv: !activeSameConv,
+              ...enq,
+            });
           }
 
           orchestrator
