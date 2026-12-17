@@ -1480,6 +1480,13 @@
     return { enabled, total };
   }
 
+  function getActiveModel(prov = getActiveProvider()) {
+    const conv = conversations.find((c) => c.id === currentConvId);
+    if (conv && conv.model) return conv.model;
+    const ext = extensionState || {};
+    return ext.model || (prov === "gemini" ? "Gemini Pro" : "Gemini 4 Neon");
+  }
+
   // --- Upward-Anchored Composer Popovers ---
   function renderOpenComposerPopover() {
     if (!openPopoverKind) {
@@ -1490,7 +1497,7 @@
     const ext = extensionState || {};
     const prov = getActiveProvider();
     const mode = getActiveMode(prov);
-    const activeModel = ext.model || (prov === "gemini" ? "Gemini Pro" : "Gemini 4 Neon");
+    const activeModel = getActiveModel(prov);
 
     if (openPopoverKind === "model") {
       const models = getAvailableModelsList();
@@ -1655,12 +1662,24 @@
     if (modelBtn) {
       const m = modelBtn.getAttribute("data-pop-model");
       closeComposerPopover();
-      if (m && m !== extensionState.model) {
+      const currentModel = getActiveModel();
+      if (m && m !== currentModel) {
         const prov = getActiveProvider();
         const targetMode = getActiveMode(prov);
-        extensionState.model = m;
+        const conv = conversations.find((c) => c.id === currentConvId);
+        const prev = currentModel;
+        if (conv) conv.model = m;
+        else extensionState.model = m;
         renderStudioChromeAndSettings();
-        await invokeRemoteControl("model", { action: "select_model", provider: prov, targetMode, model: m }, `Model: ${m}`);
+        await invokeRemoteControl(
+          "model",
+          { action: "select_model", provider: prov, targetMode, model: m, ...(currentConvId ? { conversationId: currentConvId } : {}) },
+          `Model: ${m}`,
+          () => {
+            if (conv) conv.model = prev;
+            else extensionState.model = prev;
+          }
+        );
       }
       return;
     }
@@ -2010,7 +2029,7 @@
     const ext = extensionState || {};
     const prov = getActiveProvider();
     const mode = getActiveMode(prov);
-    const model = ext.model || (prov === "gemini" ? "Gemini Pro" : "Gemini 4 Neon");
+    const model = getActiveModel(prov);
     const subModes = normalizeSubModesForMode(mode, ext.availableSubModes, prov);
     const sub =
       mode === "apps" && prov === "aistudio"
@@ -2058,7 +2077,7 @@
     const activeMode = getActiveMode(activeProvider);
     const isBuildMode = activeProvider === "aistudio" && activeMode === "apps";
     const provLabel = activeProvider === "gemini" ? "Gemini Web" : "AI Studio";
-    const activeModel = ext.model || (activeProvider === "gemini" ? "Gemini Pro" : "Gemini 4 Neon");
+    const activeModel = getActiveModel(activeProvider);
     const offline = !ext.connected && !ext.reconnecting;
 
     // Top-left brand & document title: always "Gemini Bridge"
@@ -3582,7 +3601,7 @@
       const uiMode = getActiveMode(prov);
       const activeMode = prov === "gemini" ? "Gemini Web Chat" : uiMode === "chat" ? "Playground" : "Build (Apps)";
       const isBuildMode = prov === "aistudio" && uiMode === "apps";
-      const activeModel = extensionState.model || (prov === "gemini" ? "Gemini Pro" : "Gemini 4 Neon");
+      const activeModel = getActiveModel(prov);
       const { enabled } = countEnabledMcpTools();
 
       const startersHtml = STARTERS.map(
@@ -4945,18 +4964,28 @@
     ev.stopPropagation();
     const targetModel = btn.getAttribute("data-pick-model");
     modelPickerList.classList.remove("open");
-    if (!targetModel || targetModel === extensionState.model) return;
+    const currentModel = getActiveModel();
+    if (!targetModel || targetModel === currentModel) return;
     const prov = getActiveProvider();
     const targetMode = getActiveMode(prov);
-    const prev = extensionState.model;
-    extensionState.model = targetModel;
+    const conv = conversations.find((c) => c.id === currentConvId);
+    const prev = currentModel;
+    if (conv) conv.model = targetModel;
+    else extensionState.model = targetModel;
     renderStudioChromeAndSettings();
     await invokeRemoteControl(
       "model",
-      { action: "select_model", provider: prov, targetMode, model: targetModel },
+      {
+        action: "select_model",
+        provider: prov,
+        targetMode,
+        model: targetModel,
+        ...(currentConvId ? { conversationId: currentConvId } : {}),
+      },
       `Model: ${targetModel}`,
       () => {
-        extensionState.model = prev;
+        if (conv) conv.model = prev;
+        else extensionState.model = prev;
       }
     );
   });

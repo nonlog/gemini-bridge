@@ -21,7 +21,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HUB_ROOT = path.resolve(__dirname, "..");
 const PUBLIC_DIR = path.join(HUB_ROOT, "public");
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(HUB_ROOT, "data"));
-export const HUB_VERSION = "3.14.0";
+export const HUB_VERSION = "3.14.1";
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -722,6 +722,25 @@ export async function createHubServer(options = {}) {
           if (action === "switch_account" && body.setAsDefault && body.email) {
             const hs = db.updateHubSettings({ defaultAccountEmail: String(body.email).trim() });
             broadcastToClients({ type: "hub_settings_updated", hubSettings: hs });
+          }
+          if (action === "select_model" && body.conversationId && body.model) {
+            const convId = String(body.conversationId);
+            const targetModel = String(body.model).trim();
+            const conv = db.getConversation(convId);
+            if (conv && targetModel) {
+              const updatedConv = db.updateConversation(convId, { model: targetModel });
+              broadcastToClients({ type: "conversation_updated", conversation: updatedConv });
+              const boundTabId =
+                orchestrator.getActiveRun(convId)?.targetTabId ||
+                orchestrator.conversationTabIds?.get(convId) ||
+                null;
+              if (typeof boundTabId === "number" && typeof body.targetTabId !== "number") {
+                body.targetTabId = boundTabId;
+              }
+              if (updatedConv.aistudio_url && !body.url) {
+                body.url = updatedConv.aistudio_url;
+              }
+            }
           }
           if (
             (action === "switch_workspace_mode" || action === "new_aistudio_session") &&

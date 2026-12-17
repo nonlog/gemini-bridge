@@ -1979,6 +1979,7 @@ async function handleControlCommand(msg) {
         ok: true,
         tabId: finalTabId,
         url: readyState?.url || targetUrl,
+        model: readyState?.model || "",
         ready: Boolean(readyState?.ready),
         state: buildStatusPayload("bridge_status"),
       });
@@ -2051,7 +2052,36 @@ async function handleControlCommand(msg) {
         }
       }
 
-      let tabId = await ensureTargetTabId(prov, null);
+      let tabId = null;
+      if (typeof msg.targetTabId === "number") {
+        try {
+          const explicitTab = await chrome.tabs.get(msg.targetTabId);
+          if (explicitTab && explicitTab.id) tabId = explicitTab.id;
+        } catch (_) {}
+      }
+      if (!tabId && msg.url) {
+        const key = canonicalSessionKeyBg(String(msg.url));
+        if (key) {
+          const openTabs = await chrome.tabs.query({ url: ALL_PROVIDER_MATCHES }).catch(() => []);
+          const matched = openTabs.find((t) => t.id && canonicalSessionKeyBg(t.url || "") === key);
+          if (matched?.id) tabId = matched.id;
+        }
+        // If this control targets a specific conversation URL that is NOT currently open in any tab,
+        // do NOT hijack another active conversation's tab — Hub has persisted conv.model and will apply it on run!
+        if (!tabId && action === "select_model") {
+          sendToHub({
+            type: "control_result",
+            requestId,
+            ok: true,
+            deferred: true,
+            state: buildStatusPayload("bridge_status"),
+          });
+          return;
+        }
+      }
+      if (!tabId) {
+        tabId = await ensureTargetTabId(prov, null);
+      }
       if (!tabId && action !== "probe") {
         const st = await navigateTabAndWaitReady(
           defaultHomeUrlForProvider(prov, desiredMode || "chat", msg.accountEmail || ""),

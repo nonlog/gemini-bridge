@@ -2305,6 +2305,22 @@ export class BridgeOrchestrator {
         if (run) run.targetTabId = acquired.tabId;
         this.conversationTabIds.set(conv.id, acquired.tabId);
         this._saveRunCheckpoint();
+        // Enforce this conversation's own selected model on its isolated worker tab!
+        const desiredModel = String(conv.model || "").trim();
+        const tabModel = String(acquired.model || "").trim();
+        if (desiredModel && (!tabModel || tabModel.toLowerCase() !== desiredModel.toLowerCase())) {
+          await this.sendControlCommand(
+            {
+              action: "select_model",
+              provider: desiredProvider,
+              targetMode: desiredMode,
+              model: desiredModel,
+              targetTabId: acquired.tabId,
+              url: concreteUrl || undefined,
+            },
+            14000
+          ).catch(() => {});
+        }
         return acquired.tabId;
       }
     } catch (_) {
