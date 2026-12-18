@@ -2203,8 +2203,8 @@
     const liveTokens = cachedOfficialTokens > 0 ? cachedOfficialTokens : ctxStats.activeTokens;
     const compactThreshold =
       activeProvider === "gemini"
-        ? Math.min(Number(hubSettings.autoCompactTokens) || 600000, 180000)
-        : Number(hubSettings.autoCompactTokens) || 600000;
+        ? Math.min(Number(hubSettings.autoCompactTokens) || 400000, 180000)
+        : Number(hubSettings.autoCompactTokens) || 400000;
 
     if (toolbarCompactBtn) {
       toolbarCompactBtn.disabled = isRunning || !currentConvId || ctxStats.messagesSinceCompact < 2;
@@ -2339,7 +2339,7 @@
       setSwitchVisual(swAutoCompact, hubSettings.autoCompactEnabled !== false, false);
     }
     if (autoCompactTokensInput && document.activeElement !== autoCompactTokensInput) {
-      autoCompactTokensInput.value = String(Math.round((Number(hubSettings.autoCompactTokens) || 600000) / 1000));
+      autoCompactTokensInput.value = String(Math.round((Number(hubSettings.autoCompactTokens) || 400000) / 1000));
     }
 
     // Native Google Tools — ONLY visible in AI Studio Playground (hidden in Build & Gemini Web)
@@ -5235,7 +5235,7 @@
   });
 
   autoCompactTokensInput?.addEventListener("change", () => {
-    const kVal = Math.max(50, Math.min(950, Number(autoCompactTokensInput.value) || 600));
+    const kVal = Math.max(50, Math.min(950, Number(autoCompactTokensInput.value) || 400));
     autoCompactTokensInput.value = String(kVal);
     saveHubSettingsPatch(
       { autoCompactTokens: kVal * 1000 },

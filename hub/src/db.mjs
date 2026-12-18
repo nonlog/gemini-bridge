@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 
 export const DEFAULT_MAX_TOOL_ROUNDS = 50;
 export const DEFAULT_GEMINI_MAX_TOOL_ROUNDS = 6;
-export const DEFAULT_AUTO_COMPACT_TOKENS = 600000;
+export const DEFAULT_AUTO_COMPACT_TOKENS = 400000;
 
 function clampAutoCompactTokens(val) {
   const n = Number(val);

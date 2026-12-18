@@ -2624,6 +2624,7 @@ export class BridgeOrchestrator {
     return {
       conversation: updatedConv,
       message: compactMsg,
+      tabId: typeof compactTabId === "number" ? compactTabId : null,
       beforeTokens: beforeStats.activeTokens,
       afterTokens,
       durationMs: compactDurationMs,
@@ -2827,6 +2828,7 @@ export class BridgeOrchestrator {
     let peakTokenCount = 0;
     let latestTokenText = "";
     let lastFinalProse = "";
+    let midLoopCompactionsThisRun = 0;
 
     try {
       if (shouldAutoCompactFirst) {
@@ -2836,6 +2838,10 @@ export class BridgeOrchestrator {
           targetTabId: explicitTargetTabId,
         });
         conv = compactOut.conversation;
+        if (typeof compactOut.tabId === "number") {
+          explicitTargetTabId = compactOut.tabId;
+          run.targetTabId = compactOut.tabId;
+        }
         const userMsg = this.db.addMessage(conversationId, "user", userText, {
           source: "bridge-pwa",
           ...(attachmentMetas.length > 0 ? { attachments: attachmentMetas } : {}),
@@ -3521,6 +3527,52 @@ export class BridgeOrchestrator {
               ]
             : [];
         outboundPrompt = [...resultPrefixBlocks, ...resultBlocks, ...keepaliveFooter, ...steerBlocks].join("\n\n");
+        const midLoopSettings = this.db.getHubSettings();
+        const midLoopAutoCompactLimit =
+          convProvider === "gemini"
+            ? Math.min(midLoopSettings.autoCompactTokens || DEFAULT_AUTO_COMPACT_TOKENS, 180000)
+            : midLoopSettings.autoCompactTokens || DEFAULT_AUTO_COMPACT_TOKENS;
+        if (
+          !run.cancelled &&
+          !options.fromNativeTab &&
+          round < maxToolRounds &&
+          midLoopCompactionsThisRun < 3 &&
+          midLoopSettings.autoCompactEnabled !== false
+        ) {
+          const midCtx = estimateActiveContextTokens(this.db.getMessages(conversationId));
+          if (midCtx.activeTokens >= midLoopAutoCompactLimit && midCtx.messagesSinceCompact >= 6) {
+            midLoopCompactionsThisRun += 1;
+            const prevPhase = run.phase;
+            run.phase = "compacting";
+            this._saveRunCheckpoint();
+            try {
+              const compactOut = await this._executeCompactionToFreshSession(conv, {
+                autoTriggered: true,
+                focusHint: String(effectiveUserPrompt || userText || "").slice(0, 240),
+                targetTabId: explicitTargetTabId,
+              });
+              conv = compactOut.conversation;
+              if (typeof compactOut.tabId === "number") {
+                explicitTargetTabId = compactOut.tabId;
+                run.targetTabId = compactOut.tabId;
+                this.conversationTabIds.set(conversationId, compactOut.tabId);
+              }
+              const freshBoot =
+                bridgeServers.length > 0
+                  ? buildCompactToolsBootstrap(bridgeServers, midLoopSettings.systemInstructions, false, bootstrapOpts)
+                  : "";
+              const midResumeHeader =
+                "[Auto-Compacted Mid-Run: Context was automatically compacted into this fresh session and full MCP tools have been restored above. Below are the latest tool results from the step you just executed — immediately continue completing the user task without waiting for confirmation.]";
+              outboundPrompt = [...(freshBoot ? [freshBoot] : []), midResumeHeader, ...resultBlocks, ...steerBlocks].join("\n\n");
+              markToolsInjectedAfterRound1 = true;
+              run.phase = "thinking";
+              this._saveRunCheckpoint();
+            } catch (_) {
+              run.phase = prevPhase || "thinking";
+              this._saveRunCheckpoint();
+            }
+          }
+        }
         if (round === maxToolRounds && !run.cancelled) {
           reachedRoundLimitWithTools = true;
         }
