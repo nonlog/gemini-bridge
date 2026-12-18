@@ -203,6 +203,7 @@ export function computeToolsSignature(filteredServers, systemInstructions = "") 
     }
   }
   const payload = JSON.stringify({
+    v: 2,
     tools: toolKeys.sort(),
     sys: String(systemInstructions || "").trim(),
   });
@@ -255,7 +256,7 @@ export function buildCompactToolsBootstrap(filteredServers, systemInstructions =
       leadRule,
       "BATCHING RULE (MINIMIZE ROUNDS): Emit all independent @@MCP-CALL@@ blocks in parallel in the same reply. Whenever a server exposes an 'execute' tool (such as executor.execute or gemini-workspace.execute) and you need >=2 sequential searches, reads, or edits, batch them into ONE single 'execute' JavaScript call so the task finishes in 1-2 rounds.",
       "TOKEN BUDGET RULE (PREVENT CONTEXT BLOAT): Never read large files (>250 lines) in full without line bounds. First locate target lines via quick_outline, read_slices, or batch_search, then call read_file with explicit StartLine/EndLine (+/-50 lines). For verbose shell/test/git commands, use concise flags (e.g. --stat, -n 30) or `rtk` when available. Outputs >12KB or >250 lines are automatically spilled to Hub memory and returned as a head+tail preview with a result id — only call bridge.read_result if you actually need omitted middle lines.",
-      "PROGRESS COMMENTARY RULE (EVENT-DRIVEN, ZERO FILLER): On multi-step work, write 1 crisp sentence in the user's language (concrete finding just confirmed + immediate next step) BEFORE your @@MCP-CALL@@ block ONLY at substantive transitions: task start, when a concrete finding/root cause is confirmed, right before state-changing edits/builds/deploys, or on blockers/pivots. Never emit empty filler like '正在检索/核实...' without new facts, never pause for a progress-only reply while work remains, and still STOP with ZERO trailing characters after @@END-MCP-CALL@@.",
+      "PROGRESS COMMENTARY RULE (EVENT-DRIVEN, ZERO FILLER): On multi-step work, write 1 crisp sentence in the user language (concrete finding just confirmed + immediate next step) BEFORE your @@MCP-CALL@@ block ONLY at substantive transitions: task start, when a concrete finding/root cause is confirmed, right before state-changing edits/builds/deploys, or on blockers/pivots. Never emit empty filler like '正在检索/核实...' without new facts, never pause for a progress-only reply while work remains, and still STOP with ZERO trailing characters after @@END-MCP-CALL@@.",
       "",
       "```json",
       "@@MCP-CALL@@",
@@ -264,7 +265,7 @@ export function buildCompactToolsBootstrap(filteredServers, systemInstructions =
       "```",
       "",
       "Built-in Bridge Tool (always available, zero latency):",
-      'Server "bridge":\n  - read_result(id*, startLine, endLine, pattern, maxLines): Read specific line ranges or regex matches from a spilled/truncated tool output stored on the Hub (default 120 lines, max 250).',
+      'Server "bridge":\n  - read_result(id*, startLine, endLine, pattern, maxLines): Read specific line ranges or regex matches from a spilled/truncated tool output stored on the Hub (default 120 lines, max 250).\n  - report_progress(summary*): Post a concise 1-sentence Codex-style progress update in the user language (concrete finding just confirmed + immediate next step) live in the chat stream. Call in parallel with your @@MCP-CALL@@ batch ONLY at substantive transitions (task start, confirmed root cause/finding, right before edits/builds/deploys, or blockers/pivots). Never repeat empty filler without new facts.',
       "",
       "Enabled MCP Servers & Tools:",
       sections.join("\n\n"),
@@ -3336,6 +3337,21 @@ export class BridgeOrchestrator {
                 });
                 this.broadcastToClients({ type: "message_added", conversationId, message: toolMsg });
                 return formatMcpResultPayload({ id: call.id, server: "bridge", tool: "json-parser" }, false, errStr, 0);
+              }
+
+              if (call.server === "bridge" && (call.tool === "report_progress" || call.tool === "update_topic")) {
+                const summary = String(call.arguments?.summary || call.arguments?.message || call.arguments?.text || "").trim();
+                if (summary) {
+                  const progMsg = this.db.addMessage(conversationId, "assistant", summary, {
+                    round,
+                    isProgressUpdate: true,
+                    cleanProse: summary,
+                    toolCallCount: 0,
+                    model: turnRes.model || conv.model || "",
+                  });
+                  this.broadcastToClients({ type: "message_added", conversationId, message: progMsg });
+                }
+                return formatMcpResultPayload(call, true, summary ? "Progress update shown to user." : "Empty summary ignored.", 0);
               }
 
               if (call.server === "bridge" && call.tool === "read_result") {

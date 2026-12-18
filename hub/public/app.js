@@ -3182,7 +3182,7 @@
     let finalAssistantMsg = null;
     if (!isLiveTurn && turn.items.length > 0) {
       const last = turn.items[turn.items.length - 1];
-      if (last.role === "assistant" && (last.meta?.toolCallCount || 0) === 0) {
+      if (last.role === "assistant" && (last.meta?.toolCallCount || 0) === 0 && !last.meta?.isProgressUpdate) {
         finalAssistantMsg = last;
       }
     }
