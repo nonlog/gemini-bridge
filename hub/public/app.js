@@ -446,9 +446,7 @@
   }
 
   if (studioModalBackdrop) {
-    studioModalBackdrop.addEventListener("click", (ev) => {
-      if (ev.target === studioModalBackdrop) closeStudioModal(null);
-    });
+    // Do not close form/confirm modals on accidental backdrop click (use Cancel, ×, or Esc).
     studioModalCloseBtn?.addEventListener("click", () => closeStudioModal(null));
     studioModalCancelBtn?.addEventListener("click", () => closeStudioModal(null));
     studioModalConfirmBtn?.addEventListener("click", () => {
@@ -5373,9 +5371,7 @@
   addMcpServerBtn?.addEventListener("click", () => openMcpModal(null));
   mcpModalCloseBtn?.addEventListener("click", closeMcpModal);
   mcpModalCancelBtn?.addEventListener("click", closeMcpModal);
-  mcpModalBackdrop?.addEventListener("click", (ev) => {
-    if (ev.target === mcpModalBackdrop) closeMcpModal();
-  });
+  // Do not close Edit/Add MCP form modal on accidental backdrop click or drag-select release (use Cancel, ×, or Esc).
 
   mcpModalReauthBtn?.addEventListener("click", async () => {
     const targetName = editingMcpServerName;
