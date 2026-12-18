@@ -1138,7 +1138,9 @@ async function extractOfficialSessionHistory(
   if (typeof explicitTargetTabId === "number") {
     try {
       const explicitTab = await chrome.tabs.get(explicitTargetTabId);
-      if (explicitTab && explicitTab.id) {
+      const explicitKey = explicitTab?.url ? canonicalSessionKeyBg(explicitTab.url) : "";
+      const urlMatches = !targetKey || (explicitKey && explicitKey === targetKey);
+      if (explicitTab && explicitTab.id && urlMatches) {
         const allowScroll =
           typeof allowScrollOverride === "boolean" ? allowScrollOverride : !explicitTab.active;
         const res = await sendToTabWithAutoInject(
@@ -2306,8 +2308,32 @@ async function handleHubMessage(msg) {
         if (explicitTab && explicitTab.id) tabId = explicitTab.id;
       } catch (_) {}
     }
+    if (tabId && msg.expectedUrl) {
+      const expKey = canonicalSessionKeyBg(String(msg.expectedUrl));
+      if (expKey) {
+        try {
+          const curT = await chrome.tabs.get(tabId);
+          const curKey = curT?.url ? canonicalSessionKeyBg(curT.url) : "";
+          if (curKey && curKey !== expKey) {
+            const provMatches = prov === "gemini" ? GEMINI_MATCHES : [STUDIO_MATCH];
+            const allT = await chrome.tabs.query({ url: provMatches }).catch(() => []);
+            const exact = allT.find((t) => t.id && canonicalSessionKeyBg(t.url || "") === expKey);
+            tabId = exact?.id || null;
+          }
+        } catch (_) { tabId = null; }
+      }
+    }
+    if (!tabId && msg.expectedUrl) {
+      const expKey = canonicalSessionKeyBg(String(msg.expectedUrl));
+      if (expKey) {
+        const provMatches = prov === "gemini" ? GEMINI_MATCHES : [STUDIO_MATCH];
+        const allT = await chrome.tabs.query({ url: provMatches }).catch(() => []);
+        const exact = allT.find((t) => t.id && canonicalSessionKeyBg(t.url || "") === expKey);
+        if (exact?.id) tabId = exact.id;
+      }
+    }
     if (!tabId) {
-      tabId = await ensureTargetTabId(prov, null);
+      tabId = await ensureTargetTabId(prov, msg.expectedUrl || null);
     }
     if (!tabId) {
       try {

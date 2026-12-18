@@ -2014,10 +2014,13 @@ export class BridgeOrchestrator {
         retriedAfterMissing: false,
       };
       this.pendingRequests.set(requestId, entry);
+      const convForExpected = !options?.skipExpectedUrl && conversationId ? this.db.getConversation?.(conversationId) : null;
+      const expectedUrl = convForExpected?.aistudio_url && isConcreteAiStudioSessionUrl(convForExpected.aistudio_url) ? convForExpected.aistudio_url : "";
       const sent = this.sendToExtension({
         type: "submit_prompt",
         provider: entry.provider,
         ...(targetTabId ? { targetTabId } : {}),
+        ...(expectedUrl ? { expectedUrl } : {}),
         ...(validAtts ? { attachments: validAtts } : {}),
         ...(adoptInPlace ? { adoptInPlace: true } : {}),
         requestId,
@@ -2122,6 +2125,9 @@ export class BridgeOrchestrator {
               14000
             );
             historyTimedOutOrNotReady = false;
+            if (conv?.aistudio_url && isConcreteAiStudioSessionUrl(conv.aistudio_url) && hist?.url && normalizeAiStudioUrl(hist.url) !== normalizeAiStudioUrl(conv.aistudio_url)) {
+              break;
+            }
             if (hist?.busy || hist?.history?.busy) {
               tabStillBusy = true;
             }
@@ -2458,27 +2464,53 @@ export class BridgeOrchestrator {
       .trim()
       .toLowerCase();
 
-    // 1. Open a brand-new clean underlying tab session in the EXACT SAME mode (Build stays Build!)
-    await this.sendControlCommand(
-      {
-        action: "new_session",
-        provider: convProvider,
-        targetMode: desiredMode,
-        accountEmail: preferredEmail || undefined,
-        ...(typeof options.targetTabId === "number" ? { targetTabId: options.targetTabId } : {}),
-      },
-      24000
-    );
+    // 1. Acquire an isolated clean worker tab for compaction (NEVER hijack another active conversation tab!)
+    let compactTabId = typeof options.targetTabId === "number" ? options.targetTabId : null;
+    const excludeTabIds = Array.from(this.activeRuns.values())
+      .filter((r) => r && r.conversationId !== conversationId && typeof r.targetTabId === "number")
+      .map((r) => r.targetTabId);
+    let acquiredForCompact = false;
+    try {
+      const acq = await this.sendControlCommand(
+        {
+          action: "acquire_worker_tab",
+          provider: convProvider,
+          targetMode: desiredMode,
+          accountEmail: preferredEmail || undefined,
+          preferredTabId: compactTabId && !excludeTabIds.includes(compactTabId) ? compactTabId : undefined,
+          excludeTabIds,
+        },
+        26000
+      );
+      if (acq && acq.ok && typeof acq.tabId === "number") {
+        compactTabId = acq.tabId;
+        this.conversationTabIds.set(conversationId, compactTabId);
+        acquiredForCompact = true;
+      }
+    } catch (_) {}
+    if (!acquiredForCompact) {
+      await this.sendControlCommand(
+        {
+          action: "new_session",
+          provider: convProvider,
+          targetMode: desiredMode,
+          accountEmail: preferredEmail || undefined,
+          ...(typeof compactTabId === "number" ? { targetTabId: compactTabId } : {}),
+        },
+        24000
+      );
+    }
 
     const extAfter = this.getExtensionState();
     const provAfter = extAfter?.providers?.[convProvider] || extAfter;
-    if (preservedModel && provAfter?.model && provAfter.model !== preservedModel) {
+    if (preservedModel && (!provAfter?.model || provAfter.model !== preservedModel)) {
       await this.sendControlCommand(
         {
           action: "select_model",
           provider: convProvider,
           targetMode: desiredMode,
           model: preservedModel,
+          ...(typeof compactTabId === "number" ? { targetTabId: compactTabId } : {}),
         },
         12000
       ).catch(() => {});
@@ -2533,8 +2565,9 @@ export class BridgeOrchestrator {
       conversationId,
       handoffPrompt,
       convProvider,
-      options.targetTabId || null,
-      []
+      compactTabId || options.targetTabId || null,
+      [],
+      { skipExpectedUrl: true }
     );
 
     let summaryText = stripMcpCallBlocks(turnRes.fullText || "").trim();
