@@ -121,26 +121,28 @@
   const officialTokensByConv = new Map();
 
   const DEFAULT_MODELS_APPS = [
-    "Gemini 4 Neon",
-    "Gemini 4 Carbon",
-    "Gemini 4 Hydrogen",
-    "Gemini 4 Argon",
+    "Gemini Neon",
+    "Gemini Helium",
+    "Gemini Hydrogen",
+    "Gemini Carbon",
     "Gemini 3.5 Flash Lite",
     "Gemini Flash Latest",
     "Gemini Flash-Lite Latest",
   ];
   const DEFAULT_MODELS_CHAT = [
-    "Gemini 4 Neon",
-    "Gemini 4 Carbon",
-    "Gemini 4 Hydrogen",
-    "Gemini 4 Argon",
-    "Gemini 3.8 Flash",
-    "Gemini Decision 1",
+    "Gemini Neon",
+    "Gemini Helium",
+    "Gemini Hydrogen",
+    "Gemini Carbon",
+    "Gemini 3.5 Flash Lite",
+    "Gemini Flash Latest",
+    "Gemini Flash-Lite Latest",
   ];
   const DEFAULT_MODELS_GEMINI = [
-    "Gemini 4 Neon",
-    "Gemini 4 Carbon",
-    "Gemini 4 Hydrogen",
+    "Gemini Neon",
+    "Gemini Helium",
+    "Gemini Hydrogen",
+    "Gemini Carbon",
     "Auto",
   ];
   const CHAT_THINKING_LEVELS = ["Extra High", "High", "Medium", "Low"];
@@ -1437,7 +1439,7 @@
         : activeMode === "chat"
         ? DEFAULT_MODELS_CHAT
         : DEFAULT_MODELS_APPS;
-    return Array.from(new Set([...models, activeModel])).filter(Boolean);
+    const norm = (s) => String(s || "").toLowerCase().replace(/^gemini\s+4\s+/i, "gemini ").trim(); const seen = new Set(); const out = []; for (const m of [...models, activeModel]) { const k = norm(m); if (k && !seen.has(k)) { seen.add(k); out.push(m); } } return out;
   }
 
   function normalizeSubModesForMode(mode, rawList, provider = "aistudio") {

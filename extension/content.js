@@ -57,21 +57,22 @@
     /\[System Instructions\]|\[MCP Bridge Instructions\]|\[MCP Bridge Toolset Updated\]|\[Context Compaction & Session Handoff\]|\[MCP Bridge Update:|\[MCP Bridge Notice:|@@MCP-CALL@@|@@MCP-RESULT@@/;
 
   const DEFAULT_APPS_MODELS = [
-    "Gemini 4 Neon",
-    "Gemini 4 Carbon",
-    "Gemini 4 Hydrogen",
-    "Gemini 4 Argon",
+    "Gemini Neon",
+    "Gemini Helium",
+    "Gemini Hydrogen",
+    "Gemini Carbon",
     "Gemini 3.5 Flash Lite",
     "Gemini Flash Latest",
     "Gemini Flash-Lite Latest",
   ];
   const DEFAULT_CHAT_MODELS = [
-    "Gemini 4 Neon",
-    "Gemini 4 Carbon",
-    "Gemini 4 Hydrogen",
-    "Gemini 4 Argon",
-    "Gemini 3.8 Flash",
-    "Gemini Decision 1",
+    "Gemini Neon",
+    "Gemini Helium",
+    "Gemini Hydrogen",
+    "Gemini Carbon",
+    "Gemini 3.5 Flash Lite",
+    "Gemini Flash Latest",
+    "Gemini Flash-Lite Latest",
   ];
   const CANONICAL_CHAT_SUBMODES = ["Extra High", "High", "Medium", "Low"];
 
@@ -100,7 +101,7 @@
   let stageDirtyWhileHidden = false;
   let liveTurnStartedAt = 0;
   let liveStageTickTimer = null;
-  let cachedAppsModel = "Gemini 4 Neon";
+  let cachedAppsModel = "Gemini Neon";
   let explicitAppsModelOverride = "";
   let explicitAppsModelTurnBaseline = -1;
   let cachedAppsModels = [...DEFAULT_APPS_MODELS];
@@ -1590,7 +1591,7 @@
     let s = String(raw).replace(/\s+/g, " ").trim();
     s = s.replace(/^(?:spark|auto_awesome)\s+/i, "");
     // Guard against mat-select concatenating trigger value + hidden mat-option labels (e.g. "Gemini 4 CarbonGemini 4 Neon...")
-    const secondGeminiIdx = s.slice(6).search(/Gemini\s+(?:\d|Flash|Pro|Ultra|Nano|Decision)/i);
+    const secondGeminiIdx = s.slice(6).search(/Gemini\s+(?:\d|Flash|Pro|Ultra|Nano|Decision|Neon|Helium|Hydrogen|Carbon|Argon|Lithium)/i);
     if (secondGeminiIdx >= 0) {
       s = s.slice(0, 6 + secondGeminiIdx).trim();
     }
@@ -2629,6 +2630,61 @@
     return getStatusPayload();
   }
 
+  let appsModelDiscoverPromise = null;
+  let cachedAppsModelsAt = 0;
+  chrome.storage?.local?.get(["cachedAppsModels", "cachedAppsModelsAt", "cachedChatModels"], (res) => {
+    if (Array.isArray(res?.cachedAppsModels) && res.cachedAppsModels.length > 0) cachedAppsModels = res.cachedAppsModels;
+    if (typeof res?.cachedAppsModelsAt === "number") cachedAppsModelsAt = res.cachedAppsModelsAt;
+    if (Array.isArray(res?.cachedChatModels) && res.cachedChatModels.length > 0) cachedChatModels = res.cachedChatModels;
+  });
+  async function discoverAppsModelsInDom(force = false) {
+    if (appsModelDiscoverPromise) return appsModelDiscoverPromise;
+    if (detectMode() !== "apps" || activeRun) return cachedAppsModels;
+    if (!force && cachedAppsModelsAt > 0 && Date.now() - cachedAppsModelsAt < 10 * 60 * 1000) return cachedAppsModels;
+    appsModelDiscoverPromise = (async () => {
+      let openedSidebar = false;
+      try {
+        let modelSelect = document.querySelector("mat-select[aria-label='Select the model for chat' i]");
+        if (!modelSelect || !isVisible(modelSelect)) {
+          const settingsBtn = document.querySelector("button.page-settings-button, button[aria-label='App settings' i], button[aria-label='Settings']:not(.trigger-button):not(.mat-mdc-menu-trigger)");
+          if (!settingsBtn || !isVisible(settingsBtn)) return cachedAppsModels;
+          settingsBtn.click();
+          openedSidebar = true;
+          await sleep(420);
+          modelSelect = document.querySelector("mat-select[aria-label='Select the model for chat' i], ms-sliding-right-panel mat-select");
+        }
+        if (!modelSelect) return cachedAppsModels;
+        modelSelect.click();
+        await sleep(320);
+        const options = Array.from(document.querySelectorAll("mat-option, .cdk-overlay-container [role='option']"));
+        const discovered = [];
+        for (const opt of options) {
+          const optNameEl = opt.querySelector(".model-name-text, .mdc-list-item__primary-text");
+          const clean = cleanModelLabel(optNameEl ? optNameEl.textContent || "" : opt.textContent || "");
+          if (clean) discovered.push(clean);
+        }
+        dismissAnyOverlay();
+        await sleep(120);
+        if (discovered.length > 0) {
+          cachedAppsModels = Array.from(new Set(discovered));
+          cachedAppsModelsAt = Date.now();
+          chrome.storage?.local?.set({ cachedAppsModels, cachedAppsModelsAt });
+          try { reportStatus(); } catch (_) {}
+        }
+      } catch (_) {
+      } finally {
+        if (openedSidebar) {
+          const closeBtn = document.querySelector("button[aria-label='Close panel']");
+          if (closeBtn && isVisible(closeBtn)) closeBtn.click();
+        }
+        appsModelDiscoverPromise = null;
+      }
+      return cachedAppsModels;
+    })();
+    return appsModelDiscoverPromise;
+}
+  setTimeout(() => { discoverAppsModelsInDom(false).catch(() => {}); }, 4500);
+
   async function selectModelInDom(targetModelName) {
     const targetLower = String(targetModelName || "").trim().toLowerCase();
     if (!targetLower) throw new Error("Empty model name");
@@ -2675,15 +2731,19 @@
         if (clean.toLowerCase() === targetLower) matchedEl = opt;
       }
       if (!matchedEl) {
+        const stripVer = (v) => String(v || "").toLowerCase().replace(/^gemini\s+4\s+/i, "gemini ").trim();
+        const normTarget = stripVer(targetLower);
         matchedEl =
           options.find((opt) => {
             const optNameEl = opt.querySelector(".model-name-text, .mdc-list-item__primary-text");
-            return cleanModelLabel(optNameEl ? optNameEl.textContent || "" : opt.textContent || "")
-              .toLowerCase()
-              .includes(targetLower);
+            const cLbl = cleanModelLabel(optNameEl ? optNameEl.textContent || "" : opt.textContent || "").toLowerCase();
+            return cLbl.includes(targetLower) || stripVer(cLbl) === normTarget || stripVer(cLbl).includes(normTarget);
           }) || null;
       }
-      if (discovered.length > 0) cachedAppsModels = Array.from(new Set(discovered));
+      if (discovered.length > 0) {
+        cachedAppsModels = Array.from(new Set(discovered));
+        chrome.storage?.local?.set({ cachedAppsModels, cachedAppsModelsAt: Date.now() });
+      }
 
       if (!matchedEl) {
         dismissAnyOverlay();
