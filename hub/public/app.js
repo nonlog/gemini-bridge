@@ -118,6 +118,7 @@
 
   // Preserves user-clicked expand/collapse states across streaming updates
   const uiExpandState = new Map();
+  const officialTokensByConv = new Map();
 
   const DEFAULT_MODELS_APPS = [
     "Gemini 4 Neon",
@@ -2186,10 +2187,20 @@
         ext.url &&
         activeConv.aistudio_url.split("?")[0] === String(ext.url).split("?")[0]
     );
-    const liveTokens =
-      sameBoundUrl && ext.tokenCount > 0 && activeProvider === "aistudio"
-        ? Math.max(ext.tokenCount, ctxStats.activeTokens)
-        : ctxStats.activeTokens;
+    const hasOfficialPlaygroundTokens = Boolean(
+      sameBoundUrl &&
+        activeProvider === "aistudio" &&
+        activeMode === "chat" &&
+        ext.tokenCount > 0 &&
+        !String(ext.tokenText || "").trim().startsWith("~")
+    );
+    if (hasOfficialPlaygroundTokens && currentConvId) {
+      officialTokensByConv.set(currentConvId, ext.tokenCount);
+    }
+    const cachedOfficialTokens =
+      activeMode === "chat" && currentConvId ? officialTokensByConv.get(currentConvId) || 0 : 0;
+    const isEstimatedTokens = !(cachedOfficialTokens > 0);
+    const liveTokens = cachedOfficialTokens > 0 ? cachedOfficialTokens : ctxStats.activeTokens;
     const compactThreshold =
       activeProvider === "gemini"
         ? Math.min(Number(hubSettings.autoCompactTokens) || 600000, 180000)
@@ -2204,8 +2215,9 @@
       const cls = ratio >= 1 ? "toolbar-token-chip high" : ratio >= 0.75 ? "toolbar-token-chip warn" : "toolbar-token-chip";
       toolbarTokenBadge.hidden = false;
       toolbarTokenBadge.className = cls;
+      const tokPrefix = isEstimatedTokens ? "~" : "";
       toolbarTokenBadge.textContent =
-        ratio >= 1 ? `${compactCount(liveTokens)} tok · Compact` : `${compactCount(liveTokens)} tok`;
+        ratio >= 1 ? `${tokPrefix}${compactCount(liveTokens)} tok · Compact` : `${tokPrefix}${compactCount(liveTokens)} tok`;
       toolbarTokenBadge.title = `Active context ~${liveTokens.toLocaleString()} tokens${
         ctxStats.compactionCount > 0 ? ` (${ctxStats.compactionCount}x compacted)` : ""
       } — click to compact into a fresh tab (/compact)`;
