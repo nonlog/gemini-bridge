@@ -2183,10 +2183,21 @@
     toolbarConvTitle.textContent = activeConv ? activeConv.title || "Untitled prompt" : "Untitled prompt";
     const goalBar = document.getElementById("sessionGoalBar");
     const goalTxt = document.getElementById("sessionGoalText");
+    const goalFullTxt = document.getElementById("sessionGoalFullText");
+    const goalBody = document.getElementById("sessionGoalBody");
+    const goalToggle = document.getElementById("sessionGoalToggleBtn");
     if (goalBar && goalTxt) {
       const g = String(activeConv?.goal || "").trim();
+      const convChanged = goalBar.dataset.convId !== String(currentConvId || "");
+      if (convChanged || !g) {
+        goalBar.dataset.convId = String(currentConvId || "");
+        goalBar.classList.remove("is-expanded");
+        if (goalBody) goalBody.hidden = true;
+        if (goalToggle) goalToggle.setAttribute("aria-expanded", "false");
+      }
       goalBar.hidden = !g;
-      goalTxt.textContent = g;
+      goalTxt.textContent = g.replace(/\s+/g, " ");
+      if (goalFullTxt) goalFullTxt.textContent = g;
     }
     toolbarModelSummary.textContent = `${activeModel}${ext.subMode ? ` · ${ext.subMode}` : ""}`;
 
@@ -6313,20 +6324,35 @@
       setTimeout(() => syncOfficialSessions(true), 800);
     }
     // --- Session Goal Bar Controls ---
-    document.getElementById("sessionGoalEditBtn")?.addEventListener("click", async () => {
+    const handleToggleGoalBar = () => {
+      const goalBar = document.getElementById("sessionGoalBar");
+      const goalBody = document.getElementById("sessionGoalBody");
+      const goalToggle = document.getElementById("sessionGoalToggleBtn");
+      if (!goalBar || !goalBody) return;
+      const nextExpanded = !goalBar.classList.contains("is-expanded");
+      goalBar.classList.toggle("is-expanded", nextExpanded);
+      goalBody.hidden = !nextExpanded;
+      if (goalToggle) goalToggle.setAttribute("aria-expanded", nextExpanded ? "true" : "false");
+    };
+    const handleEditGoal = async () => {
       const conv = conversations.find((c) => c.id === currentConvId);
       if (!conv) return;
       const next = await openStudioModal({ title: "Session Goal", description: "Pinned to every turn and auto-compaction handoff so the model stays on target.", hasInput: true, defaultValue: conv.goal || "", placeholder: "Describe the goal and acceptance criteria...", confirmText: "Save Goal" });
       if (next === null) return;
-      const res = await api(`/api/conversations/${encodeURIComponent(conv.id)}/goal`, { method: "PATCH", body: JSON.stringify({ goal: String(next || "").trim() }) }).catch((e) => { showToast(e.message || "Failed to save goal", 2600); return null; });
+      const res = await api("/api/conversations/" + encodeURIComponent(conv.id) + "/goal", { method: "PATCH", body: JSON.stringify({ goal: String(next || "").trim() }) }).catch((e) => { showToast(e.message || "Failed to save goal", 2600); return null; });
       if (res?.conversation) { conv.goal = res.conversation.goal || ""; renderStudioChromeAndSettings(); showToast(conv.goal ? "Session goal updated" : "Session goal cleared", 2000); }
-    });
-    document.getElementById("sessionGoalClearBtn")?.addEventListener("click", async () => {
+    };
+    const handleClearGoal = async () => {
       const conv = conversations.find((c) => c.id === currentConvId);
       if (!conv) return;
-      const res = await api(`/api/conversations/${encodeURIComponent(conv.id)}/goal`, { method: "PATCH", body: JSON.stringify({ goal: "" }) }).catch(() => null);
+      const res = await api("/api/conversations/" + encodeURIComponent(conv.id) + "/goal", { method: "PATCH", body: JSON.stringify({ goal: "" }) }).catch(() => null);
       if (res?.conversation) { conv.goal = ""; renderStudioChromeAndSettings(); showToast("Session goal cleared", 1800); }
-    });
+    };
+    document.getElementById("sessionGoalToggleBtn")?.addEventListener("click", handleToggleGoalBar);
+    document.getElementById("sessionGoalEditBtn")?.addEventListener("click", handleEditGoal);
+    document.getElementById("sessionGoalClearBtn")?.addEventListener("click", handleClearGoal);
+    document.getElementById("sessionGoalEditBtnBody")?.addEventListener("click", handleEditGoal);
+    document.getElementById("sessionGoalClearBtnBody")?.addEventListener("click", handleClearGoal);
 
     // --- Hub Installed Skills Manager ---
     let installedSkills = [];
