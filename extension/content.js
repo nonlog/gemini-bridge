@@ -10011,6 +10011,7 @@
     }
 
   async function renameBuildAppTitle(desiredTitle, force = false) {
+    let openedSettingsPanel = false;
     try {
       const cleanTitle = String(desiredTitle || "")
         .replace(/[\r\n\t]+/g, " ")
@@ -10023,9 +10024,7 @@
         return { ok: false, skipped: "not_saved_app_url" };
       }
 
-      const buildHeader = document.querySelector("ms-console-embed .page-header, .page-header");
-      if (!buildHeader) return { ok: false, error: "Build page header not found" };
-
+      const buildHeader = document.querySelector("ms-console-embed .page-header, .page-header, header");
       const isPlaceholderTitle = (s) => {
         const v = String(s || "")
           .replace(/\s*[-|·]\s*Google\s+AI\s+Studio.*$/i, "")
@@ -10035,91 +10034,108 @@
         return !v || /^(?:untitled(?:\s+app|\s+prompt)?|build|new\s+chat|google\s+ai\s+studio)$/i.test(v);
       };
 
-      const findTitleInput = () =>
-        buildHeader.querySelector(
-          'input[aria-label*="name" i], input[aria-label*="title" i], input[type="text"], input:not([type])'
-        ) ||
-        (document.activeElement instanceof HTMLInputElement && buildHeader.contains(document.activeElement)
-          ? document.activeElement
-          : null);
+      const findTitleInput = () => {
+        const scopes = [
+          document.querySelector("mat-dialog-container, .cdk-overlay-container [role='dialog']"),
+          document.querySelector("ms-sliding-right-panel, .app-settings-panel"),
+          buildHeader,
+        ].filter(Boolean);
+        for (const sc of scopes) {
+          const inp = sc.querySelector(
+            'input[aria-label*="name" i], input[aria-label*="title" i], input[placeholder*="name" i], input[placeholder*="title" i], input[formcontrolname*="name" i], input[formcontrolname*="title" i], input[type="text"], input:not([type])'
+          );
+          if (inp && isVisible(inp) && !inp.disabled && !inp.readOnly) return { el: inp, scope: sc };
+        }
+        if (document.activeElement instanceof HTMLInputElement && isVisible(document.activeElement)) {
+          return { el: document.activeElement, scope: document.activeElement.closest("mat-dialog-container, ms-sliding-right-panel, .page-header") || document.body };
+        }
+        return null;
+      };
 
-      let titleInput = findTitleInput();
-      let currentTitle = titleInput ? String(titleInput.value || "").trim() : "";
+      let found = findTitleInput();
+      let currentTitle = found ? String(found.el.value || "").trim() : "";
 
-      if (!titleInput) {
+      if (!found && buildHeader) {
         const candidates = Array.from(
           buildHeader.querySelectorAll(
-            'button[aria-label*="rename" i], button[aria-label*="edit" i], .app-name, .applet-title, [class*="app-name" i], [class*="app-title" i], [class*="title" i], button, span, h1, div'
+            'button[aria-label*="rename" i], button[aria-label*="edit" i], button[aria-label*="title" i], button[aria-label*="name" i], .app-name, .applet-title, [class*="app-name" i], [class*="app-title" i], [class*="title" i], button, span, h1, div'
           )
         ).filter((el) => {
-          if (!el || el.closest("#gb-toggle-bridge-ui-btn, #gb-header-mcp-btn, #gb-header-compact-btn, #gb-toggle-build-preview-btn")) {
-            return false;
-          }
-          const txt = String(el.textContent || "")
-            .replace(/\b(?:edit|drive_file_rename_outline)\b/gi, "")
-            .replace(/\s+/g, " ")
-            .trim();
+          if (!el || !isVisible(el) || el.closest("#gb-toggle-bridge-ui-btn, #gb-header-mcp-btn, #gb-header-compact-btn, #gb-toggle-build-preview-btn")) return false;
+          const txt = String(el.textContent || "").replace(/\b(?:edit|drive_file_rename_outline)\b/gi, "").replace(/\s+/g, " ").trim();
           if (!txt || txt.length > 64) return false;
-          if (/^(?:Back to start|Bridge UI|Raw UI|原生视图|MCP|Compact|压缩|Preview|预览|Wide Chat|宽屏对话|Remix|Share|Publish|Copy app|Settings)$/i.test(txt)) {
-            return false;
-          }
+          if (/^(?:Back to start|Bridge UI|Raw UI|原生视图|MCP|Compact|压缩|Preview|预览|Wide Chat|宽屏对话|Remix|Share|Publish|Copy app|Settings)$/i.test(txt)) return false;
           return true;
         });
-
-        let trigger =
+        const trigger =
+          candidates.find((el) => el.matches('button[aria-label*="rename" i], button[aria-label*="edit" i]')) ||
+          candidates.find((el) => isPlaceholderTitle(el.textContent) && el.closest("button")) ||
           candidates.find((el) => isPlaceholderTitle(el.textContent)) ||
-          candidates.find((el) => /rename|edit/i.test(el.getAttribute("aria-label") || "")) ||
           candidates.find((el) => el.matches('.app-name, .applet-title, [class*="app-name" i], [class*="app-title" i]')) ||
           null;
-
         if (trigger) {
-          currentTitle = String(trigger.textContent || "")
-            .replace(/\b(?:edit|drive_file_rename_outline)\b/gi, "")
-            .replace(/\s+/g, " ")
-            .trim();
-        } else {
-          currentTitle = String(document.title || "").replace(/\s*[-|·]\s*Google\s+AI\s+Studio.*$/i, "").trim();
+          currentTitle = String(trigger.textContent || "").replace(/\b(?:edit|drive_file_rename_outline)\b/gi, "").replace(/\s+/g, " ").trim();
+          if (!force && !isPlaceholderTitle(currentTitle)) return { ok: true, skipped: "already_named", currentTitle };
+          (trigger.closest("button") || trigger).click();
+          for (let i = 0; i < 16; i++) {
+            await sleep(90);
+            found = findTitleInput();
+            if (found) break;
+          }
         }
-
-        if (!force && !isPlaceholderTitle(currentTitle)) {
-          return { ok: true, skipped: "already_named", currentTitle };
-        }
-        if (!trigger) {
-          return { ok: false, error: "Could not locate Build app title trigger" };
-        }
-
-        const clickTarget = trigger.closest("button") || trigger;
-        clickTarget.click();
-        for (let i = 0; i < 18; i++) {
-          await sleep(85);
-          titleInput = findTitleInput();
-          if (titleInput) break;
-        }
-      } else if (!force && !isPlaceholderTitle(currentTitle)) {
-        return { ok: true, skipped: "already_named", currentTitle };
       }
 
-      if (!titleInput) {
-        return { ok: false, error: "Build app title input did not appear after clicking title" };
+      // Fallback: open App Settings / Advanced Settings panel where AI Studio Build exposes App name input
+      if (!found) {
+        const settingsBtn = document.querySelector("button.page-settings-button, button[aria-label='App settings' i], button[aria-label='Settings']:not(.trigger-button):not(.mat-mdc-menu-trigger)");
+        if (settingsBtn && isVisible(settingsBtn)) {
+          settingsBtn.click();
+          openedSettingsPanel = true;
+          for (let i = 0; i < 14; i++) {
+            await sleep(100);
+            found = findTitleInput();
+            if (found) break;
+          }
+        }
       }
 
+      if (!found) {
+        const headerBtns = buildHeader ? Array.from(buildHeader.querySelectorAll("button, input, h1, span")).filter(isVisible).slice(0, 12).map((e) => e.tagName + ":" + (e.getAttribute("aria-label") || e.textContent || "").trim().slice(0, 32)) : [];
+        return { ok: false, error: "Build app title input not found", headerBtns };
+      }
+
+      const titleInput = found.el;
+      if (!force && titleInput.value && !isPlaceholderTitle(titleInput.value)) {
+        return { ok: true, skipped: "already_named", currentTitle: titleInput.value };
+      }
       titleInput.focus();
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
       if (setter) setter.call(titleInput, cleanTitle);
       else titleInput.value = cleanTitle;
       titleInput.dispatchEvent(new Event("input", { bubbles: true }));
       titleInput.dispatchEvent(new Event("change", { bubbles: true }));
-      titleInput.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true })
-      );
-      titleInput.dispatchEvent(
-        new KeyboardEvent("keyup", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true })
-      );
-      await sleep(120);
-      titleInput.blur();
+      await sleep(100);
+
+      // Click Save / Rename button if inside a dialog, otherwise press Enter + blur
+      const dialogEl = titleInput.closest("mat-dialog-container, .cdk-overlay-container [role='dialog']");
+      if (dialogEl) {
+        const saveBtn = Array.from(dialogEl.querySelectorAll("button")).find((b) => isVisible(b) && !b.disabled && /^(?:save|rename|ok|done|confirm|保存|确定)$/i.test((b.textContent || "").trim()));
+        if (saveBtn) { saveBtn.click(); await sleep(180); }
+        else { titleInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true })); await sleep(150); }
+      } else {
+        titleInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }));
+        titleInput.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }));
+        await sleep(120);
+        titleInput.blur();
+      }
       return { ok: true, title: cleanTitle };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      if (openedSettingsPanel) {
+        const closeBtn = document.querySelector("button[aria-label='Close panel'], mat-dialog-container button[aria-label='Close dialog']");
+        if (closeBtn && isVisible(closeBtn)) closeBtn.click();
+      }
     }
   }
 
