@@ -2748,15 +2748,18 @@ export class BridgeOrchestrator {
     const initialAttachments = Array.isArray(options.attachments) ? options.attachments : [];
     const attachmentMetas = Array.isArray(options.attachmentMetas) ? options.attachmentMetas : [];
 
-    // Slash command `/goal [text | clear]` sets or clears persistent session goal without wasting a model turn
+    // Slash command `/goal [text | clear]`: clear stops immediately; setting a goal pins it AND runs immediately!
     const goalCmdMatch = !adoptedCheckpoint && initialAttachments.length === 0 ? String(userText || "").trim().match(/^\/goal(?:\s+([\s\S]*))?$/i) : null;
     if (goalCmdMatch) {
       const rawGoal = String(goalCmdMatch[1] || "").trim();
       if (!rawGoal) return { conversation: conv, goal: conv.goal || "" };
-      const nextGoal = /^(?:clear|off|none|reset|清除)$/i.test(rawGoal) ? "" : rawGoal;
-      const updatedConv = this.db.updateConversation(conversationId, { goal: nextGoal, touch: false });
-      this.broadcastToClients({ type: "conversation_updated", conversation: updatedConv });
-      return { conversation: updatedConv, goal: nextGoal, goalCleared: !nextGoal };
+      const isClear = /^(?:clear|off|none|reset|清除)$/i.test(rawGoal);
+      conv = this.db.updateConversation(conversationId, { goal: isClear ? "" : rawGoal, touch: !isClear });
+      this.broadcastToClients({ type: "conversation_updated", conversation: conv });
+      if (isClear) {
+        return { conversation: conv, goal: "", goalCleared: true };
+      }
+      userText = rawGoal;
     }
 
     // Slash command `/compact [optional focus]` directly compacts the active conversation without cluttering user bubbles!
