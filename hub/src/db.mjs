@@ -538,6 +538,7 @@ export class BridgeDb {
              c.archived_urls_json,
              c.mode,
              c.model,
+             c.goal,
              c.tools_injected,
              c.tools_signature,
              c.created_at,
