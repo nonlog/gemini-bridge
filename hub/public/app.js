@@ -2181,6 +2181,13 @@
     // Toolbar conversation heading & model chip
     const activeConv = conversations.find((c) => c.id === currentConvId);
     toolbarConvTitle.textContent = activeConv ? activeConv.title || "Untitled prompt" : "Untitled prompt";
+    const goalBar = document.getElementById("sessionGoalBar");
+    const goalTxt = document.getElementById("sessionGoalText");
+    if (goalBar && goalTxt) {
+      const g = String(activeConv?.goal || "").trim();
+      goalBar.hidden = !g;
+      goalTxt.textContent = g;
+    }
     toolbarModelSummary.textContent = `${activeModel}${ext.subMode ? ` · ${ext.subMode}` : ""}`;
 
     const ctxStats = computeActiveContextStatsClient(currentMessages);
@@ -4210,6 +4217,14 @@
   }
 
   const SLASH_COMMANDS = [
+    {
+      kind: "command",
+      handle: "goal",
+      aliases: ["target", "objective"],
+      label: "[目标内容 | clear]",
+      badge: "Goal",
+      description: "设置或清除当前会话的持久化北极星目标（自动锚定并写入压缩交接）",
+    },
     {
       kind: "command",
       handle: "reinject",
@@ -6297,5 +6312,111 @@
       autoSyncedOnce = true;
       setTimeout(() => syncOfficialSessions(true), 800);
     }
+    // --- Session Goal Bar Controls ---
+    document.getElementById("sessionGoalEditBtn")?.addEventListener("click", async () => {
+      const conv = conversations.find((c) => c.id === currentConvId);
+      if (!conv) return;
+      const next = await openStudioModal({ title: "Session Goal", description: "Pinned to every turn and auto-compaction handoff so the model stays on target.", hasInput: true, defaultValue: conv.goal || "", placeholder: "Describe the goal and acceptance criteria...", confirmText: "Save Goal" });
+      if (next === null) return;
+      const res = await api(`/api/conversations/${encodeURIComponent(conv.id)}/goal`, { method: "PATCH", body: JSON.stringify({ goal: String(next || "").trim() }) }).catch((e) => { showToast(e.message || "Failed to save goal", 2600); return null; });
+      if (res?.conversation) { conv.goal = res.conversation.goal || ""; renderStudioChromeAndSettings(); showToast(conv.goal ? "Session goal updated" : "Session goal cleared", 2000); }
+    });
+    document.getElementById("sessionGoalClearBtn")?.addEventListener("click", async () => {
+      const conv = conversations.find((c) => c.id === currentConvId);
+      if (!conv) return;
+      const res = await api(`/api/conversations/${encodeURIComponent(conv.id)}/goal`, { method: "PATCH", body: JSON.stringify({ goal: "" }) }).catch(() => null);
+      if (res?.conversation) { conv.goal = ""; renderStudioChromeAndSettings(); showToast("Session goal cleared", 1800); }
+    });
+
+    // --- Hub Installed Skills Manager ---
+    let installedSkills = [];
+    let editingSkillSlug = null;
+    const installedSkillsList = document.getElementById("installedSkillsList");
+    const skillModalBackdrop = document.getElementById("skillModalBackdrop");
+    const skillModalTitle = document.getElementById("skillModalTitle");
+    const skillFormUrl = document.getElementById("skillFormUrl");
+    const skillFormName = document.getElementById("skillFormName");
+    const skillFormDesc = document.getElementById("skillFormDesc");
+    const skillFormContent = document.getElementById("skillFormContent");
+    const skillFormFile = document.getElementById("skillFormFile");
+    const skillModalDeleteBtn = document.getElementById("skillModalDeleteBtn");
+    const skillModalSaveBtn = document.getElementById("skillModalSaveBtn");
+    function renderInstalledSkills() {
+      if (!installedSkillsList) return;
+      if (!installedSkills.length) {
+        installedSkillsList.innerHTML = '<div class="skills-empty-hint">No Hub skills installed yet. Click + Install to add from GitHub / SKILL.md URL, then invoke via @skill-name.</div>';
+        return;
+      }
+      installedSkillsList.innerHTML = installedSkills.map((sk) => `<div class="skill-row" data-skill-slug="${escapeHtml(sk.slug)}"><div class="skill-row-main"><div class="skill-row-name">@${escapeHtml(sk.slug)}${sk.name && sk.name !== sk.slug ? ` · ${escapeHtml(sk.name)}` : ""}</div><div class="skill-row-desc">${escapeHtml(sk.description || "Installed skill")}</div></div><div class="skill-row-actions"><button type="button" class="mini-icon-btn" data-edit-skill="${escapeHtml(sk.slug)}" title="Edit">✎</button><label class="m3-switch sm"><input type="checkbox" data-toggle-skill="${escapeHtml(sk.slug)}" ${sk.enabled ? "checked" : ""} /><span class="m3-slider"></span></label></div></div>`).join("");
+    }
+    async function refreshInstalledSkills() {
+      try { const res = await api("/api/skills"); if (Array.isArray(res?.skills)) { installedSkills = res.skills; renderInstalledSkills(); } } catch (_) {}
+    }
+    function openSkillModal(existing = null) {
+      editingSkillSlug = existing ? existing.slug : null;
+      if (skillModalTitle) skillModalTitle.textContent = existing ? `Edit Skill · @${existing.slug}` : "Install Skill";
+      if (skillFormUrl) { skillFormUrl.value = existing?.sourceUrl || ""; skillFormUrl.disabled = Boolean(existing); }
+      if (skillFormName) { skillFormName.value = existing?.name || existing?.slug || ""; skillFormName.disabled = Boolean(existing); }
+      if (skillFormDesc) skillFormDesc.value = existing?.description || "";
+      if (skillFormContent) skillFormContent.value = existing?.content || "";
+      if (skillFormFile) skillFormFile.value = "";
+      if (skillModalDeleteBtn) skillModalDeleteBtn.hidden = !existing;
+      if (skillModalSaveBtn) skillModalSaveBtn.textContent = existing ? "Save Changes" : "Install Skill";
+      if (skillModalBackdrop) { skillModalBackdrop.hidden = false; syncOverlayScrollLock(); }
+    }
+    function closeSkillModal() { if (skillModalBackdrop) { skillModalBackdrop.hidden = true; syncOverlayScrollLock(); } }
+    document.getElementById("installSkillBtn")?.addEventListener("click", () => openSkillModal(null));
+    document.getElementById("skillModalCloseBtn")?.addEventListener("click", closeSkillModal);
+    document.getElementById("skillModalCancelBtn")?.addEventListener("click", closeSkillModal);
+    skillFormFile?.addEventListener("change", async () => {
+      const f = skillFormFile.files?.[0]; if (!f) return;
+      const txt = await f.text();
+      if (skillFormContent) skillFormContent.value = txt;
+      if (skillFormName && !skillFormName.value.trim()) skillFormName.value = f.name.replace(/\.(md|txt)$/i, "");
+    });
+    skillModalSaveBtn?.addEventListener("click", async () => {
+      try {
+        if (editingSkillSlug) {
+          const res = await api(`/api/skills/${encodeURIComponent(editingSkillSlug)}`, { method: "PATCH", body: JSON.stringify({ description: skillFormDesc?.value || "", content: skillFormContent?.value || "" }) });
+          if (Array.isArray(res?.skills)) { installedSkills = res.skills; renderInstalledSkills(); }
+          if (Array.isArray(res?.mentions)) mentionCatalog = res.mentions;
+          showToast("Skill updated", 2000);
+        } else {
+          const url = String(skillFormUrl?.value || "").trim();
+          const payload = url ? { url, slug: String(skillFormName?.value || "").trim() } : { name: String(skillFormName?.value || "").trim(), description: String(skillFormDesc?.value || "").trim(), content: String(skillFormContent?.value || "").trim() };
+          const res = await api("/api/skills/install", { method: "POST", body: JSON.stringify(payload) });
+          if (Array.isArray(res?.skills)) { installedSkills = res.skills; renderInstalledSkills(); }
+          if (Array.isArray(res?.mentions)) mentionCatalog = res.mentions;
+          showToast(`Installed @${res?.skill?.slug || "skill"}`, 2200);
+        }
+        closeSkillModal();
+      } catch (err) { showToast(err.message || "Failed to save skill", 3200); }
+    });
+    skillModalDeleteBtn?.addEventListener("click", async () => {
+      if (!editingSkillSlug) return;
+      try {
+        const res = await api(`/api/skills/${encodeURIComponent(editingSkillSlug)}`, { method: "DELETE" });
+        if (Array.isArray(res?.skills)) { installedSkills = res.skills; renderInstalledSkills(); }
+        if (Array.isArray(res?.mentions)) mentionCatalog = res.mentions;
+        closeSkillModal(); showToast("Skill uninstalled", 2000);
+      } catch (err) { showToast(err.message || "Failed to uninstall skill", 2800); }
+    });
+    installedSkillsList?.addEventListener("click", (ev) => {
+      const btn = ev.target instanceof Element ? ev.target.closest("[data-edit-skill]") : null;
+      if (!btn) return;
+      const sk = installedSkills.find((x) => x.slug === btn.getAttribute("data-edit-skill"));
+      if (sk) openSkillModal(sk);
+    });
+    installedSkillsList?.addEventListener("change", async (ev) => {
+      const inp = ev.target instanceof HTMLInputElement ? ev.target.closest("[data-toggle-skill]") : null;
+      if (!inp) return;
+      const slug = inp.getAttribute("data-toggle-skill");
+      try {
+        const res = await api(`/api/skills/${encodeURIComponent(slug)}`, { method: "PATCH", body: JSON.stringify({ enabled: inp.checked }) });
+        if (Array.isArray(res?.skills)) { installedSkills = res.skills; renderInstalledSkills(); }
+        if (Array.isArray(res?.mentions)) mentionCatalog = res.mentions;
+      } catch (err) { showToast(err.message || "Toggle failed", 2400); }
+    });
+    refreshInstalledSkills();
   })();
 })();

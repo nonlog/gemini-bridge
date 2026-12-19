@@ -4,15 +4,15 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
   <meta id="metaThemeColor" name="theme-color" content="#ffffff" />
-  <link rel="icon" href="/icon-192.png?v=3.14.10" sizes="192x192" type="image/png" />
-  <link rel="icon" href="/icon.svg?v=3.14.10" type="image/svg+xml" />
-  <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=3.14.10" />
-  <link rel="manifest" href="/manifest.webmanifest?v=3.14.10" />
+  <link rel="icon" href="/icon-192.png?v=3.15.0" sizes="192x192" type="image/png" />
+  <link rel="icon" href="/icon.svg?v=3.15.0" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=3.15.0" />
+  <link rel="manifest" href="/manifest.webmanifest?v=3.15.0" />
   <title>Gemini Bridge</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Google+Sans+Text:wght@400;500&family=Inter:wght@400;500;600&family=Inter+Tight:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=3.14.10" />
+  <link rel="stylesheet" href="/styles.css?v=3.15.0" />
 </head>
 <body>
   <!-- Shared Gemini Brand Gradient SVG Defs -->
@@ -33,7 +33,7 @@
     <aside class="left-rail" aria-label="Navigation">
       <div class="rail-header">
         <div class="studio-wordmark">
-          <img class="brand-logo-img" src="/icon-192.png?v=3.14.10" alt="" width="22" height="22" />
+          <img class="brand-logo-img" src="/icon-192.png?v=3.15.0" alt="" width="22" height="22" />
           <span class="google-g">Gemini</span>
           <span id="brandSubTitle" class="studio-sub">Bridge</span>
         </div>
@@ -79,7 +79,7 @@
         <span class="rail-section-label" style="padding:0">History</span>
         <button id="syncHistoryBtn" class="history-sync-btn" type="button" title="Sync existing sessions from Gemini Web, Playground &amp; Build">
           <svg class="ui-svg xs" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M17.65 6.35A7.958 7.958 0 0 0 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.109 4.22 1.78L13 11h7V4l-2.35 2.35z"/>
+            <path d="M17.65 6.35A7.958 7.958 0 0 0 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.15.09 4.22 1.78L13 11h7V4l-2.35 2.35z"/>
           </svg>
           <span id="syncHistoryBtnLabel">Sync</span>
         </button>
@@ -144,7 +144,7 @@
           </button>
           <button id="toolbarSyncBtn" class="icon-button" type="button" title="Sync Chrome &amp; MCP state">
             <svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M17.65 6.35A7.958 7.958 0 0 0 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.109 4.22 1.78L13 11h7V4l-2.35 2.35z"/>
+              <path d="M17.65 6.35A7.958 7.958 0 0 0 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.15.09 4.22 1.78L13 11h7V4l-2.35 2.35z"/>
             </svg>
           </button>
           <button id="toggleRightBtn" class="icon-button" type="button" title="Toggle Run settings (or swipe left)">
@@ -157,6 +157,14 @@
 
       <div class="stage-viewport-wrap">
         <section id="chatScroll" class="chat-scroll">
+          <div id="sessionGoalBar" class="session-goal-bar" hidden>
+            <span class="session-goal-icon" aria-hidden="true">🎯</span>
+            <span id="sessionGoalText" class="session-goal-text"></span>
+            <div class="session-goal-actions">
+              <button id="sessionGoalEditBtn" class="mini-icon-btn" type="button" title="Edit Goal">✎</button>
+              <button id="sessionGoalClearBtn" class="mini-icon-btn" type="button" title="Clear Goal">×</button>
+            </div>
+          </div>
           <div id="chatColumn" class="chat-column"></div>
         </section>
 
@@ -424,6 +432,22 @@
 
         <hr class="panel-divider" />
 
+        <!-- Installed Hub Skills -->
+        <details id="skillsDetails" class="panel-details" open>
+          <summary class="panel-details-summary">
+            <span>Skills</span>
+            <svg class="ui-svg sm muted details-chevron" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M16.59 8.59L12 13.17 7.41 8.59 6 10l6 6 6-6z"/>
+            </svg>
+          </summary>
+          <div class="workflow-settings-box">
+            <div style="display:flex;justify-content:flex-end;margin-bottom:8px">
+              <button id="installSkillBtn" class="modal-btn tonal" type="button" style="height:28px;padding:0 10px;font-size:12px">+ Install Skill</button>
+            </div>
+            <div id="installedSkillsList" class="skills-list"></div>
+          </div>
+        </details>
+
         <!-- Appearance & Worklog Settings -->
         <details id="advancedWorklogDetails" class="panel-details" open>
           <summary class="panel-details-summary">
@@ -677,7 +701,42 @@
     </div>
   </div>
 
+  <div id="skillModalBackdrop" class="studio-modal-backdrop" hidden>
+    <div class="studio-modal" role="dialog" aria-modal="true" aria-label="Install Skill">
+      <div class="studio-modal-head">
+        <span id="skillModalTitle" class="studio-modal-title">Install Skill</span>
+        <button id="skillModalCloseBtn" class="icon-btn sm" type="button" aria-label="Close">×</button>
+      </div>
+      <div class="studio-modal-body">
+        <label class="form-field">
+          <span class="form-label">GitHub repo / SKILL.md URL (auto-installs on save)</span>
+          <input id="skillFormUrl" class="studio-modal-input" type="url" placeholder="https://github.com/owner/repo or raw SKILL.md URL" autocomplete="off" />
+        </label>
+        <div style="font-size:11px;color:var(--text-muted);text-align:center;margin:2px 0">— OR create / upload SKILL.md manually —</div>
+        <label class="form-field">
+          <span class="form-label">Skill name / handle (used for @mention)</span>
+          <input id="skillFormName" class="studio-modal-input" type="text" placeholder="e.g. code-review" autocomplete="off" />
+        </label>
+        <label class="form-field">
+          <span class="form-label">Short description</span>
+          <input id="skillFormDesc" class="studio-modal-input" type="text" placeholder="What this skill helps with" autocomplete="off" />
+        </label>
+        <label class="form-field">
+          <span class="form-label">SKILL.md instructions <input id="skillFormFile" type="file" accept=".md,.txt" style="margin-left:8px;font-size:11px" /></span>
+          <textarea id="skillFormContent" class="sys-textarea" rows="6" placeholder="Paste SKILL.md content here..."></textarea>
+        </label>
+      </div>
+      <div class="studio-modal-actions between">
+        <button id="skillModalDeleteBtn" class="modal-btn danger" type="button" hidden>Uninstall</button>
+        <div style="display:flex;gap:8px;margin-left:auto">
+          <button id="skillModalCancelBtn" class="modal-btn ghost" type="button">Cancel</button>
+          <button id="skillModalSaveBtn" class="modal-btn primary" type="button">Install Skill</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="studioToast" class="studio-toast"></div>
-  <script type="module" src="/app.js?v=3.14.10"></script>
+  <script type="module" src="/app.js?v=3.15.0"></script>
 </body>
 </html>

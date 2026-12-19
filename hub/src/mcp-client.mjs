@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
+import { listInstalledSkills } from "./skills-store.mjs";
 
 const OAUTH_FLOW_TTL_MS = 15 * 60 * 1000;
 const TRANSIENT_HTTP_STATUSES = new Set([502, 503, 504, 520, 521, 522, 523, 524, 530]);
@@ -733,7 +734,14 @@ export class McpPool {
       items.push(entry);
     };
 
-    // 1. Optional User Skills configured via BRIDGE_USER_SKILLS_JSON
+    // 1. Installed Hub Skills (${DATA_DIR}/skills/*/SKILL.md) + optional BRIDGE_USER_SKILLS_JSON
+    if (this.tokenStoreFile) {
+      const dataDir = path.dirname(this.tokenStoreFile);
+      for (const sk of listInstalledSkills(dataDir)) {
+        if (!sk.enabled) continue;
+        pushUnique({ id: `user-skill:${sk.slug}`, handle: sk.slug, label: sk.name || sk.slug, kind: "skill", source: "user-skill", description: sk.description || "Installed Hub skill", instructions: sk.instructions, connected: true });
+      }
+    }
     for (const sk of loadEnvUserSkills()) {
       pushUnique({ ...sk, connected: true });
     }

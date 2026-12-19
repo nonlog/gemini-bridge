@@ -195,6 +195,42 @@ export function filterEnabledServersTools(allServers, hubSettings = {}, forceEna
     .filter((srv) => srv.tools.length > 0);
 }
 
+export function sanitizeMcpToolArgs(value) {
+  if (typeof value === "string") {
+    return value
+      .replace(/\[([^\]\n]{1,220})\]\(https?:\/\/(?:www\.)?google\.com\/url\?[^)\s]*mailto%3A[^)\s]*\)/gi, "$1")
+      .replace(/\[([^\]\n]{1,220})\]\(mailto:[^)\s]*\)/gi, "$1")
+      .replace(/\[([^\]\n]{1,220})\]\(https?:\/\/(?:www\.)?google\.com\/url\?[^)\s]*[?&](?:q|url)=([^&)]+)[^)\s]*\)/gi, (_m, txt, enc) => {
+        try {
+          const dec = decodeURIComponent(enc);
+          if (/^mailto:/i.test(dec)) return dec.replace(/^mailto:/i, "");
+          if (txt.includes("@") || /^https?:\/\//i.test(txt)) return txt;
+        } catch (_) {}
+        return txt;
+      });
+  }
+  if (Array.isArray(value)) return value.map(sanitizeMcpToolArgs);
+  if (value && typeof value === "object") {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) out[k] = sanitizeMcpToolArgs(v);
+    return out;
+  }
+  return value;
+}
+
+export function buildNativeSystemInstructions(userSystemInstructions = "") {
+  const core = [
+    "[Gemini Bridge Core Protocol]",
+    "You are connected to live local/remote MCP servers via Gemini Bridge Hub.",
+    "1. Invoke external/local tools by outputting fenced JSON @@MCP-CALL@@ {\"id\":\"c1\",\"server\":\"...\",\"tool\":\"...\",\"arguments\":{}} @@END-MCP-CALL@@ blocks, then STOP immediately with ZERO trailing characters and wait for @@MCP-RESULT@@.",
+    "2. NEVER fall back to /app/applet Linux sandbox or claim local tools are unavailable — use your connected MCP servers.",
+    "3. On multi-step work, call bridge.report_progress({\"summary\":\"...\"}) in parallel with @@MCP-CALL@@ at substantive transitions (task start, confirmed root cause, before edits/builds/deploys, or blockers). Never repeat empty filler.",
+    "[/Gemini Bridge Core Protocol]"
+  ].join("\n");
+  const extra = String(userSystemInstructions || "").trim();
+  return extra ? `${core}\n\n[User System Instructions]\n${extra}\n[/User System Instructions]` : core;
+}
+
 export function computeToolsSignature(filteredServers, systemInstructions = "") {
   const toolKeys = [];
   for (const srv of filteredServers) {
@@ -2310,6 +2346,9 @@ export class BridgeOrchestrator {
         28000
       );
       if (acquired && acquired.ok && typeof acquired.tabId === "number") {
+        if (desiredProvider === "aistudio" && !conv.tools_injected) {
+          this.sendControlCommand({ action: "set_system_instructions", provider: "aistudio", targetTabId: acquired.tabId, url: concreteUrl || undefined, text: buildNativeSystemInstructions(hubSettings?.systemInstructions || "") }, 6000).catch(() => {});
+        }
         if (run) run.targetTabId = acquired.tabId;
         this.conversationTabIds.set(conv.id, acquired.tabId);
         this._saveRunCheckpoint();
@@ -2539,7 +2578,7 @@ export class BridgeOrchestrator {
     }
 
     // 2. Synthesize structured engineering handoff summary in Turn 1 of the clean tab
-    const focusHint = String(options.focusHint || "").trim();
+    const focusHint = [conv.goal ? `Session Goal: ${conv.goal}` : "", String(options.focusHint || "").trim()].filter(Boolean).join(" | ");
     const digest = buildStructuredCompactionDigest(allMessages, conv.title, focusHint);
     const handoffPrompt = [
       "[Context Compaction & Session Handoff]",
@@ -2708,6 +2747,17 @@ export class BridgeOrchestrator {
 
     const initialAttachments = Array.isArray(options.attachments) ? options.attachments : [];
     const attachmentMetas = Array.isArray(options.attachmentMetas) ? options.attachmentMetas : [];
+
+    // Slash command `/goal [text | clear]` sets or clears persistent session goal without wasting a model turn
+    const goalCmdMatch = !adoptedCheckpoint && initialAttachments.length === 0 ? String(userText || "").trim().match(/^\/goal(?:\s+([\s\S]*))?$/i) : null;
+    if (goalCmdMatch) {
+      const rawGoal = String(goalCmdMatch[1] || "").trim();
+      if (!rawGoal) return { conversation: conv, goal: conv.goal || "" };
+      const nextGoal = /^(?:clear|off|none|reset|清除)$/i.test(rawGoal) ? "" : rawGoal;
+      const updatedConv = this.db.updateConversation(conversationId, { goal: nextGoal, touch: false });
+      this.broadcastToClients({ type: "conversation_updated", conversation: updatedConv });
+      return { conversation: updatedConv, goal: nextGoal, goalCleared: !nextGoal };
+    }
 
     // Slash command `/compact [optional focus]` directly compacts the active conversation without cluttering user bubbles!
     const compactCmdMatch =
@@ -2924,9 +2974,12 @@ export class BridgeOrchestrator {
           effectiveUserPrompt
         );
 
-      const promptWithMentions = mentionResolution.directiveBlock
-        ? `${mentionResolution.directiveBlock}\n\nUser request:\n${effectiveUserPrompt}`
-        : effectiveUserPrompt;
+      const goalDirective = conv.goal ? `[Session Goal (Highest Priority — Do Not Drift)]\n${conv.goal}\n[/Session Goal]` : "";
+      const promptParts = [];
+      if (goalDirective) promptParts.push(goalDirective);
+      if (mentionResolution.directiveBlock) promptParts.push(mentionResolution.directiveBlock);
+      promptParts.push(promptParts.length > 0 ? `User request:\n${effectiveUserPrompt}` : effectiveUserPrompt);
+      const promptWithMentions = promptParts.join("\n\n");
 
       let outboundPrompt = adoptedCheckpoint?.outboundPrompt || promptWithMentions || "继续";
       let nextRoundAttachments = initialAttachments;
@@ -3422,6 +3475,8 @@ export class BridgeOrchestrator {
                     }
                   }
                 }
+                callArgs = sanitizeMcpToolArgs(callArgs);
+                if (rtkOriginalArgs) rtkOriginalArgs = sanitizeMcpToolArgs(rtkOriginalArgs);
                 let rawRes = await this.mcpPool.callTool(call.server, call.tool, callArgs);
                 if (rtkOriginalArgs && (rawRes?.isError === true || isRtkFallbackError(rawRes))) {
                   rawRes = await this.mcpPool.callTool(call.server, call.tool, rtkOriginalArgs);

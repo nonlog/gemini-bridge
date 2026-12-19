@@ -3218,6 +3218,10 @@
     if (tag === "A") {
       const href = (el.getAttribute("href") || "").trim();
       const text = inner.trim();
+      const isMailOrRedirect = /^mailto:/i.test(href) || /^https?:\/\/(?:www\.)?google\.com\/url\b/i.test(href) || /@/.test(text);
+      if (el.closest("pre, code") || isMailOrRedirect) {
+        return text || inner;
+      }
       if (/^https?:\/\//i.test(href) && text) {
         return `[${text}](${href})`;
       }
@@ -10129,6 +10133,58 @@
       }
     }
   }
+
+    if (msg.type === "set_system_instructions") {
+      (async () => {
+        let openedPanel = false;
+        try {
+          const text = String(msg.text || "").trim();
+          const findSysTextarea = () => {
+            const sels = [
+              'textarea[aria-label*="System instructions" i]',
+              'textarea[placeholder*="System instructions" i]',
+              'textarea[aria-label*="Custom instructions" i]',
+              'ms-system-instructions textarea',
+              'mat-dialog-container textarea',
+              'ms-sliding-right-panel textarea',
+            ];
+            for (const sel of sels) {
+              const el = document.querySelector(sel);
+              if (el && isVisible(el) && !el.disabled && !el.readOnly) return el;
+            }
+            return null;
+          };
+          let ta = findSysTextarea();
+          if (!ta && detectMode() === "apps") {
+            const settingsBtn = document.querySelector("button.page-settings-button, button[aria-label='App settings' i], button[aria-label='Settings']:not(.trigger-button):not(.mat-mdc-menu-trigger)");
+            if (settingsBtn && isVisible(settingsBtn)) {
+              settingsBtn.click();
+              openedPanel = true;
+              for (let i = 0; i < 10; i++) { await sleep(90); ta = findSysTextarea(); if (ta) break; }
+            }
+          }
+          if (!ta) return { ok: true, skipped: "no_sys_input" };
+          if (String(ta.value || "").trim() === text) return { ok: true, skipped: "unchanged" };
+          ta.focus();
+          const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+          if (setter) setter.call(ta, text);
+          else ta.value = text;
+          ta.dispatchEvent(new Event("input", { bubbles: true }));
+          ta.dispatchEvent(new Event("change", { bubbles: true }));
+          await sleep(100);
+          ta.blur();
+          return { ok: true, length: text.length };
+        } catch (err) {
+          return { ok: false, error: err instanceof Error ? err.message : String(err) };
+        } finally {
+          if (openedPanel) {
+            const closeBtn = document.querySelector("button[aria-label='Close panel'], mat-dialog-container button[aria-label='Close dialog']");
+            if (closeBtn && isVisible(closeBtn)) closeBtn.click();
+          }
+        }
+      })().then((r) => sendResponse(r)).catch((err) => sendResponse({ ok: false, error: String(err) }));
+      return true;
+    }
 
     if (msg.type === "rename_session") {
       renameBuildAppTitle(msg.title, Boolean(msg.force))

@@ -10,8 +10,10 @@ import { upgradeToWebSocket } from "./ws.mjs";
 import { BridgeDb, isConcreteAiStudioSessionUrl } from "./db.mjs";
 import { McpPool, importLocalMcpCredentials } from "./mcp-client.mjs";
 import { PushNotificationManager } from "./push.mjs";
+import { listInstalledSkills, installSkillFromUrl, saveInstalledSkill, updateInstalledSkill, deleteInstalledSkill } from "./skills-store.mjs";
 import {
   BridgeOrchestrator,
+  buildNativeSystemInstructions,
   DEFAULT_RECONNECT_GRACE_MS,
   normalizeExtractedDomTurns,
   estimateActiveContextTokens,
@@ -21,7 +23,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HUB_ROOT = path.resolve(__dirname, "..");
 const PUBLIC_DIR = path.join(HUB_ROOT, "public");
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(HUB_ROOT, "data"));
-export const HUB_VERSION = "3.14.10";
+export const HUB_VERSION = "3.15.0";
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -585,6 +587,43 @@ export async function createHubServer(options = {}) {
             url: "/",
           });
           return sendJson(res, 200, { ok: true, ...stats });
+        }
+
+        // --- Hub Installed Skills Management API ---
+        if (req.method === "GET" && pathname === "/api/skills") {
+          return sendJson(res, 200, { ok: true, skills: listInstalledSkills(DATA_DIR) });
+        }
+        if (req.method === "POST" && pathname === "/api/skills/install") {
+          const body = await readJsonBody(req);
+          const skill = body.url
+            ? await installSkillFromUrl(DATA_DIR, body.url, body.slug || "")
+            : saveInstalledSkill(DATA_DIR, { slug: body.slug || body.name, name: body.name || body.slug, description: body.description || "", content: body.content || "", enabled: body.enabled !== false });
+          broadcastBridgeState();
+          return sendJson(res, 201, { ok: true, skill, skills: listInstalledSkills(DATA_DIR), mentions: mcpPool.getMentionCatalog() });
+        }
+        const skillSlugMatch = pathname.match(/^\/api\/skills\/([^/]+)$/);
+        if (skillSlugMatch && req.method === "PATCH") {
+          const slug = decodeURIComponent(skillSlugMatch[1]);
+          const body = await readJsonBody(req);
+          const skill = updateInstalledSkill(DATA_DIR, slug, body || {});
+          broadcastBridgeState();
+          return sendJson(res, 200, { ok: true, skill, skills: listInstalledSkills(DATA_DIR), mentions: mcpPool.getMentionCatalog() });
+        }
+        if (skillSlugMatch && req.method === "DELETE") {
+          const slug = decodeURIComponent(skillSlugMatch[1]);
+          deleteInstalledSkill(DATA_DIR, slug);
+          broadcastBridgeState();
+          return sendJson(res, 200, { ok: true, skills: listInstalledSkills(DATA_DIR), mentions: mcpPool.getMentionCatalog() });
+        }
+
+        const goalPatchMatch = pathname.match(/^\/api\/conversations\/([^/]+)\/goal$/);
+        if (goalPatchMatch && req.method === "PATCH") {
+          const id = decodeURIComponent(goalPatchMatch[1]);
+          const body = await readJsonBody(req);
+          const conv = db.updateConversation(id, { goal: String(body?.goal || "").trim(), touch: false });
+          if (!conv) return sendJson(res, 404, { ok: false, error: "Conversation not found" });
+          broadcastToClients({ type: "conversation_updated", conversation: conv });
+          return sendJson(res, 200, { ok: true, conversation: conv });
         }
 
         if (req.method === "GET" && pathname === "/api/mentions") {

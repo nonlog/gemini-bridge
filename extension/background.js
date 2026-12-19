@@ -1742,6 +1742,31 @@ async function handleControlCommand(msg) {
       return;
     }
 
+    if (action === "set_system_instructions") {
+      const prov = msg.provider === "gemini" ? "gemini" : "aistudio";
+      if (prov === "gemini") {
+        sendToHub({ type: "control_result", requestId, ok: true, skipped: "gemini_unsupported" });
+        return;
+      }
+      let tabId = typeof msg.targetTabId === "number" ? msg.targetTabId : null;
+      if (!tabId && msg.url) {
+        const key = canonicalSessionKeyBg(String(msg.url));
+        if (key) {
+          const openTabs = await chrome.tabs.query({ url: [STUDIO_MATCH] }).catch(() => []);
+          const matched = openTabs.find((t) => t.id && canonicalSessionKeyBg(t.url || "") === key);
+          if (matched?.id) tabId = matched.id;
+        }
+      }
+      if (!tabId) tabId = pickUiTargetTab("aistudio")?.tabId || dedicatedTabIds.aistudio || null;
+      if (!tabId) {
+        sendToHub({ type: "control_result", requestId, ok: true, skipped: "no_tab" });
+        return;
+      }
+      const sysRes = await sendToTabWithAutoInject(tabId, { type: "set_system_instructions", text: String(msg.text || "") }, "aistudio");
+      sendToHub({ type: "control_result", requestId, ok: Boolean(sysRes?.ok), ...(sysRes || {}) });
+      return;
+    }
+
     if (action === "rename_session") {
       const desiredTitle = String(msg.title || "").trim();
       const targetUrl = String(msg.url || "");

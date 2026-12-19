@@ -198,6 +198,9 @@ export class BridgeDb {
     if (!cols.has("archived_urls_json")) {
       this.db.exec(`ALTER TABLE conversations ADD COLUMN archived_urls_json TEXT DEFAULT '[]'`);
     }
+    if (!cols.has("goal")) {
+      this.db.exec(`ALTER TABLE conversations ADD COLUMN goal TEXT DEFAULT ''`);
+    }
   }
 
   seedDefaultMcpServers(defaults = []) {
@@ -510,6 +513,7 @@ export class BridgeDb {
            c.archived_urls_json,
            c.mode,
            c.model,
+           c.goal,
            c.tools_injected,
            c.tools_signature,
            c.created_at,
@@ -827,6 +831,7 @@ export class BridgeDb {
         ? String(patch.mode)
         : existing.mode || "apps";
     const model = patch.model !== undefined ? String(patch.model) : existing.model || "";
+    const goal = patch.goal !== undefined ? String(patch.goal).trim().slice(0, 1200) : existing.goal || "";
     const toolsInjected =
       patch.tools_injected !== undefined ? (patch.tools_injected ? 1 : 0) : existing.tools_injected;
     const toolsSignature =
@@ -846,7 +851,7 @@ export class BridgeDb {
     this.db
       .prepare(
         `UPDATE conversations
-         SET title = ?, provider = ?, aistudio_url = ?, archived_urls_json = ?, mode = ?, model = ?, tools_injected = ?, tools_signature = ?, updated_at = ?
+         SET title = ?, provider = ?, aistudio_url = ?, archived_urls_json = ?, mode = ?, model = ?, goal = ?, tools_injected = ?, tools_signature = ?, updated_at = ?
          WHERE id = ?`
       )
       .run(
@@ -856,6 +861,7 @@ export class BridgeDb {
         JSON.stringify(archivedUrls),
         mode,
         model,
+        goal,
         toolsInjected,
         toolsSignature,
         updatedAt,
