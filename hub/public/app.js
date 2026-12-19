@@ -1439,7 +1439,7 @@
         : activeMode === "chat"
         ? DEFAULT_MODELS_CHAT
         : DEFAULT_MODELS_APPS;
-    const norm = (s) => String(s || "").toLowerCase().replace(/^gemini\s+4\s+/i, "gemini ").trim(); const seen = new Set(); const out = []; for (const m of [...models, activeModel]) { const k = norm(m); if (k && !seen.has(k)) { seen.add(k); out.push(m); } } return out;
+    const norm = (s) => String(s || "").replace(/(?:\s+|(?<=[a-z0-9]))New(?:\b|\s.*$)/, "").toLowerCase().replace(/^gemini\s+4\s+/i, "gemini ").trim(); const seen = new Set(); const out = []; for (const m of [...models, activeModel]) { const k = norm(m); if (k && !seen.has(k)) { seen.add(k); out.push(m); } } return out;
   }
 
   function normalizeSubModesForMode(mode, rawList, provider = "aistudio") {

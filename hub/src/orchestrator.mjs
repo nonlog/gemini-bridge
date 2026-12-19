@@ -2598,7 +2598,7 @@ export class BridgeOrchestrator {
             provider: "aistudio",
             url: newUrl,
             title: carryTitle.slice(0, 48),
-            ...(typeof options.targetTabId === "number" ? { targetTabId: options.targetTabId } : {}),
+            ...(typeof compactTabId === "number" ? { targetTabId: compactTabId } : typeof options.targetTabId === "number" ? { targetTabId: options.targetTabId } : {}),
           },
           8000
         ).catch(() => {});

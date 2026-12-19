@@ -1596,7 +1596,7 @@
       s = s.slice(0, 6 + secondGeminiIdx).trim();
     }
     s = s.replace(/\s*\(default\)/gi, "");
-    s = s.replace(/\s+New(\b|\s.*$)/i, "");
+    s = s.replace(/(?:\s+|(?<=[a-z0-9]))New(?:\b|\s.*$)/, "");
     s = s.replace(/\s+gemini-[a-z0-9.-]+.*$/i, "");
     s = s.replace(/\s+info\s+.*$/i, "");
     return s.trim();
@@ -2633,7 +2633,7 @@
   let appsModelDiscoverPromise = null;
   let cachedAppsModelsAt = 0;
   chrome.storage?.local?.get(["cachedAppsModels", "cachedAppsModelsAt", "cachedChatModels"], (res) => {
-    if (Array.isArray(res?.cachedAppsModels) && res.cachedAppsModels.length > 0) cachedAppsModels = res.cachedAppsModels;
+    if (Array.isArray(res?.cachedAppsModels) && res.cachedAppsModels.length > 0) cachedAppsModels = Array.from(new Set(res.cachedAppsModels.map(cleanModelLabel).filter(Boolean)));
     if (typeof res?.cachedAppsModelsAt === "number") cachedAppsModelsAt = res.cachedAppsModelsAt;
     if (Array.isArray(res?.cachedChatModels) && res.cachedChatModels.length > 0) cachedChatModels = res.cachedChatModels;
   });
@@ -10056,28 +10056,19 @@
       let currentTitle = found ? String(found.el.value || "").trim() : "";
 
       if (!found && buildHeader) {
-        const candidates = Array.from(
-          buildHeader.querySelectorAll(
-            'button[aria-label*="rename" i], button[aria-label*="edit" i], button[aria-label*="title" i], button[aria-label*="name" i], .app-name, .applet-title, [class*="app-name" i], [class*="app-title" i], [class*="title" i], button, span, h1, div'
-          )
-        ).filter((el) => {
-          if (!el || !isVisible(el) || el.closest("#gb-toggle-bridge-ui-btn, #gb-header-mcp-btn, #gb-header-compact-btn, #gb-toggle-build-preview-btn")) return false;
-          const txt = String(el.textContent || "").replace(/\b(?:edit|drive_file_rename_outline)\b/gi, "").replace(/\s+/g, " ").trim();
-          if (!txt || txt.length > 64) return false;
-          if (/^(?:Back to start|Bridge UI|Raw UI|原生视图|MCP|Compact|压缩|Preview|预览|Wide Chat|宽屏对话|Remix|Share|Publish|Copy app|Settings)$/i.test(txt)) return false;
-          return true;
-        });
-        const trigger =
-          candidates.find((el) => el.matches('button[aria-label*="rename" i], button[aria-label*="edit" i]')) ||
-          candidates.find((el) => isPlaceholderTitle(el.textContent) && el.closest("button")) ||
-          candidates.find((el) => isPlaceholderTitle(el.textContent)) ||
-          candidates.find((el) => el.matches('.app-name, .applet-title, [class*="app-name" i], [class*="app-title" i]')) ||
+        const titleHeading = buildHeader.querySelector("h1, .app-name, .applet-title, [class*=\"app-name\" i], [class*=\"app-title\" i]");
+        currentTitle = titleHeading ? String(titleHeading.textContent || "").replace(/\b(?:edit|drive_file_rename_outline)\b/gi, "").replace(/\s+/g, " ").trim() : "";
+        if (!force && currentTitle && !isPlaceholderTitle(currentTitle)) {
+          return { ok: true, skipped: "already_named", currentTitle };
+        }
+        const editBtn =
+          buildHeader.querySelector('button[aria-label*="Edit app name" i], button[aria-label*="rename" i], button[aria-label*="edit" i]') ||
+          (titleHeading && titleHeading.closest("button")) ||
+          titleHeading ||
           null;
-        if (trigger) {
-          currentTitle = String(trigger.textContent || "").replace(/\b(?:edit|drive_file_rename_outline)\b/gi, "").replace(/\s+/g, " ").trim();
-          if (!force && !isPlaceholderTitle(currentTitle)) return { ok: true, skipped: "already_named", currentTitle };
-          (trigger.closest("button") || trigger).click();
-          for (let i = 0; i < 16; i++) {
+        if (editBtn && isVisible(editBtn)) {
+          editBtn.click();
+          for (let i = 0; i < 18; i++) {
             await sleep(90);
             found = findTitleInput();
             if (found) break;
