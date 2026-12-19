@@ -2334,7 +2334,7 @@
     }
     sysHintLabel.textContent = hubSettings.systemInstructions?.trim()
       ? `Active (${hubSettings.systemInstructions.trim().length} chars)`
-      : "Optional workflow & tone instructions";
+      : "Built-in MCP protocol active · optional extras";
 
     setSwitchVisual(swFoldFinishedWork, hubSettings.foldFinishedWork !== false, false);
     if (swGeminiPreferNative) {

@@ -4,15 +4,15 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
   <meta id="metaThemeColor" name="theme-color" content="#ffffff" />
-  <link rel="icon" href="/icon-192.png?v=3.15.4" sizes="192x192" type="image/png" />
-  <link rel="icon" href="/icon.svg?v=3.15.4" type="image/svg+xml" />
-  <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=3.15.4" />
-  <link rel="manifest" href="/manifest.webmanifest?v=3.15.4" />
+  <link rel="icon" href="/icon-192.png?v=3.15.5" sizes="192x192" type="image/png" />
+  <link rel="icon" href="/icon.svg?v=3.15.5" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=3.15.5" />
+  <link rel="manifest" href="/manifest.webmanifest?v=3.15.5" />
   <title>Gemini Bridge</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Google+Sans+Text:wght@400;500&family=Inter:wght@400;500;600&family=Inter+Tight:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=3.15.4" />
+  <link rel="stylesheet" href="/styles.css?v=3.15.5" />
 </head>
 <body>
   <!-- Shared Gemini Brand Gradient SVG Defs -->
@@ -33,7 +33,7 @@
     <aside class="left-rail" aria-label="Navigation">
       <div class="rail-header">
         <div class="studio-wordmark">
-          <img class="brand-logo-img" src="/icon-192.png?v=3.15.4" alt="" width="22" height="22" />
+          <img class="brand-logo-img" src="/icon-192.png?v=3.15.5" alt="" width="22" height="22" />
           <span class="google-g">Gemini</span>
           <span id="brandSubTitle" class="studio-sub">Bridge</span>
         </div>
@@ -79,7 +79,7 @@
         <span class="rail-section-label" style="padding:0">History</span>
         <button id="syncHistoryBtn" class="history-sync-btn" type="button" title="Sync existing sessions from Gemini Web, Playground &amp; Build">
           <svg class="ui-svg xs" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M17.65 6.35A7.958 7.958 0 0 0 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.15.49 4.22 1.78L13 11h7V4l-2.35 2.35z"/>
+            <path d="M17.65 6.35A7.958 7.958 0 0 0 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.15.59 4.22 1.78L13 11h7V4l-2.35 2.35z"/>
           </svg>
           <span id="syncHistoryBtnLabel">Sync</span>
         </button>
@@ -145,7 +145,7 @@
           </button>
           <button id="toolbarSyncBtn" class="icon-button" type="button" title="Sync Chrome &amp; MCP state">
             <svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M17.65 6.35A7.958 7.958 0 0 0 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.15.49 4.22 1.78L13 11h7V4l-2.35 2.35z"/>
+              <path d="M17.65 6.35A7.958 7.958 0 0 0 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.15.59 4.22 1.78L13 11h7V4l-2.35 2.35z"/>
             </svg>
           </button>
           <button id="toggleRightBtn" class="icon-button" type="button" title="Toggle Run settings (or swipe left)">
@@ -309,17 +309,30 @@
           <div id="sysCardHeader" class="sys-card-header">
             <div>
               <div class="sys-card-title">System instructions</div>
-              <div id="sysHintLabel" class="sys-card-sub">Optional workflow &amp; tone instructions</div>
+              <div id="sysHintLabel" class="sys-card-sub">Built-in MCP protocol active · optional extras</div>
             </div>
             <svg class="ui-svg sm muted" viewBox="0 0 24 24" aria-hidden="true">
               <path d="M16.59 8.59L12 13.17 7.41 8.59 6 10l6 6 6-6z"/>
             </svg>
           </div>
           <div id="sysEditorWrap" style="display:none">
+            <details class="sys-builtin-box">
+              <summary class="sys-builtin-summary">
+                <span class="sys-builtin-dot"></span>
+                <span class="sys-builtin-label">Built-in core protocol (auto-synced to AI Studio)</span>
+                <span class="sys-builtin-action">View</span>
+              </summary>
+              <pre class="sys-builtin-pre">[Gemini Bridge Core Protocol]
+You are connected to live local/remote MCP servers via Gemini Bridge Hub.
+1. Invoke external/local tools by outputting fenced JSON @@MCP-CALL@@ {"id":"c1","server":"...","tool":"...","arguments":{}} @@END-MCP-CALL@@ blocks, then STOP immediately with ZERO trailing characters and wait for @@MCP-RESULT@@.
+2. NEVER fall back to /app/applet Linux sandbox or claim local tools are unavailable — use your connected MCP servers.
+3. On multi-step work, call bridge.report_progress({"summary":"..."}) in parallel with @@MCP-CALL@@ at substantive transitions (task start, confirmed root cause, before edits/builds/deploys, or blockers). Never repeat empty filler.
+[/Gemini Bridge Core Protocol]</pre>
+            </details>
             <textarea
               id="sysInstructionsInput"
               class="sys-textarea"
-              placeholder="Enter optional system instructions…"
+              placeholder="Enter optional extra instructions (appended below built-in protocol)…"
             ></textarea>
           </div>
         </div>
@@ -756,6 +769,6 @@
   </div>
 
   <div id="studioToast" class="studio-toast"></div>
-  <script type="module" src="/app.js?v=3.15.4"></script>
+  <script type="module" src="/app.js?v=3.15.5"></script>
 </body>
 </html>

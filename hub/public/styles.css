@@ -4440,3 +4440,56 @@ button, input, select, textarea {
 .skill-row-desc { font-size: 11px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .skill-row-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
 .skills-empty-hint { font-size: 11.5px; color: var(--text-muted); padding: 4px 2px; }
+
+.sys-builtin-box {
+  margin: 2px 0 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--surface-tonal) 75%, transparent);
+  overflow: hidden;
+}
+.sys-builtin-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 10px;
+  cursor: pointer;
+  font-size: 11.5px;
+  color: var(--text-secondary, var(--text-primary));
+  user-select: none;
+}
+.sys-builtin-summary::-webkit-details-marker { display: none; }
+.sys-builtin-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #81c995;
+  flex-shrink: 0;
+}
+.sys-builtin-label {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sys-builtin-action {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--accent, #8ab4f8);
+}
+.sys-builtin-box[open] .sys-builtin-action { opacity: 0.65; }
+.sys-builtin-pre {
+  margin: 0;
+  padding: 8px 10px;
+  border-top: 1px solid var(--border-subtle);
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-muted);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 180px;
+  overflow-y: auto;
+}
