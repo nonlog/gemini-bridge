@@ -2385,9 +2385,25 @@
           txt
         )
       ) {
-        return txt.slice(0, 220);
+        return txt.slice(0, 240);
       }
     }
+    // Also inspect the tail of AI Studio Build chat where Quota limits exceeded / Link an API key errors render inline
+    try {
+      const chat = document.querySelector("ms-code-assistant-chat");
+      if (chat) {
+        const tc = chat.querySelector(".turn-container") || chat;
+        const tailEls = Array.from(tc.children).slice(-3).reverse();
+        for (const el of tailEls) {
+          if (!isVisible(el) || el.querySelector?.(".bubble.user")) continue;
+          const txt = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
+          if (!txt) continue;
+          const m =
+            txt.match(/(?:Quota limits exceeded[^\n]{0,180}|Link an API key to continue[^\n]{0,220}|You[’']ve reached your [^\n]{0,180}limit[^\n]{0,140}|aistudio\.google\.com\/docs\/rate-limits[^\n]{0,80})/i);
+          if (m) return m[0].trim().slice(0, 240);
+        }
+      }
+    } catch (_) {}
     return "";
   }
 
@@ -9725,7 +9741,7 @@
         const errPayload = {
           type: "turn_error",
           requestId,
-          error: "AI Studio finished with an empty response (possible transient hiccup or rate limit).",
+          error: detectStudioErrorBannerText() || "AI Studio finished with an empty response (possible transient hiccup or rate limit).",
         };
         rememberCompletedTurn(requestId, errPayload);
         updateFloatingBar();
@@ -9754,7 +9770,7 @@
         }
       }
 
-      if (!runState.sawActivity && elapsed >= 4000) {
+      if (!runState.sawActivity && elapsed >= 2500) {
         const bannerErr = detectStudioErrorBannerText();
         if (bannerErr) {
           clearInterval(runState.timer);
