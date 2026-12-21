@@ -18,8 +18,8 @@ self.addEventListener("push", (event) => {
   const title = data.title || "Gemini Bridge";
   const options = {
     body: data.body || "Task finished.",
-    icon: "/icon-192.png?v=3.15.5",
-    badge: "/icon-badge-96.png?v=3.15.5",
+    icon: "/icon-192.png?v=3.15.6",
+    badge: "/icon-badge-96.png?v=3.15.6",
     tag: data.tag || "gemini-bridge-run",
     renotify: true,
     data: {

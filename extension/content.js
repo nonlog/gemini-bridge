@@ -10035,7 +10035,7 @@
           .replace(/\b(?:edit|drive_file_rename_outline|more_vert|lock|share|check)\b/gi, "")
           .replace(/\s+/g, " ")
           .trim();
-        return !v || /^(?:untitled(?:\s+app|\s+prompt)?|build|new\s+chat|google\s+ai\s+studio)$/i.test(v);
+        return !v || /^(?:untitled(?:\s+(?:app|prompt|chat))?|generated(?:\s+app)?(?:\s+app|\s+prompt)?|build|new\s+chat|google\s+ai\s+studio)$/i.test(v);
       };
 
       const findTitleInput = () => {
@@ -10127,6 +10127,14 @@
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     } finally {
+      try {
+        const openDialog = document.querySelector("mat-dialog-container, .cdk-overlay-container [role='dialog']");
+        if (openDialog && isVisible(openDialog) && /renames+app|edits+apps+name/i.test(openDialog.textContent || "")) {
+          const cancelBtn = Array.from(openDialog.querySelectorAll("button")).find((b) => isVisible(b) && /^(?:cancel|close|取消|关闭)$/i.test((b.textContent || b.getAttribute("aria-label") || "").trim()));
+          if (cancelBtn) cancelBtn.click();
+          else document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, which: 27, bubbles: true }));
+        }
+      } catch (_) {}
       if (openedSettingsPanel) {
         const closeBtn = document.querySelector("button[aria-label='Close panel'], mat-dialog-container button[aria-label='Close dialog']");
         if (closeBtn && isVisible(closeBtn)) closeBtn.click();
@@ -10294,6 +10302,14 @@
     }
 
     if (msg.type === "submit_prompt") {
+      try {
+        const stuckRename = document.querySelector("mat-dialog-container, .cdk-overlay-container [role='dialog']");
+        if (stuckRename && isVisible(stuckRename) && /rename\s+app|edit\s+app\s+name/i.test(stuckRename.textContent || "")) {
+          const cancelBtn = Array.from(stuckRename.querySelectorAll("button")).find((b) => isVisible(b) && /^(?:cancel|close|取消|关闭)$/i.test((b.textContent || b.getAttribute("aria-label") || "").trim()));
+          if (cancelBtn) cancelBtn.click();
+          else document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, which: 27, bubbles: true }));
+        }
+      } catch (_) {}
       executePromptTurn(msg.requestId, msg.text, msg.attachments || [], Boolean(msg.adoptInPlace));
       sendResponse({ ok: true });
       return false;
