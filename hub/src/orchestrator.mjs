@@ -2914,6 +2914,7 @@ export class BridgeOrchestrator {
     });
 
     let totalToolSteps = 0;
+    let roundsSinceProgress = 0;
     let totalThoughts = 0;
     let latestTokenCount = 0;
     let peakTokenCount = 0;
@@ -3442,6 +3443,7 @@ export class BridgeOrchestrator {
               if (call.server === "bridge" && (call.tool === "report_progress" || call.tool === "update_topic")) {
                 const summary = String(call.arguments?.summary || call.arguments?.message || call.arguments?.text || "").trim();
                 if (summary) {
+                  roundsSinceProgress = 0;
                   const progMsg = this.db.addMessage(conversationId, "assistant", summary, {
                     round,
                     isProgressUpdate: true,
@@ -3616,10 +3618,14 @@ export class BridgeOrchestrator {
           );
           if (restoredBoot) resultPrefixBlocks.push(restoredBoot);
         }
+        roundsSinceProgress += 1;
+        const needProgressNudge = roundsSinceProgress >= 3;
         const keepaliveFooter =
           resultBlocks.length > 0 && bridgeServers.length > 0
             ? [
-                '[MCP Bridge Notice: Local MCP tools remain connected. Continue invoking local tools via @@MCP-CALL@@ {"id":"...","server":"...","tool":"...","args":{}} @@END-MCP-CALL@@ — never fall back to /app/applet sandbox.]',
+                needProgressNudge
+                  ? `[MCP Bridge Notice: Local MCP tools remain connected. Continue via @@MCP-CALL@@ — never fall back to /app/applet. IMPORTANT: You have run ${roundsSinceProgress} tool rounds without a progress update; include bridge.report_progress({"summary":"1 concise sentence in user language: concrete finding + next step"}) in parallel with your next @@MCP-CALL@@ batch.]`
+                  : '[MCP Bridge Notice: Local MCP tools remain connected. Continue invoking local tools via @@MCP-CALL@@ {"id":"...","server":"...","tool":"...","args":{}} @@END-MCP-CALL@@ — never fall back to /app/applet sandbox.]',
               ]
             : [];
         outboundPrompt = [...resultPrefixBlocks, ...resultBlocks, ...keepaliveFooter, ...steerBlocks].join("\n\n");
