@@ -218,6 +218,22 @@ export function sanitizeMcpToolArgs(value) {
   return value;
 }
 
+export function parseQuotaResetTimestamp(text, now = Date.now()) {
+  const raw = String(text || "");
+  if (!raw) return null;
+  let ms = 0;
+  const en = raw.match(/resets?\s+in\s+(?:(\d+)\s*hours?(?:\s*,?\s*(?:and\s+)?)?)?(?:(\d+)\s*minutes?(?:\s*,?\s*(?:and\s+)?)?)?(?:(\d+)\s*seconds?)?/i);
+  if (en && (en[1] || en[2] || en[3])) {
+    ms = (Number(en[1] || 0) * 3600 + Number(en[2] || 0) * 60 + Number(en[3] || 0)) * 1000;
+    if (ms > 0) return { resetAt: now + ms, reason: en[0].trim() };
+  }
+  const zh = raw.match(/(?:(\d+)\s*小时)?\s*(?:(\d+)\s*分钟)?\s*(?:(\d+)\s*秒)?\s*后重置/);
+  if (zh && (zh[1] || zh[2] || zh[3])) {
+    ms = (Number(zh[1] || 0) * 3600 + Number(zh[2] || 0) * 60 + Number(zh[3] || 0)) * 1000;
+    if (ms > 0) return { resetAt: now + ms, reason: zh[0].trim() };
+  }
+  return null;
+}
 export function buildNativeSystemInstructions(userSystemInstructions = "") {
   const core = [
     "[Gemini Bridge Core Protocol]",
@@ -1338,6 +1354,7 @@ export class BridgeOrchestrator {
     this.resumeInProgress = false;
     this.disconnectGraceTimer = null;
     this.disconnectedSince = 0;
+    this.quotaReset = null;
 
     // Load persisted activeRun checkpoint if Hub restarted mid-generation
     try {
@@ -1651,6 +1668,27 @@ export class BridgeOrchestrator {
   getActiveRun(conversationId = null) {
     const run = conversationId ? this._getRun(conversationId) : this.activeRun;
     return this._serializeRun(run);
+  }
+
+  getQuotaReset() {
+    if (this.quotaReset && this.quotaReset.resetAt <= Date.now()) {
+      this.quotaReset = null;
+    }
+    return this.quotaReset;
+  }
+
+  recordQuotaResetFromText(text, provider = "aistudio") {
+    const parsed = parseQuotaResetTimestamp(text, Date.now());
+    if (!parsed) return null;
+    this.quotaReset = { resetAt: parsed.resetAt, reason: parsed.reason, provider, detectedAt: Date.now() };
+    this.broadcastToClients({ type: "quota_reset_updated", quotaReset: this.quotaReset });
+    return this.quotaReset;
+  }
+
+  clearQuotaReset() {
+    if (!this.quotaReset) return;
+    this.quotaReset = null;
+    this.broadcastToClients({ type: "quota_reset_updated", quotaReset: null });
   }
 
   getActiveRuns() {
@@ -3711,6 +3749,11 @@ export class BridgeOrchestrator {
         this.broadcastToClients({ type: "message_added", conversationId, message: synthMsg });
       }
 
+      if (typeof finalAssistantText === "string" && parseQuotaResetTimestamp(finalAssistantText)) {
+        this.recordQuotaResetFromText(finalAssistantText, convProvider);
+      } else if (!run.cancelled) {
+        this.clearQuotaReset();
+      }
       const totalElapsedMs = Date.now() - turnStartedAt;
       this.activeRuns.delete(conversationId);
       this._saveRunCheckpoint();
@@ -3749,6 +3792,7 @@ export class BridgeOrchestrator {
       this._saveRunCheckpoint();
 
       if (!wasCancelled) {
+        this.recordQuotaResetFromText(errMsg, convProvider);
         const noticeText = `⚠️ **Run interrupted at round ${stoppedRound}**: ${errMsg}\n\nSend **"继续"** to resume from the last completed tool result.`;
         const errAssistantMsg = this.db.addMessage(conversationId, "assistant", noticeText, {
           round: stoppedRound,

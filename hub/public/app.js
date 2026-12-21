@@ -243,7 +243,64 @@
   const toolbarConvTitle = document.getElementById("toolbarConvTitle");
   const toolbarModelSummary = document.getElementById("toolbarModelSummary");
   const toolbarTokenBadge = document.getElementById("toolbarTokenBadge");
+  const toolbarQuotaBadge = document.getElementById("toolbarQuotaBadge");
+  let quotaResetState = null;
+  let quotaCountdownTimer = null;
   const statusAlertBanner = document.getElementById("statusAlertBanner");
+
+  function getConvRoutePath(convOrId) {
+    const conv = typeof convOrId === "string" ? conversations.find((c) => c.id === convOrId) : convOrId;
+    const id = conv?.id || (typeof convOrId === "string" ? convOrId : "");
+    if (!id) return "/";
+    const seg = conv?.provider === "gemini" ? "gemini" : conv?.mode === "chat" ? "playground" : "build";
+    return `/${seg}/${encodeURIComponent(id)}`;
+  }
+
+  function extractConvIdFromLocation() {
+    const m = window.location.pathname.match(/^\/(?:build|playground|gemini)\/([^/?#]+)/i);
+    if (m && m[1]) {
+      try { return decodeURIComponent(m[1]); } catch (_) { return m[1]; }
+    }
+    return new URLSearchParams(window.location.search).get("conv") || null;
+  }
+
+  function syncConvUrlBar(convOrId, push = false) {
+    try {
+      const targetPath = getConvRoutePath(convOrId);
+      if (window.location.pathname === targetPath && !window.location.search) return;
+      if (push) window.history.pushState({ convId: typeof convOrId === "string" ? convOrId : convOrId?.id }, "", targetPath);
+      else window.history.replaceState({ convId: typeof convOrId === "string" ? convOrId : convOrId?.id }, "", targetPath);
+    } catch (_) {}
+  }
+
+  function formatCountdownMs(ms) {
+    const totalSec = Math.max(0, Math.floor(ms / 1000));
+    const h = Math.floor(totalSec / 3600);
+    const m = Math.floor((totalSec % 3600) / 60);
+    const sec = totalSec % 60;
+    if (h > 0) return `${h}h ${String(m).padStart(2, "0")}m ${String(sec).padStart(2, "0")}s`;
+    return `${m}m ${String(sec).padStart(2, "0")}s`;
+  }
+
+  function renderQuotaCountdown() {
+    if (!toolbarQuotaBadge) return;
+    if (!quotaResetState || !quotaResetState.resetAt || quotaResetState.resetAt <= Date.now()) {
+      const wasVisible = !toolbarQuotaBadge.hidden;
+      toolbarQuotaBadge.hidden = true;
+      quotaResetState = null;
+      if (quotaCountdownTimer) { clearInterval(quotaCountdownTimer); quotaCountdownTimer = null; }
+      if (wasVisible) showToast("Quota reset countdown reached 0", 2400);
+      return;
+    }
+    const rem = quotaResetState.resetAt - Date.now();
+    toolbarQuotaBadge.hidden = false;
+    toolbarQuotaBadge.textContent = `⏳ ${formatCountdownMs(rem)}`;
+    const dtStr = new Date(quotaResetState.resetAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    toolbarQuotaBadge.title = `Quota resets at ${dtStr} (${quotaResetState.reason || "rate limit"}) — click to dismiss`;
+    if (!quotaCountdownTimer) {
+      quotaCountdownTimer = setInterval(renderQuotaCountdown, 1000);
+    }
+  }
 
   const chatScroll = document.getElementById("chatScroll");
   const chatColumn = document.getElementById("chatColumn");
@@ -2534,7 +2591,7 @@
           : c.mode === "apps"
           ? `<span class="history-prov-badge">Build</span>`
           : `<span class="history-prov-badge">Chat</span>`;
-        const convHref = `/?conv=${encodeURIComponent(c.id)}`;
+        const convHref = getConvRoutePath(c);
         html.push(`
           <div class="history-item ${activeCls}" data-conv-id="${escapeHtml(c.id)}">
             <a class="history-main" href="${convHref}">
@@ -2600,7 +2657,7 @@
       closeAllMobileDrawers();
       await selectConversation(id);
       try {
-        window.history.replaceState(null, "", `/?conv=${encodeURIComponent(id)}`);
+        syncConvUrlBar(id, true);
       } catch (_) {}
     }
   });
@@ -3857,6 +3914,7 @@
     currentConvId = id;
     activeTimelineIdx = -1;
     const conv = conversations.find((c) => c.id === id);
+    if (conv) syncConvUrlBar(conv, false);
     if (conv && !activeRun) {
       const targetProv = conv.provider === "gemini" ? "gemini" : "aistudio";
       extensionState.provider = targetProv;
@@ -4594,11 +4652,31 @@
     }
   });
 
+  function updateComposerSendButtonFast() {
+    if (!promptTextarea || !runOrStopBtn) return;
+    const rawText = String(promptTextarea.textContent || "");
+    const hasImg = promptTextarea.getElementsByTagName("img").length > 0;
+    const isEmpty = rawText.length === 0 && !hasImg;
+    if (isEmpty && promptTextarea.innerHTML !== "") promptTextarea.innerHTML = "";
+    promptTextarea.classList.toggle("is-empty", isEmpty);
+    const hasDraft = rawText.trim().length > 0 || hasImg || pendingAttachments.length > 0;
+    const isRunning = Boolean(activeRun);
+    if (isRunning) {
+      if (midRunActions) midRunActions.hidden = !hasDraft;
+    } else {
+      runOrStopBtn.classList.toggle("ready", Boolean(hasDraft && extensionState.connected));
+    }
+  }
+
   function autoResizePrompt() {
-    extractEmbeddedImagesFromComposer();
-    syncPromptEmptyState();
-    renderStudioChromeAndSettings();
-    renderMentionPopover();
+    if (promptTextarea && promptTextarea.getElementsByTagName("img").length > 0) {
+      extractEmbeddedImagesFromComposer();
+    }
+    updateComposerSendButtonFast();
+    const rawText = String(promptTextarea?.textContent || "");
+    if ((mentionPopover && !mentionPopover.hidden) || rawText.includes("@") || rawText.trimStart().startsWith("/")) {
+      renderMentionPopover();
+    }
   }
   promptTextarea.addEventListener("input", autoResizePrompt);
 
@@ -5310,6 +5388,17 @@
     triggerConversationCompact();
   });
 
+  toolbarQuotaBadge?.addEventListener("click", () => {
+    quotaResetState = null;
+    renderQuotaCountdown();
+    api("/api/quota-reset", { method: "DELETE" }).catch(() => {});
+  });
+  window.addEventListener("popstate", () => {
+    const nextId = extractConvIdFromLocation();
+    if (nextId && nextId !== currentConvId && conversations.some((c) => c.id === nextId)) {
+      selectConversation(nextId).catch(() => {});
+    }
+  });
   toolbarTokenBadge?.addEventListener("click", () => {
     triggerConversationCompact();
   });
@@ -6097,6 +6186,12 @@
           return;
         }
 
+        if (msg.type === "quota_reset_updated") {
+          quotaResetState = msg.quotaReset || null;
+          renderQuotaCountdown();
+          return;
+        }
+
         if (msg.type === "conversation_deleted" && msg.conversationId) {
           handleConversationDeleted(msg.conversationId);
           return;
@@ -6305,7 +6400,7 @@
     connectWs();
     initPushNotifications();
 
-    const deepConvId = new URLSearchParams(window.location.search).get("conv");
+    const deepConvId = extractConvIdFromLocation();
     const initialConvId =
       deepConvId && conversations.some((c) => c.id === deepConvId)
         ? deepConvId

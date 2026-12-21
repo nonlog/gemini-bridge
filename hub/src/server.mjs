@@ -23,7 +23,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HUB_ROOT = path.resolve(__dirname, "..");
 const PUBLIC_DIR = path.join(HUB_ROOT, "public");
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(HUB_ROOT, "data"));
-export const HUB_VERSION = "3.15.7";
+export const HUB_VERSION = "3.15.8";
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -286,6 +286,7 @@ export async function createHubServer(options = {}) {
       type: "hub_run_state",
       activeRun: orchestrator.getActiveRun(),
       activeRuns: orchestrator.getActiveRuns(),
+    quotaReset: orchestrator.getQuotaReset(),
       queue: orchestrator.getQueueSnapshot(),
     });
   }
@@ -547,6 +548,11 @@ export async function createHubServer(options = {}) {
             ...getBridgeStatePayload(),
             conversations: db.listConversations(),
           });
+        }
+
+        if (req.method === "DELETE" && pathname === "/api/quota-reset") {
+          orchestrator.clearQuotaReset();
+          return sendJson(res, 200, { ok: true, quotaReset: null });
         }
 
         if (req.method === "PUT" && pathname === "/api/settings") {
@@ -1136,7 +1142,8 @@ export async function createHubServer(options = {}) {
         return sendJson(res, 404, { ok: false, error: "Unknown API endpoint" });
       }
 
-      const relPath = pathname === "/" ? "index.html" : pathname.slice(1);
+      const isSpaRoute = pathname === "/" || /^\/(?:build|playground|gemini)(?:\/[^/]+)?\/?$/i.test(pathname);
+      const relPath = isSpaRoute ? "index.html" : pathname.slice(1);
       const safeFile = path.resolve(PUBLIC_DIR, relPath);
       if (!safeFile.startsWith(PUBLIC_DIR) || !fs.existsSync(safeFile) || fs.statSync(safeFile).isDirectory()) {
         res.writeHead(404);
