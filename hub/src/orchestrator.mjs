@@ -12,6 +12,7 @@ import {
   isConcreteAiStudioSessionUrl,
   normalizeAiStudioUrl,
 } from "./db.mjs";
+import { pullWorkspaceSnapshot, pushWorkspaceChanges } from "./sandbox-sync.mjs";
 
 const CALL_BLOCK_RE = /@@MCP-CALL@@\s*([\s\S]*?)(?:@@END-MCP-CALL@@|@@END_MCP_CALL@@|@@\/MCP-CALL@@|$)/g;
 const MAX_TOOL_OUTPUT_CHARS = 12000;
@@ -234,15 +235,26 @@ export function parseQuotaResetTimestamp(text, now = Date.now()) {
   }
   return null;
 }
-export function buildNativeSystemInstructions(userSystemInstructions = "") {
-  const core = [
-    "[Gemini Bridge Core Protocol]",
-    "You are connected to live local/remote MCP servers via Gemini Bridge Hub.",
-    "1. Invoke external/local tools by outputting fenced JSON @@MCP-CALL@@ {\"id\":\"c1\",\"server\":\"...\",\"tool\":\"...\",\"arguments\":{}} @@END-MCP-CALL@@ blocks, then STOP immediately with ZERO trailing characters and wait for @@MCP-RESULT@@.",
-    "2. NEVER fall back to /app/applet Linux sandbox or claim local tools are unavailable — use your connected MCP servers.",
-    "3. On multi-step work, call bridge.report_progress({\"summary\":\"...\"}) in parallel with @@MCP-CALL@@ at substantive transitions (task start, confirmed root cause, before edits/builds/deploys, or blockers). Never repeat empty filler.",
-    "[/Gemini Bridge Core Protocol]"
-  ].join("\n");
+export function buildNativeSystemInstructions(userSystemInstructions = "", options = {}) {
+  const sandboxHybrid = Boolean(options?.sandboxHybrid);
+  const core = sandboxHybrid
+    ? [
+        "[Gemini Bridge Core Protocol — Sandbox Hybrid Mode]",
+        "You have BOTH your native AI Studio Build sandbox (/app/applet) AND live local/remote MCP servers via Gemini Bridge Hub. Minimize external MCP round-trips to save quota:",
+        "1. SANDBOX-FIRST CODING (0 EXTRA ROUNDS): Do multi-file reading, drafting, refactoring, JS/TS/Python/logic unit tests, and iterative bug-fixing natively inside your /app/applet sandbox within a single turn.",
+        "2. 1-CALL WORKSPACE SYNC: Pull local repo files into your sandbox in 1 batch via bridge.pull_workspace({\"workdir\":\"...\",\"paths\":[...]}), and push all finished edits/diffs back to the local machine in 1 batch via bridge.push_workspace({\"workdir\":\"...\",\"files\":[...],\"verifyCommand\":\"git status -s\"}).",
+        "3. MCP FOR MEMORY, DEVICES & CI: Output fenced JSON @@MCP-CALL@@ {\"id\":\"c1\",\"server\":\"...\",\"tool\":\"...\",\"arguments\":{}} @@END-MCP-CALL@@ blocks (then STOP immediately with ZERO trailing characters and wait for @@MCP-RESULT@@) for central memory (claude-mem / Hindsight), Windows/Linux/Android device execution & UI testing (CUA / browse / agent-device / CI), git commits/pushes with exact author identity, and live services.",
+        "4. On multi-step work, call bridge.report_progress({\"summary\":\"...\"}) in parallel with @@MCP-CALL@@ at substantive transitions. Never repeat empty filler.",
+        "[/Gemini Bridge Core Protocol]",
+      ].join("\n")
+    : [
+        "[Gemini Bridge Core Protocol]",
+        "You are connected to live local/remote MCP servers via Gemini Bridge Hub.",
+        "1. Invoke external/local tools by outputting fenced JSON @@MCP-CALL@@ {\"id\":\"c1\",\"server\":\"...\",\"tool\":\"...\",\"arguments\":{}} @@END-MCP-CALL@@ blocks, then STOP immediately with ZERO trailing characters and wait for @@MCP-RESULT@@.",
+        "2. NEVER fall back to /app/applet Linux sandbox or claim local tools are unavailable — use your connected MCP servers.",
+        "3. On multi-step work, call bridge.report_progress({\"summary\":\"...\"}) in parallel with @@MCP-CALL@@ at substantive transitions (task start, confirmed root cause, before edits/builds/deploys, or blockers). Never repeat empty filler.",
+        "[/Gemini Bridge Core Protocol]",
+      ].join("\n");
   const extra = String(userSystemInstructions || "").trim();
   return extra ? `${core}\n\n[User System Instructions]\n${extra}\n[/User System Instructions]` : core;
 }
@@ -255,7 +267,7 @@ export function computeToolsSignature(filteredServers, systemInstructions = "") 
     }
   }
   const payload = JSON.stringify({
-    v: 2,
+    v: 3,
     tools: toolKeys.sort(),
     sys: String(systemInstructions || "").trim(),
   });
@@ -264,6 +276,7 @@ export function computeToolsSignature(filteredServers, systemInstructions = "") 
 
 export function buildCompactToolsBootstrap(filteredServers, systemInstructions = "", isUpdate = false, options = {}) {
   const allowNativeMcp = Boolean(options.allowNativeMcp);
+  const sandboxHybrid = Boolean(options.sandboxHybrid);
   const disabledNativeNames = Array.isArray(options.disabledNativeNames) ? options.disabledNativeNames : [];
   const blocks = [];
   const cleanSys = String(systemInstructions || "").trim();
@@ -306,6 +319,11 @@ export function buildCompactToolsBootstrap(filteredServers, systemInstructions =
       isUpdate ? "[MCP Bridge Toolset Updated]" : "[MCP Bridge Instructions]",
       "You are connected to the user's live remote MCP servers through an external automated Bridge Hub.",
       leadRule,
+      ...(sandboxHybrid
+        ? [
+            "SANDBOX HYBRID WORKFLOW (SAVE 70-85% QUOTA ROUNDS): You have BOTH your native Build sandbox (/app/applet) and external MCP servers. Instead of burning 20+ external @@MCP-CALL@@ rounds on file-by-file reads/edits: (1) Round 1: recall central memory (claude-mem/Hindsight) + pull target local repo files in 1 shot via bridge.pull_workspace({\"workdir\":\"...\",\"paths\":[...]}); (2) Round 2: draft, refactor, and run JS/TS/Python/logic tests across multiple files natively inside /app/applet within a single turn, then sync all edits back in 1 shot via bridge.push_workspace({\"workdir\":\"...\",\"files\":[{\"path\":\"...\",\"content\":\"...\"}],\"verifyCommand\":\"git status -s\"}); (3) Round 3: use MCP for native/device/CI builds, CUA/browser/Android verification, git push, and memory write-back.",
+          ]
+        : []),
       "BATCHING RULE (MINIMIZE ROUNDS): Emit all independent @@MCP-CALL@@ blocks in parallel in the same reply. Whenever a server exposes an 'execute' tool (such as executor.execute or gemini-workspace.execute) and you need >=2 sequential searches, reads, or edits, batch them into ONE single 'execute' JavaScript call so the task finishes in 1-2 rounds.",
       "TOKEN BUDGET RULE (PREVENT CONTEXT BLOAT): Never read large files (>250 lines) in full without line bounds. First locate target lines via quick_outline, read_slices, or batch_search, then call read_file with explicit StartLine/EndLine (+/-50 lines). For verbose shell/test/git commands, use concise flags (e.g. --stat, -n 30) or `rtk` when available. Outputs >12KB or >250 lines are automatically spilled to Hub memory and returned as a head+tail preview with a result id — only call bridge.read_result if you actually need omitted middle lines.",
       "PROGRESS COMMENTARY RULE (EVENT-DRIVEN, ZERO FILLER): On multi-step work, write 1 crisp sentence in the user language (concrete finding just confirmed + immediate next step) BEFORE your @@MCP-CALL@@ block ONLY at substantive transitions: task start, when a concrete finding/root cause is confirmed, right before state-changing edits/builds/deploys, or on blockers/pivots. Never emit empty filler like '正在检索/核实...' without new facts, never pause for a progress-only reply while work remains, and still STOP with ZERO trailing characters after @@END-MCP-CALL@@.",
@@ -316,8 +334,8 @@ export function buildCompactToolsBootstrap(filteredServers, systemInstructions =
       "@@END-MCP-CALL@@",
       "```",
       "",
-      "Built-in Bridge Tool (always available, zero latency):",
-      'Server "bridge":\n  - read_result(id*, startLine, endLine, pattern, maxLines): Read specific line ranges or regex matches from a spilled/truncated tool output stored on the Hub (default 120 lines, max 250).\n  - report_progress(summary*): Post a concise 1-sentence Codex-style progress update in the user language (concrete finding just confirmed + immediate next step) live in the chat stream. Call in parallel with your @@MCP-CALL@@ batch ONLY at substantive transitions (task start, confirmed root cause/finding, right before edits/builds/deploys, or blockers/pivots). Never repeat empty filler without new facts.',
+      "Built-in Bridge Tools (always available, zero latency):",
+      'Server "bridge":\n  - read_result(id*, startLine, endLine, pattern, maxLines): Read specific line ranges or regex matches from a spilled/truncated tool output stored on the Hub (default 120 lines, max 250).\n  - report_progress(summary*): Post a concise 1-sentence Codex-style progress update in the user language (concrete finding just confirmed + immediate next step) live in the chat stream. Call in parallel with your @@MCP-CALL@@ batch ONLY at substantive transitions. Never repeat empty filler.\n  - pull_workspace(workdir*, paths?, maxFiles?, maxTotalBytes?, host?): Pull a multi-file source snapshot + git status from a local workspace (e.g. D:\\Workspace\\repo on Log or /root/Workspace/repo on marble) in 1 round so you can inspect/edit/test across files natively without per-file MCP round-trips.\n  - push_workspace(workdir*, files?, patch?, deletePaths?, verifyCommand?, host?): Push multiple edited/created files (files:[{path, content, delete?}]) or a unified git diff (patch) back to the local workspace AND optionally run verifyCommand in 1 atomic round.',
       "",
       "Enabled MCP Servers & Tools:",
       sections.join("\n\n"),
@@ -718,18 +736,30 @@ export function estimateActiveContextTokens(messages = []) {
 
   let activeTokens = 0;
   let messagesSinceCompact = 0;
+  let latestOfficialTokens = 0;
+  let deltaAfterOfficial = 0;
+  const startIdx = lastCompactIdx >= 0 ? lastCompactIdx + 1 : 0;
   if (lastCompactIdx >= 0) {
     const compactMsg = list[lastCompactIdx];
     activeTokens += Math.max(1200, Math.round(estimateTextTokens(compactMsg?.content || "") * 2.1));
-    for (let i = lastCompactIdx + 1; i < list.length; i++) {
-      const m = list[i];
-      if (!m) continue;
-      messagesSinceCompact += 1;
-      activeTokens += estimateTextTokens(m.content) + estimateTextTokens(m.meta?.thought || "") + 36;
+  }
+  for (let i = startIdx; i < list.length; i++) {
+    const m = list[i];
+    if (!m) continue;
+    messagesSinceCompact += 1;
+    const msgTok = estimateTextTokens(m.content) + estimateTextTokens(m.meta?.thought || "") + 36;
+    activeTokens += msgTok;
+    const recTok = Number(m.meta?.tokenCount || 0);
+    const recText = String(m.meta?.tokenText || "").trim();
+    if (recTok > 0 && !recText.startsWith("~")) {
+      latestOfficialTokens = recTok;
+      deltaAfterOfficial = 0;
+    } else if (latestOfficialTokens > 0) {
+      deltaAfterOfficial += msgTok;
     }
-  } else {
-    activeTokens = totalTokens;
-    messagesSinceCompact = list.length;
+  }
+  if (latestOfficialTokens > 0) {
+    activeTokens = Math.max(activeTokens, latestOfficialTokens + deltaAfterOfficial);
   }
 
   return {
@@ -2385,7 +2415,17 @@ export class BridgeOrchestrator {
       );
       if (acquired && acquired.ok && typeof acquired.tabId === "number") {
         if (desiredProvider === "aistudio" && !conv.tools_injected) {
-          this.sendControlCommand({ action: "set_system_instructions", provider: "aistudio", targetTabId: acquired.tabId, url: concreteUrl || undefined, text: buildNativeSystemInstructions(hubSettings?.systemInstructions || "") }, 6000).catch(() => {});
+          const useHybridSys = desiredMode === "apps" && hubSettings?.buildSandboxHybrid !== false;
+          await this.sendControlCommand(
+            {
+              action: "set_system_instructions",
+              provider: "aistudio",
+              targetTabId: acquired.tabId,
+              url: concreteUrl || undefined,
+              text: buildNativeSystemInstructions(hubSettings?.systemInstructions || "", { sandboxHybrid: useHybridSys }),
+            },
+            4500
+          ).catch(() => {});
         }
         if (run) run.targetTabId = acquired.tabId;
         this.conversationTabIds.set(conv.id, acquired.tabId);
@@ -2600,6 +2640,7 @@ export class BridgeOrchestrator {
           provider: convProvider,
           targetMode: desiredMode,
           subMode: preservedSubMode,
+          ...(typeof compactTabId === "number" ? { targetTabId: compactTabId } : {}),
         },
         12000
       ).catch(() => {});
@@ -2610,9 +2651,26 @@ export class BridgeOrchestrator {
       (provAfter.mode === "chat" || convProvider === "gemini") &&
       extAfter?.temporaryChat
     ) {
-      await this.sendControlCommand({ action: "disable_temporary_chat", provider: convProvider }, 12000).catch(
-        () => {}
-      );
+      await this.sendControlCommand(
+        {
+          action: "disable_temporary_chat",
+          provider: convProvider,
+          ...(typeof compactTabId === "number" ? { targetTabId: compactTabId } : {}),
+        },
+        12000
+      ).catch(() => {});
+    }
+    if (convProvider === "aistudio" && typeof compactTabId === "number") {
+      const useHybridSys = desiredMode === "apps" && hubSettings?.buildSandboxHybrid !== false;
+      await this.sendControlCommand(
+        {
+          action: "set_system_instructions",
+          provider: "aistudio",
+          targetTabId: compactTabId,
+          text: buildNativeSystemInstructions(hubSettings?.systemInstructions || "", { sandboxHybrid: useHybridSys }),
+        },
+        4500
+      ).catch(() => {});
     }
 
     // 2. Synthesize structured engineering handoff summary in Turn 1 of the clean tab
@@ -2996,13 +3054,18 @@ export class BridgeOrchestrator {
             (n) => (hubSettings.disabledMcpServers || []).includes(n) && !turnForcedServers.has(n)
           )
         : [];
+      const isSandboxHybrid =
+        convProvider === "aistudio" &&
+        (conv.mode || "apps") === "apps" &&
+        hubSettings.buildSandboxHybrid !== false;
       const bootstrapOpts = {
         allowNativeMcp: useGeminiNativeMcp,
         disabledNativeNames,
+        sandboxHybrid: isSandboxHybrid,
       };
       const currentSig = computeToolsSignature(
         bridgeServers,
-        `${hubSettings.systemInstructions || ""}||gemNat:${useGeminiNativeMcp}||disNat:${disabledNativeNames.join(",")}`
+        `${hubSettings.systemInstructions || ""}||gemNat:${useGeminiNativeMcp}||disNat:${disabledNativeNames.join(",")}||hyb:${isSandboxHybrid}`
       );
 
       // Support explicit /reinject (or /inject alias) [optional prompt] to force full MCP protocol + tool re-injection
@@ -3041,6 +3104,20 @@ export class BridgeOrchestrator {
           }
           markToolsInjectedAfterRound1 = true;
         } else if (conv.tools_signature !== currentSig) {
+          if (convProvider === "aistudio" && typeof explicitTargetTabId === "number") {
+            await this.sendControlCommand(
+              {
+                action: "set_system_instructions",
+                provider: "aistudio",
+                targetTabId: explicitTargetTabId,
+                url: conv.aistudio_url || undefined,
+                text: buildNativeSystemInstructions(hubSettings.systemInstructions || "", {
+                  sandboxHybrid: isSandboxHybrid,
+                }),
+              },
+              4500
+            ).catch(() => {});
+          }
           const delta = buildCompactToolsBootstrap(
             bridgeServers,
             hubSettings.systemInstructions,
@@ -3337,15 +3414,16 @@ export class BridgeOrchestrator {
         // Auto-heal MCP tool amnesia (e.g. after AI Studio server-side context compression or in-place summary):
         // If the model reports missing MCP/local bridge tools or /app/applet sandbox isolation while enabled
         // bridgeServers exist, automatically re-inject the full MCP protocol + tool catalog and retry immediately!
+        const amnesiaRegex = isSandboxHybrid
+          ? /(?:无法调用(?:外部|本地)(?:工具|命令)|无法访问\s*(?:Windows|本地)|丢失了?[^\n。]{0,30}(?:MCP|桥接|工具|gemini-workspace|executor)|重新(?:连接|挂载|注入)[^\n。]{0,30}(?:MCP|桥接|工作区|本地|工具|gemini-workspace|executor)|断开[^\n。]{0,30}(?:本地|仓库|连接|桥接)|没有[^\n。]{0,30}(?:MCP|桥接|外部工具|本地[^\n。]{0,12}文件|gemini-workspace|agentdock)|缺少[^\n。]{0,20}(?:MCP|桥接)|未注入[^\n。]{0,20}(?:MCP|工具)|桥接(?:调用)?协议[^\n。]{0,20}(?:清掉|丢失|缺失|没有)|no\s+(?:mcp|external|local)\s+tools|lost\s+(?:the\s+)?(?:mcp|bridge|local|gemini-workspace|executor)\s+tools?|re-?(?:mount|attach|inject)\s+(?:the\s+)?(?:mcp|bridge|gemini-workspace)|cannot\s+call\s+(?:external|local)\s+(?:tools|commands)|disconnected\s+from\s+(?:local|workspace)|mcp\s+bridge\s+protocol\s+(?:missing|lost|not\s+available))/i
+          : /(?:无法调用(?:外部|本地)(?:工具|命令)|无法访问\s*(?:Windows|本地)|仅[有在]?[^\n。]{0,16}Linux\s*沙箱|丢失了?[^\n。]{0,30}(?:MCP|桥接|工具|gemini-workspace|executor)|重新(?:连接|挂载|注入)[^\n。]{0,30}(?:MCP|桥接|工作区|本地|工具|gemini-workspace|executor)|断开[^\n。]{0,30}(?:本地|仓库|连接|桥接)|\/app\/applet|隔离的\s*Linux|没有[^\n。]{0,30}(?:MCP|桥接|外部工具|本地[^\n。]{0,12}文件|gemini-workspace|agentdock)|缺少[^\n。]{0,20}(?:MCP|桥接)|未注入[^\n。]{0,20}(?:MCP|工具)|桥接(?:调用)?协议[^\n。]{0,20}(?:清掉|丢失|缺失|没有)|no\s+(?:mcp|external|local)\s+tools|lost\s+(?:the\s+)?(?:mcp|bridge|local|gemini-workspace|executor)\s+tools?|re-?(?:mount|attach|inject)\s+(?:the\s+)?(?:mcp|bridge|gemini-workspace)|cannot\s+call\s+(?:external|local)\s+(?:tools|commands)|disconnected\s+from\s+(?:local|workspace)|mcp\s+bridge\s+protocol\s+(?:missing|lost|not\s+available))/i;
         const looksLikeToolAmnesia =
           isFinalRound &&
           !run.cancelled &&
           autoReinjectCountThisRun < 2 &&
           !isInPlaceSummarizePrompt &&
           bridgeServers.length > 0 &&
-          /(?:无法调用(?:外部|本地)(?:工具|命令)|无法访问\s*(?:Windows|本地)|仅[有在]?[^\n。]{0,16}Linux\s*沙箱|丢失了?[^\n。]{0,30}(?:MCP|桥接|工具|gemini-workspace|executor)|重新(?:连接|挂载|注入)[^\n。]{0,30}(?:MCP|桥接|工作区|本地|工具|gemini-workspace|executor)|断开[^\n。]{0,30}(?:本地|仓库|连接|桥接)|\/app\/applet|隔离的\s*Linux|没有[^\n。]{0,30}(?:MCP|桥接|外部工具|本地[^\n。]{0,12}文件|gemini-workspace|agentdock)|缺少[^\n。]{0,20}(?:MCP|桥接)|未注入[^\n。]{0,20}(?:MCP|工具)|桥接(?:调用)?协议[^\n。]{0,20}(?:清掉|丢失|缺失|没有)|no\s+(?:mcp|external|local)\s+tools|lost\s+(?:the\s+)?(?:mcp|bridge|local|gemini-workspace|executor)\s+tools?|re-?(?:mount|attach|inject)\s+(?:the\s+)?(?:mcp|bridge|gemini-workspace)|cannot\s+call\s+(?:external|local)\s+(?:tools|commands)|disconnected\s+from\s+(?:local|workspace)|mcp\s+bridge\s+protocol\s+(?:missing|lost|not\s+available))/i.test(
-            cleanProse
-          );
+          amnesiaRegex.test(cleanProse);
         if (looksLikeToolAmnesia && round < maxToolRounds) {
           autoReinjectCountThisRun += 1;
           conv = this.db.updateConversation(conversationId, {
@@ -3360,7 +3438,10 @@ export class BridgeOrchestrator {
             bootstrapOpts
           );
           if (bootstrap) {
-            outboundPrompt = `${bootstrap}\n\n[MCP Bridge Auto-Reinjected: AI Studio context compression cleared earlier instructions; full MCP protocol and local tool catalog have been restored above. Do NOT use /app/applet — immediately continue executing the user's task using @@MCP-CALL@@ now.]\n\nUser request:\n${effectiveUserPrompt}`;
+            const reinjectHint = isSandboxHybrid
+              ? "[MCP Bridge Auto-Reinjected: Context compression cleared earlier MCP declarations; full MCP protocol and bridge.pull_workspace / bridge.push_workspace tools are restored above. Continue completing the user's task now.]"
+              : "[MCP Bridge Auto-Reinjected: AI Studio context compression cleared earlier instructions; full MCP protocol and local tool catalog have been restored above. Do NOT use /app/applet — immediately continue executing the user's task using @@MCP-CALL@@ now.]";
+            outboundPrompt = `${bootstrap}\n\n${reinjectHint}\n\nUser request:\n${effectiveUserPrompt}`;
             markToolsInjectedAfterRound1 = true;
             isFinalRound = false;
             continue;
@@ -3384,6 +3465,8 @@ export class BridgeOrchestrator {
           durationMs: roundDurationMs,
           toolCallCount: calls.length,
           model: turnRes.model || conv.model || "",
+          ...(typeof turnRes.tokenCount === "number" && turnRes.tokenCount > 0 ? { tokenCount: turnRes.tokenCount } : {}),
+          ...(turnRes.tokenText ? { tokenText: String(turnRes.tokenText) } : {}),
         };
 
         if (isFinalRound) {
@@ -3467,6 +3550,46 @@ export class BridgeOrchestrator {
                   tool: "read_result",
                   arguments: call.arguments || {},
                   ok: res.ok,
+                  durationMs,
+                });
+                this.broadcastToClients({ type: "message_added", conversationId, message: toolMsg });
+                return block;
+              }
+
+              if (call.server === "bridge" && (call.tool === "pull_workspace" || call.tool === "push_workspace")) {
+                const startedAt = Date.now();
+                let syncRes;
+                try {
+                  syncRes =
+                    call.tool === "pull_workspace"
+                      ? await pullWorkspaceSnapshot({
+                          mcpPool: this.mcpPool,
+                          hubSettings: latestHubSettings,
+                          turnForcedServers,
+                          args: sanitizeMcpToolArgs(call.arguments || {}),
+                        })
+                      : await pushWorkspaceChanges({
+                          mcpPool: this.mcpPool,
+                          hubSettings: latestHubSettings,
+                          turnForcedServers,
+                          args: sanitizeMcpToolArgs(call.arguments || {}),
+                        });
+                } catch (err) {
+                  syncRes = { ok: false, text: err instanceof Error ? err.message : String(err) };
+                }
+                const readable = extractReadableToolResult(syncRes.ok, syncRes.text, {
+                  server: "bridge",
+                  tool: call.tool,
+                  spill: true,
+                });
+                const durationMs = Date.now() - startedAt;
+                const block = formatMcpResultPayload(call, syncRes.ok, readable, durationMs);
+                const toolMsg = this.db.addMessage(conversationId, "tool", readable, {
+                  id: call.id,
+                  server: "bridge",
+                  tool: call.tool,
+                  arguments: call.arguments || {},
+                  ok: syncRes.ok,
                   durationMs,
                 });
                 this.broadcastToClients({ type: "message_added", conversationId, message: toolMsg });
@@ -3620,12 +3743,15 @@ export class BridgeOrchestrator {
         }
         roundsSinceProgress += 1;
         const needProgressNudge = roundsSinceProgress >= 3;
+        const baseKeepaliveMsg = isSandboxHybrid
+          ? '[MCP Bridge Notice: Sandbox Hybrid active — do multi-file coding & tests natively in /app/applet in 1 turn, sync back in 1 call via bridge.push_workspace, and use @@MCP-CALL@@ for local device/CI/memory ops.]'
+          : '[MCP Bridge Notice: Local MCP tools remain connected. Continue invoking local tools via @@MCP-CALL@@ {"id":"...","server":"...","tool":"...","args":{}} @@END-MCP-CALL@@ — never fall back to /app/applet sandbox.]';
         const keepaliveFooter =
           resultBlocks.length > 0 && bridgeServers.length > 0
             ? [
                 needProgressNudge
-                  ? `[MCP Bridge Notice: Local MCP tools remain connected. Continue via @@MCP-CALL@@ — never fall back to /app/applet. IMPORTANT: You have run ${roundsSinceProgress} tool rounds without a progress update; include bridge.report_progress({"summary":"1 concise sentence in user language: concrete finding + next step"}) in parallel with your next @@MCP-CALL@@ batch.]`
-                  : '[MCP Bridge Notice: Local MCP tools remain connected. Continue invoking local tools via @@MCP-CALL@@ {"id":"...","server":"...","tool":"...","args":{}} @@END-MCP-CALL@@ — never fall back to /app/applet sandbox.]',
+                  ? `${baseKeepaliveMsg.slice(0, -1)} IMPORTANT: You have run ${roundsSinceProgress} tool rounds without a progress update; include bridge.report_progress({"summary":"1 concise sentence in user language: concrete finding + next step"}) in parallel with your next @@MCP-CALL@@ batch.]`
+                  : baseKeepaliveMsg,
               ]
             : [];
         outboundPrompt = [...resultPrefixBlocks, ...resultBlocks, ...keepaliveFooter, ...steerBlocks].join("\n\n");
@@ -3642,7 +3768,10 @@ export class BridgeOrchestrator {
           midLoopSettings.autoCompactEnabled !== false
         ) {
           const midCtx = estimateActiveContextTokens(this.db.getMessages(conversationId));
-          if (midCtx.activeTokens >= midLoopAutoCompactLimit && midCtx.messagesSinceCompact >= 6) {
+          const liveOfficialTok =
+            latestTokenCount > 0 && !String(latestTokenText || "").trim().startsWith("~") ? latestTokenCount : 0;
+          const effectiveMidTokens = Math.max(midCtx.activeTokens, liveOfficialTok);
+          if (effectiveMidTokens >= midLoopAutoCompactLimit && midCtx.messagesSinceCompact >= 6) {
             midLoopCompactionsThisRun += 1;
             const prevPhase = run.phase;
             run.phase = "compacting";
@@ -3659,6 +3788,9 @@ export class BridgeOrchestrator {
                 run.targetTabId = compactOut.tabId;
                 this.conversationTabIds.set(conversationId, compactOut.tabId);
               }
+              latestTokenCount = compactOut.afterTokens || 0;
+              peakTokenCount = latestTokenCount;
+              latestTokenText = latestTokenCount ? `~${latestTokenCount}` : "";
               const freshBoot =
                 bridgeServers.length > 0
                   ? buildCompactToolsBootstrap(bridgeServers, midLoopSettings.systemInstructions, false, bootstrapOpts)

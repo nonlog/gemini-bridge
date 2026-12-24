@@ -10145,7 +10145,7 @@
     } finally {
       try {
         const openDialog = document.querySelector("mat-dialog-container, .cdk-overlay-container [role='dialog']");
-        if (openDialog && isVisible(openDialog) && /renames+app|edits+apps+name/i.test(openDialog.textContent || "")) {
+        if (openDialog && isVisible(openDialog) && /rename\s+app|edit\s+app\s+name/i.test(openDialog.textContent || "")) {
           const cancelBtn = Array.from(openDialog.querySelectorAll("button")).find((b) => isVisible(b) && /^(?:cancel|close|取消|关闭)$/i.test((b.textContent || b.getAttribute("aria-label") || "").trim()));
           if (cancelBtn) cancelBtn.click();
           else document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, which: 27, bubbles: true }));
@@ -10179,12 +10179,22 @@
             return null;
           };
           let ta = findSysTextarea();
+          let toggledPlaygroundSys = null;
           if (!ta && detectMode() === "apps") {
             const settingsBtn = document.querySelector("button.page-settings-button, button[aria-label='App settings' i], button[aria-label='Settings']:not(.trigger-button):not(.mat-mdc-menu-trigger)");
             if (settingsBtn && isVisible(settingsBtn)) {
               settingsBtn.click();
               openedPanel = true;
               for (let i = 0; i < 10; i++) { await sleep(90); ta = findSysTextarea(); if (ta) break; }
+            }
+          } else if (!ta && detectMode() === "chat") {
+            const sysToggle = document.querySelector(
+              'button[aria-label*="System instructions" i], ms-system-instructions button, [data-test-id*="system-instruction" i] button, .system-instructions-header button'
+            );
+            if (sysToggle && isVisible(sysToggle)) {
+              sysToggle.click();
+              toggledPlaygroundSys = sysToggle;
+              for (let i = 0; i < 8; i++) { await sleep(80); ta = findSysTextarea(); if (ta) break; }
             }
           }
           if (!ta) return { ok: true, skipped: "no_sys_input" };
@@ -10197,6 +10207,9 @@
           ta.dispatchEvent(new Event("change", { bubbles: true }));
           await sleep(100);
           ta.blur();
+          if (toggledPlaygroundSys && isVisible(toggledPlaygroundSys) && toggledPlaygroundSys.getAttribute("aria-expanded") === "true") {
+            toggledPlaygroundSys.click();
+          }
           return { ok: true, length: text.length };
         } catch (err) {
           return { ok: false, error: err instanceof Error ? err.message : String(err) };

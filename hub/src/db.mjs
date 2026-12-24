@@ -393,12 +393,15 @@ export class BridgeDb {
     const rawFold = this.getSetting("foldFinishedWork", true);
     const rawAutoTemp = this.getSetting("autoDisableTemporaryChat", true);
     const rawHaptics = this.getSetting("hapticsEnabled", true);
-    if (!this.getSetting("autoCompactDefaultOff_v31212", false)) {
-      this.setSetting("autoCompactEnabled", false);
-      this.setSetting("autoCompactDefaultOff_v31212", true);
+    if (!this.getSetting("autoCompactDefaultOn_v3160", false)) {
+      if (this.getSetting("autoCompactEnabled", null) === null) {
+        this.setSetting("autoCompactEnabled", true);
+      }
+      this.setSetting("autoCompactDefaultOn_v3160", true);
     }
-    const rawAutoCompact = this.getSetting("autoCompactEnabled", false);
+    const rawAutoCompact = this.getSetting("autoCompactEnabled", true);
     const rawAutoCompactTokens = this.getSetting("autoCompactTokens", DEFAULT_AUTO_COMPACT_TOKENS);
+    const rawBuildSandboxHybrid = this.getSetting("buildSandboxHybrid", true);
     const rawDefaultByProv = this.getSetting("defaultAccountByProvider", {});
     return {
       disabledMcpServers: this.getSetting("disabledMcpServers", []),
@@ -410,8 +413,9 @@ export class BridgeDb {
       foldFinishedWork: rawFold !== false,
       autoDisableTemporaryChat: rawAutoTemp !== false,
       hapticsEnabled: rawHaptics !== false,
-      autoCompactEnabled: Boolean(rawAutoCompact),
+      autoCompactEnabled: rawAutoCompact !== false,
       autoCompactTokens: clampAutoCompactTokens(rawAutoCompactTokens),
+      buildSandboxHybrid: rawBuildSandboxHybrid !== false,
       defaultAccountEmail: String(this.getSetting("defaultAccountEmail", "") || ""),
       defaultAccountByProvider:
         rawDefaultByProv && typeof rawDefaultByProv === "object" && !Array.isArray(rawDefaultByProv)
@@ -467,6 +471,8 @@ export class BridgeDb {
         patch.autoCompactTokens !== undefined
           ? clampAutoCompactTokens(patch.autoCompactTokens)
           : cur.autoCompactTokens,
+      buildSandboxHybrid:
+        patch.buildSandboxHybrid !== undefined ? Boolean(patch.buildSandboxHybrid) : cur.buildSandboxHybrid,
       defaultAccountEmail:
         patch.defaultAccountEmail !== undefined
           ? String(patch.defaultAccountEmail || "").trim()
@@ -487,6 +493,7 @@ export class BridgeDb {
     this.setSetting("hapticsEnabled", next.hapticsEnabled);
     this.setSetting("autoCompactEnabled", next.autoCompactEnabled);
     this.setSetting("autoCompactTokens", next.autoCompactTokens);
+    this.setSetting("buildSandboxHybrid", next.buildSandboxHybrid);
     this.setSetting("defaultAccountEmail", next.defaultAccountEmail);
     this.setSetting("defaultAccountByProvider", next.defaultAccountByProvider);
     return next;

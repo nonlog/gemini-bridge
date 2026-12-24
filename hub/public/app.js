@@ -361,8 +361,11 @@
   const maxToolRoundsLabel = document.getElementById("maxToolRoundsLabel");
   const maxToolRoundsSub = document.getElementById("maxToolRoundsSub");
   const maxToolRoundsInput = document.getElementById("maxToolRoundsInput");
+  const swBuildSandboxHybrid = document.getElementById("swBuildSandboxHybrid");
   const swAutoCompact = document.getElementById("swAutoCompact");
   const autoCompactTokensInput = document.getElementById("autoCompactTokensInput");
+  const sysBuiltinPre = document.getElementById("sysBuiltinPre");
+  const sysBuiltinLabel = document.getElementById("sysBuiltinLabel");
 
   const enabledMcpSummary = document.getElementById("enabledMcpSummary");
   const nativeToolsBlock = document.getElementById("nativeToolsBlock");
@@ -1043,22 +1046,30 @@
     }
     let activeTokens = 0;
     let messagesSinceCompact = 0;
+    let latestOfficialTokens = 0;
+    let deltaAfterOfficial = 0;
+    const startIdx = lastCompactIdx >= 0 ? lastCompactIdx + 1 : 0;
     if (lastCompactIdx >= 0) {
       const cm = list[lastCompactIdx];
       activeTokens += Math.max(1200, Math.round(estimateTextTokensClient(cm?.content || "") * 2.1));
-      for (let i = lastCompactIdx + 1; i < list.length; i++) {
-        const m = list[i];
-        if (!m) continue;
-        messagesSinceCompact += 1;
-        activeTokens += estimateTextTokensClient(m.content) + estimateTextTokensClient(m.meta?.thought || "") + 36;
+    }
+    for (let i = startIdx; i < list.length; i++) {
+      const m = list[i];
+      if (!m) continue;
+      messagesSinceCompact += 1;
+      const msgTok = estimateTextTokensClient(m.content) + estimateTextTokensClient(m.meta?.thought || "") + 36;
+      activeTokens += msgTok;
+      const recTok = Number(m.meta?.tokenCount || 0);
+      const recText = String(m.meta?.tokenText || "").trim();
+      if (recTok > 0 && !recText.startsWith("~")) {
+        latestOfficialTokens = recTok;
+        deltaAfterOfficial = 0;
+      } else if (latestOfficialTokens > 0) {
+        deltaAfterOfficial += msgTok;
       }
-    } else {
-      for (let i = 0; i < list.length; i++) {
-        const m = list[i];
-        if (!m) continue;
-        messagesSinceCompact += 1;
-        activeTokens += estimateTextTokensClient(m.content) + estimateTextTokensClient(m.meta?.thought || "") + 36;
-      }
+    }
+    if (latestOfficialTokens > 0) {
+      activeTokens = Math.max(activeTokens, latestOfficialTokens + deltaAfterOfficial);
     }
     return { activeTokens, messagesSinceCompact, compactionCount };
   }
@@ -2411,6 +2422,35 @@
       maxToolRoundsInput.value = String(
         activeProvider === "gemini" ? hubSettings.geminiMaxToolRounds || 6 : hubSettings.maxToolRounds || 50
       );
+    }
+    if (swBuildSandboxHybrid) {
+      setSwitchVisual(swBuildSandboxHybrid, hubSettings.buildSandboxHybrid !== false, false);
+    }
+    if (sysBuiltinPre) {
+      const hybridActive = activeProvider === "aistudio" && activeMode === "apps" && hubSettings.buildSandboxHybrid !== false;
+      if (sysBuiltinLabel) {
+        sysBuiltinLabel.textContent = hybridActive
+          ? "Built-in core protocol · Sandbox Hybrid (auto-synced)"
+          : "Built-in core protocol · Strict MCP (auto-synced)";
+      }
+      sysBuiltinPre.textContent = hybridActive
+        ? [
+            "[Gemini Bridge Core Protocol — Sandbox Hybrid Mode]",
+            "You have BOTH your native AI Studio Build sandbox (/app/applet) AND live local/remote MCP servers via Gemini Bridge Hub. Minimize external MCP round-trips to save quota:",
+            "1. SANDBOX-FIRST CODING (0 EXTRA ROUNDS): Do multi-file reading, drafting, refactoring, JS/TS/Python/logic unit tests, and iterative bug-fixing natively inside your /app/applet sandbox within a single turn.",
+            '2. 1-CALL WORKSPACE SYNC: Pull local repo files into your sandbox in 1 batch via bridge.pull_workspace({"workdir":"...","paths":[...]}), and push all finished edits/diffs back to the local machine in 1 batch via bridge.push_workspace({"workdir":"...","files":[...],"verifyCommand":"git status -s"}).',
+            '3. MCP FOR MEMORY, DEVICES & CI: Output fenced JSON @@MCP-CALL@@ {"id":"c1","server":"...","tool":"...","arguments":{}} @@END-MCP-CALL@@ blocks (then STOP immediately with ZERO trailing characters and wait for @@MCP-RESULT@@) for central memory (claude-mem / Hindsight), Windows/Linux/Android device execution & UI testing (CUA / browse / agent-device / CI), git commits/pushes with exact author identity, and live services.',
+            '4. On multi-step work, call bridge.report_progress({"summary":"..."}) in parallel with @@MCP-CALL@@ at substantive transitions. Never repeat empty filler.',
+            "[/Gemini Bridge Core Protocol]",
+          ].join("\n")
+        : [
+            "[Gemini Bridge Core Protocol]",
+            "You are connected to live local/remote MCP servers via Gemini Bridge Hub.",
+            '1. Invoke external/local tools by outputting fenced JSON @@MCP-CALL@@ {"id":"c1","server":"...","tool":"...","arguments":{}} @@END-MCP-CALL@@ blocks, then STOP immediately with ZERO trailing characters and wait for @@MCP-RESULT@@.',
+            "2. NEVER fall back to /app/applet Linux sandbox or claim local tools are unavailable — use your connected MCP servers.",
+            '3. On multi-step work, call bridge.report_progress({"summary":"..."}) in parallel with @@MCP-CALL@@ at substantive transitions (task start, confirmed root cause, before edits/builds/deploys, or blockers). Never repeat empty filler.',
+            "[/Gemini Bridge Core Protocol]",
+          ].join("\n");
     }
     if (swAutoCompact) {
       setSwitchVisual(swAutoCompact, hubSettings.autoCompactEnabled !== false, false);
@@ -5332,6 +5372,16 @@
     );
   });
 
+  swBuildSandboxHybrid?.addEventListener("click", () => {
+    const next = swBuildSandboxHybrid.getAttribute("aria-checked") !== "true";
+    saveHubSettingsPatch(
+      { buildSandboxHybrid: next },
+      next
+        ? "Build sandbox hybrid: ON (sandbox coding + MCP sync/memory)"
+        : "Build sandbox hybrid: OFF (strict MCP-only)"
+    );
+  });
+
   swAutoCompact?.addEventListener("click", () => {
     const next = swAutoCompact.getAttribute("aria-checked") !== "true";
     saveHubSettingsPatch(
@@ -6293,11 +6343,19 @@
         }
 
         if (msg.type === "message_added" && msg.message) {
+          if (msg.message.meta?.isCompaction && msg.conversationId) {
+            officialTokensByConv.delete(msg.conversationId);
+            if (msg.conversationId === currentConvId) {
+              extensionState.tokenCount = Number(msg.message.meta?.afterTokens) || 0;
+              extensionState.tokenText = extensionState.tokenCount ? `~${extensionState.tokenCount}` : "";
+            }
+          }
           if (msg.conversationId === currentConvId) {
             if (msg.message.role === "assistant") streamPreview = null;
             if (!currentMessages.some((x) => x.id === msg.message.id)) {
               currentMessages.push(msg.message);
             }
+            if (msg.message.meta?.isCompaction) renderStudioChromeAndSettings();
             renderMessages();
           }
           return;
