@@ -1525,20 +1525,27 @@ async function navigateTabAndWaitReady(targetUrl, providerHint = null, maxWaitMs
   if (!tabId) throw new Error(`Could not find or open ${prov === "gemini" ? "Gemini Web" : "AI Studio"} tab`);
 
   const currentTab = await chrome.tabs.get(tabId);
+  if (!currentTab.active && !Array.from(activeTurnsByTab.keys()).some((tid) => tid !== tabId)) {
+    await chrome.tabs.update(tabId, { active: true }).catch(() => {});
+  }
   const curKey = canonicalSessionKeyBg(currentTab.url || "");
   const tgtKey = canonicalSessionKeyBg(targetUrl || "");
   let respawnedFresh = false;
-  // If the tab is ALREADY on the exact requested concrete session and ready, NEVER reload and wipe its live DOM!
-  if (currentTab.status === "complete" && ((curKey && curKey === tgtKey) || currentTab.url === targetUrl)) {
-    const liveProbe = await sendToTabWithAutoInject(
-      tabId,
-      {
-        type: "probe_status",
-        wsConnected,
-        directIntercept: settings.directIntercept,
-      },
-      prov
-    );
+  const sameTargetSession = Boolean((curKey && curKey === tgtKey) || currentTab.url === targetUrl);
+  // If the tab is ALREADY on the exact requested concrete session, NEVER blindly reload and kill in-progress Angular hydration!
+  if (sameTargetSession && !currentTab.discarded && currentTab.status !== "unloaded") {
+    const liveProbe =
+      currentTab.status === "complete"
+        ? await sendToTabWithAutoInject(
+            tabId,
+            {
+              type: "probe_status",
+              wsConnected,
+              directIntercept: settings.directIntercept,
+            },
+            prov
+          )
+        : null;
     if (liveProbe && liveProbe.ok && liveProbe.ready) {
       liveProbe.updatedAt = Date.now();
       storeTabStatus(tabId, liveProbe, currentTab);
@@ -1550,6 +1557,30 @@ async function navigateTabAndWaitReady(targetUrl, providerHint = null, maxWaitMs
       if (freshId) {
         tabId = freshId;
         respawnedFresh = true;
+      }
+    } else if (currentTab.status === "loading" || (liveProbe && liveProbe.ok && !liveProbe.ready)) {
+      // Tab is actively loading or hydrating heavy 50-turn Angular DOM — wait in foreground before forcing a reload!
+      const hydrateDeadline = Date.now() + Math.min(18000, Math.floor(maxWaitMs * 0.55));
+      while (Date.now() < hydrateDeadline) {
+        await new Promise((r) => setTimeout(r, 350));
+        try {
+          const tNow = await chrome.tabs.get(tabId);
+          if (tNow.status !== "complete") continue;
+          const pNow = await sendToTabWithAutoInject(
+            tabId,
+            {
+              type: "probe_status",
+              wsConnected,
+              directIntercept: settings.directIntercept,
+            },
+            prov
+          );
+          if (pNow && pNow.ok && pNow.ready) {
+            pNow.updatedAt = Date.now();
+            storeTabStatus(tabId, pNow, tNow);
+            return tabStates.get(tabId);
+          }
+        } catch (_) {}
       }
     }
   }
@@ -1998,7 +2029,7 @@ async function handleControlCommand(msg) {
         }
       }
 
-      const readyState = await navigateTabAndWaitReady(targetUrl, prov, 24000, chosenTabId);
+      const readyState = await navigateTabAndWaitReady(targetUrl, prov, 42000, chosenTabId);
       const finalTabId = readyState?.tabId || chosenTabId;
       sendToHub({
         type: "control_result",
@@ -2021,7 +2052,7 @@ async function handleControlCommand(msg) {
       }
       await setActiveProvider(urlProv);
       const explicitTabId = typeof msg.targetTabId === "number" ? msg.targetTabId : null;
-      const navState = await navigateTabAndWaitReady(rawUrl, urlProv, 19000, explicitTabId);
+      const navState = await navigateTabAndWaitReady(rawUrl, urlProv, 38000, explicitTabId);
       sendToHub({
         type: "control_result",
         requestId,

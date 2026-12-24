@@ -2411,7 +2411,7 @@ export class BridgeOrchestrator {
           preferredTabId: preferredTabId && !excludeTabIds.includes(preferredTabId) ? preferredTabId : undefined,
           excludeTabIds,
         },
-        28000
+        48000
       );
       if (acquired && acquired.ok && typeof acquired.tabId === "number") {
         if (desiredProvider === "aistudio" && !conv.tools_injected) {
@@ -2448,8 +2448,12 @@ export class BridgeOrchestrator {
         }
         return acquired.tabId;
       }
-    } catch (_) {
-      // Fall back cleanly to legacy single-tab alignment if extension hasn't been reloaded yet (or in unit test mocks)
+    } catch (acqErr) {
+      // Only fall back to legacy single-tab alignment if extension predates acquire_worker_tab (never double-reload on timeout!)
+      const msg = acqErr instanceof Error ? acqErr.message : String(acqErr || "");
+      if (!/unknown control action/i.test(msg)) {
+        throw acqErr;
+      }
     }
 
     const currentProvUrl = provState?.url || (ext.provider === desiredProvider ? ext.url : "") || "";
