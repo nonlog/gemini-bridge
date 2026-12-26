@@ -922,6 +922,68 @@ export class BridgeDb {
     }));
   }
 
+  getMessagesTail(conversationId, maxMessages = 260) {
+    const countRow = this.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM messages WHERE conversation_id = ?`)
+      .get(conversationId);
+    const totalCount = Number(countRow?.cnt || 0);
+    if (maxMessages <= 0 || totalCount <= maxMessages) {
+      return {
+        messages: this.getMessages(conversationId),
+        totalCount,
+        hasOlder: false,
+      };
+    }
+
+    // Ensure we include back to the latest compaction boundary (if within 900 messages) so active token stats stay exact
+    let effectiveLimit = maxMessages;
+    try {
+      const lastCompactRow = this.db
+        .prepare(
+          `SELECT rowid, created_at FROM messages
+           WHERE conversation_id = ? AND role = 'assistant' AND meta_json LIKE '%"isCompaction":true%'
+           ORDER BY created_at DESC, rowid DESC LIMIT 1`
+        )
+        .get(conversationId);
+      if (lastCompactRow) {
+        const sinceRow = this.db
+          .prepare(
+            `SELECT COUNT(*) AS cnt FROM messages
+             WHERE conversation_id = ? AND (created_at > ? OR (created_at = ? AND rowid >= ?))`
+          )
+          .get(conversationId, lastCompactRow.created_at, lastCompactRow.created_at, lastCompactRow.rowid);
+        const sinceCount = Number(sinceRow?.cnt || 0);
+        if (sinceCount > effectiveLimit && sinceCount <= 900) {
+          effectiveLimit = sinceCount;
+        }
+      }
+    } catch (_) {}
+
+    const rows = this.db
+      .prepare(
+        `SELECT id, conversation_id, role, content, meta_json, created_at
+         FROM messages
+         WHERE conversation_id = ?
+         ORDER BY created_at DESC, rowid DESC
+         LIMIT ?`
+      )
+      .all(conversationId, effectiveLimit)
+      .reverse();
+
+    return {
+      messages: rows.map((r) => ({
+        id: r.id,
+        conversation_id: r.conversation_id,
+        role: r.role,
+        content: r.content,
+        meta: safeParseJson(r.meta_json),
+        created_at: r.created_at,
+      })),
+      totalCount,
+      hasOlder: totalCount > rows.length,
+    };
+  }
+
   close() {
     this.db.close();
   }

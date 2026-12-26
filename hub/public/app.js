@@ -119,6 +119,26 @@
   // Preserves user-clicked expand/collapse states across streaming updates
   const uiExpandState = new Map();
   const officialTokensByConv = new Map();
+  const lazyBodyRenderers = new Map();
+  const copyPayloadMap = new Map();
+  let copyPayloadSeq = 0;
+  function registerCopyPayload(raw) {
+    const id = `cp${++copyPayloadSeq}`;
+    copyPayloadMap.set(id, String(raw ?? ""));
+    return id;
+  }
+  const DEFAULT_VISIBLE_TURNS = 24;
+  const DEFAULT_FETCH_LIMIT = 260;
+  let visibleTurnLimit = DEFAULT_VISIBLE_TURNS;
+  let currentFetchLimit = DEFAULT_FETCH_LIMIT;
+  let currentConvTotalMessages = 0;
+  let currentConvHasOlder = false;
+  let cachedCtxStatsKey = "";
+  let cachedCtxStatsVal = null;
+  let livePatchRafId = 0;
+  let livePatchTimerId = 0;
+  let lastLivePatchAt = 0;
+  let scrollRafPending = false;
 
   const DEFAULT_MODELS_APPS = [
     "Gemini Neon",
@@ -445,6 +465,7 @@
       Boolean(studioModalBackdrop && !studioModalBackdrop.hidden) ||
       Boolean(accountModalBackdrop && !accountModalBackdrop.hidden) ||
       Boolean(mcpModalBackdrop && !mcpModalBackdrop.hidden);
+    document.documentElement.classList.toggle("overlay-lock", anyOverlayOpen);
     document.body.classList.toggle("overlay-lock", anyOverlayOpen);
     syncRightToggleActiveState();
   }
@@ -1036,6 +1057,14 @@
 
   function computeActiveContextStatsClient(messages = []) {
     const list = Array.isArray(messages) ? messages : [];
+    const lastMsg = list.length > 0 ? list[list.length - 1] : null;
+    const isCurrentList = messages === currentMessages;
+    const cacheKey = isCurrentList
+      ? `${currentConvId || ""}:${list.length}:${lastMsg?.id || ""}:${lastMsg?.meta?.tokenCount || 0}`
+      : "";
+    if (cacheKey && cacheKey === cachedCtxStatsKey && cachedCtxStatsVal) {
+      return cachedCtxStatsVal;
+    }
     let lastCompactIdx = -1;
     let compactionCount = 0;
     for (let i = 0; i < list.length; i++) {
@@ -1071,7 +1100,12 @@
     if (latestOfficialTokens > 0) {
       activeTokens = Math.max(activeTokens, latestOfficialTokens + deltaAfterOfficial);
     }
-    return { activeTokens, messagesSinceCompact, compactionCount };
+    const out = { activeTokens, messagesSinceCompact, compactionCount };
+    if (cacheKey) {
+      cachedCtxStatsKey = cacheKey;
+      cachedCtxStatsVal = out;
+    }
+    return out;
   }
 
   function plural(n, word) {
@@ -1266,9 +1300,8 @@
     const codeBlocks = [];
     const withPlaceholders = cleaned.replace(/```([a-zA-Z0-9_+.-]*)\n?([\s\S]*?)```/g, (_, lang, code) => {
       const cleanCode = code.replace(/\n$/, "");
-      const encoded = encodeURIComponent(cleanCode);
       const label = escapeHtml(lang || "code");
-      const html = `<div class="studio-code-card"><div class="studio-code-head"><span>${label}</span><button type="button" class="copy-chip-btn" data-copy-encoded="${encoded}">Copy</button></div><pre><code>${escapeHtml(cleanCode)}</code></pre></div>`;
+      const html = `<div class="studio-code-card"><div class="studio-code-head"><span>${label}</span><button type="button" class="copy-chip-btn" data-copy-code="1">Copy</button></div><pre><code>${escapeHtml(cleanCode)}</code></pre></div>`;
       const idx = codeBlocks.push(html) - 1;
       return `\n@@CODEBLOCK_${idx}@@\n`;
     });
@@ -2984,6 +3017,9 @@
 
     const preview = !isLive ? thoughtPreview(text, 86) : thoughtPreview(text, 70);
     const previewHtml = preview ? `<span class="tw-thought-preview">${escapeHtml(preview)}</span>` : "";
+    if (!isOpen) {
+      lazyBodyRenderers.set(key, () => renderMarkdown(text));
+    }
 
     return `
       <div class="tw-thought ${collapsedCls}" data-role="omp.thinking" data-expand-key="${escapeHtml(key)}">
@@ -2992,7 +3028,9 @@
           ${labelHtml}
           ${previewHtml}
         </button>
-        <div class="tw-thought-body prose">${renderMarkdown(text)}</div>
+        <div class="tw-thought-body prose" data-lazy-key="${escapeHtml(key)}"${isOpen ? ' data-hydrated="1"' : ""}>${
+          isOpen ? renderMarkdown(text) : ""
+        }</div>
       </div>
     `;
   }
@@ -3014,9 +3052,29 @@
     }
 
     const durText = step.running ? "running…" : fmtExactDuration(step.durationMs);
-    const argsJson = JSON.stringify(step.arguments || {}, null, 2);
-    const outText = step.running ? "Waiting for MCP server response…" : unwrapToolOutput(step.output || "");
-    const encodedOut = encodeURIComponent(outText);
+    const buildDetailHtml = () => {
+      const argsJson = JSON.stringify(step.arguments || {}, null, 2);
+      const outText = step.running ? "Waiting for MCP server response…" : unwrapToolOutput(step.output || "");
+      const copyId = !step.running ? registerCopyPayload(outText) : "";
+      return `
+          <div>
+            <div class="tool-inspector-head">
+              <span class="tool-inspector-label">Arguments</span>
+            </div>
+            <pre>${escapeHtml(argsJson)}</pre>
+          </div>
+          <div>
+            <div class="tool-inspector-head">
+              <span class="tool-inspector-label">Output</span>
+              ${!step.running ? `<button type="button" class="copy-chip-btn" data-copy-id="${copyId}">Copy</button>` : ""}
+            </div>
+            <pre>${escapeHtml(outText)}</pre>
+          </div>
+      `;
+    };
+    if (!isOpen) {
+      lazyBodyRenderers.set(key, buildDetailHtml);
+    }
 
     return `
       <div class="tw-step-item ${collapsedCls}" data-expand-key="${escapeHtml(key)}">
@@ -3031,21 +3089,9 @@
             ${CHEVRON_SVG}
           </span>
         </button>
-        <div class="tw-step-detail">
-          <div>
-            <div class="tool-inspector-head">
-              <span class="tool-inspector-label">Arguments</span>
-            </div>
-            <pre>${escapeHtml(argsJson)}</pre>
-          </div>
-          <div>
-            <div class="tool-inspector-head">
-              <span class="tool-inspector-label">Output</span>
-              ${!step.running ? `<button type="button" class="copy-chip-btn" data-copy-encoded="${encodedOut}">Copy</button>` : ""}
-            </div>
-            <pre>${escapeHtml(outText)}</pre>
-          </div>
-        </div>
+        <div class="tw-step-detail" data-lazy-key="${escapeHtml(key)}"${isOpen ? ' data-hydrated="1"' : ""}>${
+          isOpen ? buildDetailHtml() : ""
+        }</div>
       </div>
     `;
   }
@@ -3188,6 +3234,11 @@
       : "";
     const durText = !hasRunning && tookMs > 0 ? fmtExactDuration(tookMs) : "";
 
+    const stepsSnapshot = [...steps];
+    if (!isOpen) {
+      lazyBodyRenderers.set(groupKey, () => stepsSnapshot.map(renderStepItemHtml).join(""));
+    }
+
     return `
       <div class="tw-step-group ${collapsedCls}" data-role="agent.step-group" data-expand-key="${escapeHtml(groupKey)}">
         <button type="button" class="tw-step-group-head" data-toggle-expand="${escapeHtml(groupKey)}">
@@ -3202,8 +3253,8 @@
             ${CHEVRON_SVG}
           </span>
         </button>
-        <div class="tw-step-group-body">
-          ${steps.map(renderStepItemHtml).join("")}
+        <div class="tw-step-group-body" data-lazy-key="${escapeHtml(groupKey)}"${isOpen ? ' data-hydrated="1"' : ""}>
+          ${isOpen ? stepsSnapshot.map(renderStepItemHtml).join("") : ""}
         </div>
       </div>
     `;
@@ -3224,6 +3275,9 @@
           ? ` · ${compactCount(beforeTok)} → ${compactCount(afterTok)} tok${savedPct > 0 ? ` (-${savedPct}%)` : ""}`
           : "";
       const label = `⚡ ${modeTag}${statsTag}`;
+      if (!isOpen) {
+        lazyBodyRenderers.set(expandKey, () => renderMarkdown(cm.content || ""));
+      }
       return `
         <article class="turn-block" data-turn-idx="${turnIdx}">
           <div class="compaction-turn-wrap ${isOpen ? "" : "collapsed"}" data-expand-key="${escapeHtml(expandKey)}">
@@ -3235,7 +3289,9 @@
               </button>
               <span class="compaction-divider-line"></span>
             </div>
-            <div class="compaction-summary-body prose">${renderMarkdown(cm.content || "")}</div>
+            <div class="compaction-summary-body prose" data-lazy-key="${escapeHtml(expandKey)}"${
+              isOpen ? ' data-hydrated="1"' : ""
+            }>${isOpen ? renderMarkdown(cm.content || "") : ""}</div>
           </div>
         </article>
       `;
@@ -3247,7 +3303,7 @@
     if (turn.userMsg) {
       const u = turn.userMsg;
       const userText = String(u.content || "");
-      const encodedUser = encodeURIComponent(userText);
+      const userCopyId = userText.trim() ? registerCopyPayload(userText) : "";
       const userAtts = Array.isArray(u.meta?.attachments) ? u.meta.attachments : [];
       let attHtml = "";
       if (userAtts.length > 0) {
@@ -3285,8 +3341,8 @@
             <span>·</span>
             <span>${escapeHtml(formatClockTime(u.created_at))}</span>
             ${
-              userText.trim()
-                ? `<span>·</span><button type="button" class="copy-chip-btn" data-copy-encoded="${encodedUser}">Copy</button>`
+              userCopyId
+                ? `<span>·</span><button type="button" class="copy-chip-btn" data-copy-id="${userCopyId}">Copy</button>`
                 : ""
             }
           </div>
@@ -3304,7 +3360,7 @@
       }
     }
 
-    const workNodesHtml = [];
+    const workEntries = [];
     let pendingStepGroup = [];
     let stepGroupCounter = 0;
     let nSteps = 0;
@@ -3315,7 +3371,7 @@
 
     const flushStepGroup = () => {
       if (pendingStepGroup.length === 0) return;
-      workNodesHtml.push(renderStepGroupHtml(pendingStepGroup, turn.key, stepGroupCounter++));
+      workEntries.push({ kind: "steps", steps: [...pendingStepGroup], groupIdx: stepGroupCounter++ });
       pendingStepGroup = [];
     };
 
@@ -3325,14 +3381,13 @@
         if (item.meta?.thought) {
           flushStepGroup();
           nThoughts += 1;
-          workNodesHtml.push(
-            renderThoughtNodeHtml({
-              key: `thought:${item.id}`,
-              text: item.meta.thought,
-              durationMs: item.meta.thoughtDurationMs,
-              isLive: false,
-            })
-          );
+          workEntries.push({
+            kind: "thought",
+            key: `thought:${item.id}`,
+            text: item.meta.thought,
+            durationMs: item.meta.thoughtDurationMs,
+            isLive: false,
+          });
         }
         if (item.meta?.turnDurationMs) {
           computedDurationMs = item.meta.turnDurationMs;
@@ -3349,20 +3404,19 @@
         if (item.meta?.thought) {
           flushStepGroup();
           nThoughts += 1;
-          workNodesHtml.push(
-            renderThoughtNodeHtml({
-              key: `thought:${item.id}`,
-              text: item.meta.thought,
-              durationMs: item.meta.thoughtDurationMs,
-              isLive: false,
-            })
-          );
+          workEntries.push({
+            kind: "thought",
+            key: `thought:${item.id}`,
+            text: item.meta.thought,
+            durationMs: item.meta.thoughtDurationMs,
+            isLive: false,
+          });
         }
 
         const commentary = stripMcpCallFences(item.content || item.meta?.cleanProse || "");
         if (commentary) {
           flushStepGroup();
-          workNodesHtml.push(`<div class="tw-commentary prose">${renderMarkdown(commentary)}</div>`);
+          workEntries.push({ kind: "commentary", text: commentary });
         }
         continue;
       }
@@ -3423,14 +3477,13 @@
         if (streamPreview.thought) {
           flushStepGroup();
           nThoughts += 1;
-          workNodesHtml.push(
-            renderThoughtNodeHtml({
-              key: `thought:live-${turn.key}-${activeRun?.round || 1}`,
-              text: streamPreview.thought,
-              durationMs: 0,
-              isLive: !streamPreview.text,
-            })
-          );
+          workEntries.push({
+            kind: "thought",
+            key: `thought:live-${turn.key}-${activeRun?.round || 1}`,
+            text: streamPreview.thought,
+            durationMs: 0,
+            isLive: !streamPreview.text,
+          });
         }
 
         const rawLive = String(streamPreview.text || "");
@@ -3442,7 +3495,7 @@
           const preCallCommentary = stripMcpCallFences(rawLive);
           if (preCallCommentary) {
             flushStepGroup();
-            workNodesHtml.push(`<div class="tw-commentary prose">${renderMarkdown(preCallCommentary)}</div>`);
+            workEntries.push({ kind: "commentary", text: preCallCommentary });
           }
           livePhaseSuffix = "Preparing MCP tool call…";
         } else if (rawLive.trim()) {
@@ -3457,7 +3510,7 @@
     turn.isLive = isLiveTurn;
 
     const modelNodes = [];
-    const hasWorkTree = workNodesHtml.length > 0 || isLiveTurn;
+    const hasWorkTree = workEntries.length > 0 || isLiveTurn;
 
     if (hasWorkTree) {
       const workKey = `work:${turn.key}`;
@@ -3469,6 +3522,20 @@
         : hubSettings.foldFinishedWork === false;
       const isOpen = uiExpandState.has(workKey) ? uiExpandState.get(workKey) : defaultOpen;
       const collapsedCls = isOpen ? "" : "collapsed";
+
+      const renderWorkBodyHtml = () =>
+        workEntries
+          .map((e) => {
+            if (e.kind === "thought") return renderThoughtNodeHtml(e);
+            if (e.kind === "commentary") return `<div class="tw-commentary prose">${renderMarkdown(e.text)}</div>`;
+            if (e.kind === "steps") return renderStepGroupHtml(e.steps, turn.key, e.groupIdx);
+            return "";
+          })
+          .join("");
+
+      if (!isOpen) {
+        lazyBodyRenderers.set(workKey, renderWorkBodyHtml);
+      }
 
       let headInner = "";
       if (isLiveTurn) {
@@ -3502,8 +3569,8 @@
           <button type="button" class="tw-head" data-toggle-expand="${escapeHtml(workKey)}">
             ${headInner}
           </button>
-          <div class="tw-body">
-            ${workNodesHtml.join("")}
+          <div class="tw-body" data-lazy-key="${escapeHtml(workKey)}"${isOpen ? ' data-hydrated="1"' : ""}>
+            ${isOpen ? renderWorkBodyHtml() : ""}
           </div>
         </div>
       `);
@@ -3548,14 +3615,14 @@
       if (finalAssistantMsg.meta?.synthesizedAfterMaxRounds) {
         usageLine += ` · synthesized at ${finalAssistantMsg.meta.maxToolRounds || 50}-round limit`;
       }
-      const encodedReply = encodeURIComponent(finalMdText);
+      const replyCopyId = registerCopyPayload(finalMdText);
 
       modelNodes.push(`
         <div class="turn-usage-footer" data-role="omp.turn.usage" title="${escapeHtml(
           finalAssistantMsg.meta?.tokenText || turnModel
         )}">
           <span class="turn-usage-stats">${escapeHtml(usageLine)}</span>
-          <button type="button" class="copy-chip-btn" data-copy-encoded="${encodedReply}">Copy</button>
+          <button type="button" class="copy-chip-btn" data-copy-id="${replyCopyId}">Copy</button>
         </div>
       `);
     }
@@ -3569,7 +3636,7 @@
   }
 
   // --- Interactive Right-Edge Conversation Timeline Renderer & Scroll Spy ---
-  function renderTurnTimeline(turns) {
+  function renderTurnTimeline(turns, startTurnIdx = 0) {
     currentTurnsCache = turns || [];
     if (!turns || turns.length === 0) {
       turnTimeline.style.display = "none";
@@ -3579,23 +3646,26 @@
     }
 
     turnTimeline.style.display = "flex";
-    if (activeTimelineIdx < 0 || activeTimelineIdx >= turns.length) {
+    if (activeTimelineIdx < startTurnIdx || activeTimelineIdx >= turns.length) {
       activeTimelineIdx = turns.length - 1;
     }
 
-    turnTimelineTrack.innerHTML = turns
-      .map((t, idx) => {
-        const cls = [
-          "tl-tick-btn",
-          idx === activeTimelineIdx ? "active" : "",
-          t.isLive ? "live" : "",
-          t.isCompactionTurn ? "compact" : "",
-        ]
-          .filter(Boolean)
-          .join(" ");
-        return `<button type="button" class="${cls}" data-tl-idx="${idx}" aria-label="Jump to turn ${idx + 1}"><span class="tl-tick-bar"></span></button>`;
-      })
-      .join("");
+    const itemsHtml = [];
+    for (let idx = startTurnIdx; idx < turns.length; idx++) {
+      const t = turns[idx];
+      const cls = [
+        "tl-tick-btn",
+        idx === activeTimelineIdx ? "active" : "",
+        t.isLive ? "live" : "",
+        t.isCompactionTurn ? "compact" : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+      itemsHtml.push(
+        `<button type="button" class="${cls}" data-tl-idx="${idx}" aria-label="Jump to turn ${idx + 1}"><span class="tl-tick-bar"></span></button>`
+      );
+    }
+    turnTimelineTrack.innerHTML = itemsHtml.join("");
   }
 
   function getDocScrollMetrics() {
@@ -3612,13 +3682,13 @@
   }
 
   function updateTimelineActiveFromScroll() {
-    const blocks = Array.from(chatColumn.querySelectorAll("[data-turn-idx]"));
+    const blocks = chatColumn.querySelectorAll("article.turn-block[data-turn-idx]");
     if (blocks.length === 0) return;
     const thresholdY = (window.innerHeight || 800) * 0.38;
-    let bestIdx = 0;
+    let bestIdx = Number(blocks[0].getAttribute("data-turn-idx")) || 0;
     for (let i = 0; i < blocks.length; i++) {
       const rect = blocks[i].getBoundingClientRect();
-      if (rect.top <= thresholdY) bestIdx = i;
+      if (rect.top <= thresholdY) bestIdx = Number(blocks[i].getAttribute("data-turn-idx")) || bestIdx;
       else break;
     }
     if (bestIdx !== activeTimelineIdx) {
@@ -3778,17 +3848,48 @@
       return;
     }
 
+    lazyBodyRenderers.clear();
+    copyPayloadMap.clear();
+    copyPayloadSeq = 0;
+
     const turns = groupMessagesIntoTurns(currentMessages, isRunningHere);
-    let prevTs = 0;
-    const htmlBlocks = turns.map((t, idx) => {
+    const startIdx = Math.max(0, turns.length - visibleTurnLimit);
+    let prevTs =
+      startIdx > 0 ? turns[startIdx - 1].userMsg?.created_at || turns[startIdx - 1].items[0]?.created_at || 0 : 0;
+
+    const htmlBlocks = [];
+    if (startIdx > 0 || currentConvHasOlder) {
+      const mountedCount = turns.length - startIdx;
+      const olderTurnsCount = startIdx;
+      const olderMsgsCount = Math.max(0, currentConvTotalMessages - currentMessages.length);
+      const summaryLabel =
+        olderTurnsCount > 0
+          ? `Showing latest ${mountedCount} of ${turns.length} loaded turns${
+              olderMsgsCount > 0 ? ` (+${olderMsgsCount.toLocaleString()} archived messages)` : ""
+            }`
+          : `Showing latest ${mountedCount} turns (${olderMsgsCount.toLocaleString()} earlier messages archived)`;
+      htmlBlocks.push(`
+        <div class="older-turns-banner">
+          <span>${escapeHtml(summaryLabel)}</span>
+          <button type="button" class="older-turns-btn" data-load-older-turns="30">Show earlier turns</button>
+          ${
+            currentConvHasOlder
+              ? `<button type="button" class="older-turns-btn" data-load-older-turns="all">Load all</button>`
+              : ""
+          }
+        </div>
+      `);
+    }
+
+    for (let idx = startIdx; idx < turns.length; idx++) {
+      const t = turns[idx];
       const isLast = idx === turns.length - 1;
-      const html = renderTurnHtml(t, idx, isRunningHere && isLast, prevTs);
+      htmlBlocks.push(renderTurnHtml(t, idx, isRunningHere && isLast, prevTs));
       prevTs = t.userMsg?.created_at || t.items[0]?.created_at || prevTs;
-      return html;
-    });
+    }
 
     chatColumn.innerHTML = htmlBlocks.join("");
-    renderTurnTimeline(turns);
+    renderTurnTimeline(turns, startIdx);
 
     if (stickToBottom) {
       scrollToChatBottom(false);
@@ -3797,8 +3898,64 @@
     }
   }
 
+  // O(1) Incremental Live Turn Patcher: updates ONLY the last turn DOM element during streaming / tool steps
+  function patchLiveTurnDom() {
+    if (livePatchRafId) {
+      cancelAnimationFrame(livePatchRafId);
+      livePatchRafId = 0;
+    }
+    if (livePatchTimerId) {
+      clearTimeout(livePatchTimerId);
+      livePatchTimerId = 0;
+    }
+    lastLivePatchAt = performance.now();
+
+    const isRunningHere = Boolean(activeRun && activeRun.conversationId === currentConvId);
+    const turns = groupMessagesIntoTurns(currentMessages, isRunningHere);
+    if (turns.length === 0) {
+      renderMessages();
+      return;
+    }
+    currentTurnsCache = turns;
+    const lastIdx = turns.length - 1;
+    const existingEl = chatColumn.querySelector(`article.turn-block[data-turn-idx="${lastIdx}"]`);
+    if (!existingEl) {
+      renderMessages();
+      return;
+    }
+    const prevTs =
+      lastIdx > 0 ? turns[lastIdx - 1].userMsg?.created_at || turns[lastIdx - 1].items[0]?.created_at || 0 : 0;
+    existingEl.outerHTML = renderTurnHtml(turns[lastIdx], lastIdx, isRunningHere, prevTs);
+
+    if (stickToBottom) {
+      scrollToChatBottom(false);
+    }
+  }
+
+  function scheduleLiveStreamPatch() {
+    if (livePatchRafId || livePatchTimerId) return;
+    const elapsed = performance.now() - lastLivePatchAt;
+    const run = () => {
+      livePatchRafId = requestAnimationFrame(() => {
+        livePatchRafId = 0;
+        patchLiveTurnDom();
+      });
+    };
+    if (elapsed >= 45) {
+      run();
+    } else {
+      livePatchTimerId = setTimeout(() => {
+        livePatchTimerId = 0;
+        run();
+      }, Math.max(8, 45 - elapsed));
+    }
+  }
+
   setInterval(() => {
-    const nodes = document.querySelectorAll("[data-live-started-at]");
+    if (!activeRun) return;
+    const tailEl = chatColumn.lastElementChild;
+    if (!tailEl) return;
+    const nodes = tailEl.querySelectorAll("[data-live-started-at]");
     for (const el of nodes) {
       const started = Number(el.getAttribute("data-live-started-at"));
       if (started > 0) {
@@ -3887,11 +4044,60 @@
       return;
     }
 
+    const loadOlderBtn = target.closest("[data-load-older-turns]");
+    if (loadOlderBtn && currentConvId) {
+      const mode = loadOlderBtn.getAttribute("data-load-older-turns");
+      const { scrollHeight: prevH, scrollTop: prevTop } = getDocScrollMetrics();
+      const bottomOffset = prevH - prevTop;
+      loadOlderBtn.disabled = true;
+      loadOlderBtn.textContent = "Loading…";
+      (async () => {
+        if (mode === "all") {
+          visibleTurnLimit = 100000;
+          if (currentConvHasOlder) {
+            const fullData = await api(`/api/conversations/${encodeURIComponent(currentConvId)}?all=1`).catch(() => null);
+            if (fullData?.messages) {
+              currentMessages = fullData.messages;
+              currentConvTotalMessages = Number(fullData.totalMessageCount) || currentMessages.length;
+              currentConvHasOlder = false;
+              currentFetchLimit = currentMessages.length;
+            }
+          }
+        } else {
+          visibleTurnLimit += 30;
+          const allTurnsNow = groupMessagesIntoTurns(currentMessages, Boolean(activeRun && activeRun.conversationId === currentConvId));
+          if (visibleTurnLimit >= allTurnsNow.length && currentConvHasOlder) {
+            currentFetchLimit += 360;
+            const moreData = await api(
+              `/api/conversations/${encodeURIComponent(currentConvId)}?limit=${currentFetchLimit}`
+            ).catch(() => null);
+            if (moreData?.messages) {
+              currentMessages = moreData.messages;
+              currentConvTotalMessages = Number(moreData.totalMessageCount) || currentMessages.length;
+              currentConvHasOlder = Boolean(moreData.hasOlderMessages);
+            }
+          }
+        }
+        stickToBottom = false;
+        renderMessages();
+        const { el } = getDocScrollMetrics();
+        window.scrollTo({ top: Math.max(0, (el.scrollHeight || 0) - bottomOffset), behavior: "instant" });
+      })();
+      return;
+    }
+
     const toggleBtn = target.closest("[data-toggle-expand]");
     if (toggleBtn) {
       const key = toggleBtn.getAttribute("data-toggle-expand");
       const host = chatColumn.querySelector(`[data-expand-key="${CSS.escape(key)}"]`);
       if (host && key) {
+        if (host.classList.contains("collapsed")) {
+          const lazyEl = host.querySelector(`[data-lazy-key="${CSS.escape(key)}"]`);
+          if (lazyEl && !lazyEl.dataset.hydrated && lazyBodyRenderers.has(key)) {
+            lazyEl.innerHTML = lazyBodyRenderers.get(key)();
+            lazyEl.dataset.hydrated = "1";
+          }
+        }
         const nowCollapsed = host.classList.toggle("collapsed");
         uiExpandState.set(key, !nowCollapsed);
       }
@@ -3916,9 +4122,16 @@
       return;
     }
 
-    const copyBtn = target.closest("[data-copy-encoded]");
+    const copyBtn = target.closest("[data-copy-id], [data-copy-code], [data-copy-encoded]");
     if (copyBtn) {
-      const raw = decodeURIComponent(copyBtn.getAttribute("data-copy-encoded") || "");
+      let raw = "";
+      if (copyBtn.hasAttribute("data-copy-code")) {
+        raw = copyBtn.closest(".studio-code-card")?.querySelector("pre code")?.textContent || "";
+      } else if (copyBtn.hasAttribute("data-copy-id")) {
+        raw = copyPayloadMap.get(copyBtn.getAttribute("data-copy-id") || "") || "";
+      } else {
+        raw = decodeURIComponent(copyBtn.getAttribute("data-copy-encoded") || "");
+      }
       navigator.clipboard?.writeText(raw).then(() => {
         const prev = copyBtn.textContent;
         copyBtn.textContent = "Copied";
@@ -3932,11 +4145,16 @@
   window.addEventListener(
     "scroll",
     () => {
-      const { scrollTop, scrollHeight, clientHeight } = getDocScrollMetrics();
-      const dist = scrollHeight - scrollTop - clientHeight;
-      stickToBottom = dist < 120;
-      jumpBottomBtn.style.display = stickToBottom ? "none" : "inline-flex";
-      updateTimelineActiveFromScroll();
+      if (scrollRafPending) return;
+      scrollRafPending = true;
+      requestAnimationFrame(() => {
+        scrollRafPending = false;
+        const { scrollTop, scrollHeight, clientHeight } = getDocScrollMetrics();
+        const dist = scrollHeight - scrollTop - clientHeight;
+        stickToBottom = dist < 120;
+        jumpBottomBtn.style.display = stickToBottom ? "none" : "inline-flex";
+        updateTimelineActiveFromScroll();
+      });
     },
     { passive: true }
   );
@@ -3963,6 +4181,12 @@
     }
     if (isSwitchingConv) {
       currentMessages = [];
+      visibleTurnLimit = DEFAULT_VISIBLE_TURNS;
+      currentFetchLimit = DEFAULT_FETCH_LIMIT;
+      currentConvTotalMessages = Number(conv?.message_count || 0);
+      currentConvHasOlder = false;
+      cachedCtxStatsKey = "";
+      cachedCtxStatsVal = null;
       if (conv && Number(conv.message_count || 0) > 0) {
         chatColumn.innerHTML = `
           <div class="zero-state">
@@ -3975,9 +4199,11 @@
     renderHistoryList();
     renderStudioChromeAndSettings();
 
-    const data = await api(`/api/conversations/${encodeURIComponent(id)}`);
+    const data = await api(`/api/conversations/${encodeURIComponent(id)}?limit=${currentFetchLimit}`);
     if (mySeq !== selectConvSeq || currentConvId !== id) return;
     currentMessages = data.messages || [];
+    currentConvTotalMessages = Number(data.totalMessageCount) || currentMessages.length;
+    currentConvHasOlder = Boolean(data.hasOlderMessages);
     stickToBottom = true;
     renderStudioChromeAndSettings();
 
@@ -6066,9 +6292,10 @@
         const [freshState, convData] = await Promise.all([
           api("/api/state").catch(() => null),
           currentConvId
-            ? api(`/api/conversations/${encodeURIComponent(currentConvId)}`).catch(() => null)
+            ? api(`/api/conversations/${encodeURIComponent(currentConvId)}?limit=${currentFetchLimit}`).catch(() => null)
             : Promise.resolve(null),
         ]);
+        const hadRunBefore = Boolean(activeRun);
         if (freshState) {
           applyIncomingExtensionState(freshState.extension);
           mcpSummaries = freshState.mcp || mcpSummaries;
@@ -6083,12 +6310,23 @@
           }
           if (Array.isArray(freshState.conversations)) conversations = freshState.conversations;
         }
+        let messagesChanged = hadRunBefore !== Boolean(activeRun);
         if (convData?.messages && convData.conversation?.id === currentConvId) {
-          currentMessages = convData.messages;
+          const nextMsgs = convData.messages;
+          const prevLastId = currentMessages[currentMessages.length - 1]?.id || "";
+          const nextLastId = nextMsgs[nextMsgs.length - 1]?.id || "";
+          if (nextMsgs.length !== currentMessages.length || prevLastId !== nextLastId) {
+            currentMessages = nextMsgs;
+            currentConvTotalMessages = Number(convData.totalMessageCount) || nextMsgs.length;
+            currentConvHasOlder = Boolean(convData.hasOlderMessages);
+            messagesChanged = true;
+          }
         }
         renderHistoryList();
         renderStudioChromeAndSettings();
-        renderMessages();
+        if (messagesChanged) {
+          renderMessages();
+        }
       } finally {
         reconcileInFlight = null;
       }
@@ -6117,18 +6355,17 @@
     triggerForegroundSync();
   });
 
-  // Watchdog: if an active run is in progress and WS frames pause (mobile app switch / half-open proxy),
-  // automatically reconcile via HTTP every few seconds so steps, thoughts, and final replies never stall!
+  // Watchdog: only reconcile over HTTP when WebSocket frames have genuinely stalled (>8s quiet during active run)
   setInterval(() => {
     const now = Date.now();
     if (activeRuns.length > 0) {
       const wsQuietMs = now - lastWsActivityAt;
       const sinceLastHttpMs = now - lastReconcileAt;
-      if ((wsQuietMs > 5000 && sinceLastHttpMs > 4500) || (document.visibilityState === "visible" && sinceLastHttpMs > 9000)) {
+      if (wsQuietMs > 8000 && sinceLastHttpMs > 8000) {
         reconcileActiveConversationMessages();
       }
     }
-  }, 3500);
+  }, 4000);
 
   function connectWs() {
     if (ws) {
@@ -6180,12 +6417,15 @@
           }
           if (msg.hubSettings) hubSettings = msg.hubSettings;
           setActiveRunsFromPayload(msg);
+          const nowActiveRun = Boolean(getRunForConv(currentConvId));
           if (msg.queue) pendingQueueState = msg.queue;
-          if (hadActiveRun && !activeRun) {
+          if (hadActiveRun && !nowActiveRun) {
             reconcileActiveConversationMessages();
           }
           renderStudioChromeAndSettings();
-          renderMessages();
+          if (hadActiveRun !== nowActiveRun) {
+            renderMessages();
+          }
           return;
         }
 
@@ -6296,7 +6536,7 @@
           if (!msg.conversationId || msg.conversationId === currentConvId) {
             runningTools = [];
             streamPreview = { round: msg.round, phase: "synthesizing", text: "", thought: "" };
-            renderMessages();
+            patchLiveTurnDom();
           }
           return;
         }
@@ -6321,8 +6561,7 @@
               text: msg.text || "",
               thought: msg.thought || "",
             };
-            renderStudioChromeAndSettings();
-            renderMessages();
+            scheduleLiveStreamPatch();
           }
           return;
         }
@@ -6337,7 +6576,7 @@
           if (msg.conversationId === currentConvId) {
             streamPreview = null;
             runningTools = msg.calls || [];
-            renderMessages();
+            patchLiveTurnDom();
           }
           return;
         }
@@ -6354,9 +6593,16 @@
             if (msg.message.role === "assistant") streamPreview = null;
             if (!currentMessages.some((x) => x.id === msg.message.id)) {
               currentMessages.push(msg.message);
+              currentConvTotalMessages += 1;
             }
-            if (msg.message.meta?.isCompaction) renderStudioChromeAndSettings();
-            renderMessages();
+            if (msg.message.meta?.isCompaction) {
+              renderStudioChromeAndSettings();
+              renderMessages();
+            } else if (activeRun && activeRun.conversationId === currentConvId && msg.message.role !== "user") {
+              patchLiveTurnDom();
+            } else {
+              renderMessages();
+            }
           }
           return;
         }

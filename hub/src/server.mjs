@@ -23,7 +23,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HUB_ROOT = path.resolve(__dirname, "..");
 const PUBLIC_DIR = path.join(HUB_ROOT, "public");
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(HUB_ROOT, "data"));
-export const HUB_VERSION = "3.16.1";
+export const HUB_VERSION = "3.17.0";
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -904,12 +904,24 @@ export async function createHubServer(options = {}) {
           if (req.method === "GET") {
             const conv = db.getConversation(id);
             if (!conv) return sendJson(res, 404, { ok: false, error: "Not found" });
-            const messages = db.getMessages(id);
+            const sp = new URL(req.url || "/", "http://bridge.local").searchParams;
+            const wantAll = sp.get("all") === "1";
+            const rawLimit = Number(sp.get("limit"));
+            const effectiveLimit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(4000, Math.max(60, rawLimit)) : 260;
+            const slice =
+              wantAll || typeof db.getMessagesTail !== "function"
+                ? (() => {
+                    const all = db.getMessages(id);
+                    return { messages: all, totalCount: all.length, hasOlder: false };
+                  })()
+                : db.getMessagesTail(id, effectiveLimit);
             return sendJson(res, 200, {
               ok: true,
               conversation: conv,
-              messages,
-              contextStats: estimateActiveContextTokens(messages),
+              messages: slice.messages,
+              totalMessageCount: slice.totalCount,
+              hasOlderMessages: slice.hasOlder,
+              contextStats: estimateActiveContextTokens(slice.messages),
             });
           }
           if (req.method === "PATCH") {
