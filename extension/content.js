@@ -10111,8 +10111,27 @@
         const deletedKeys = [];
         const deletedTitles = [];
         const debugRows = [];
+        const debugDom = [];
 
-        for (let pass = 0; pass < 40; pass++) {
+        const findSingleAppContainer = (anchor, key) => {
+          let cur = anchor;
+          let depth = 0;
+          while (cur && cur.parentElement && cur.parentElement !== document.body && depth < 9) {
+            const parent = cur.parentElement;
+            const links = Array.from(parent.querySelectorAll('a[href*="/apps/"]'));
+            const distinctKeys = new Set(
+              links
+                .map((l) => extractAppKey(l.getAttribute("href") || l.href || ""))
+                .filter((k) => k && k !== "wrapped" && k !== "gallery" && k !== "showcase")
+            );
+            if (distinctKeys.size > 1) break;
+            cur = parent;
+            depth += 1;
+          }
+          return cur;
+        };
+
+        for (let pass = 0; pass < 45; pass++) {
           const anchors = Array.from(document.querySelectorAll('a[href*="/apps/"]'));
           let actedThisPass = false;
 
@@ -10122,10 +10141,7 @@
             if (!appKey || appKey === "wrapped" || appKey === "gallery" || appKey === "showcase") continue;
             if (protectedSet.has(appKey) || deletedKeys.includes(appKey)) continue;
 
-            const rowEl =
-              a.closest("tr, mat-row, [role='row'], li, .app-row, .library-item, .entity-row, mat-list-item") ||
-              a.parentElement?.parentElement ||
-              a.parentElement;
+            const rowEl = findSingleAppContainer(a, appKey);
             const title = cleanScrapedStudioTitle(a) || "";
             const shouldDelete = targetSet.has(appKey) || (purgeUntitled && (!title || untitledRe.test(title.trim())));
             if (debugRows.length < 15) {
@@ -10133,46 +10149,94 @@
             }
             if (!shouldDelete || !rowEl) continue;
 
+            rowEl.scrollIntoView({ block: "nearest" });
+            rowEl.dispatchEvent(new PointerEvent("pointerenter", { bubbles: true }));
             rowEl.dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
             rowEl.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
-            await sleep(80);
+            await sleep(90);
 
-            const btns = Array.from(rowEl.querySelectorAll("button"));
+            const btns = Array.from(rowEl.querySelectorAll("button, [role='button']")).filter((b) => b !== a && !a.contains(b));
+            const btnLabel = (b) =>
+              `${b.getAttribute("aria-label") || ""} ${b.getAttribute("title") || ""} ${b.getAttribute("mattooltip") || ""} ${b.textContent || ""}`
+                .replace(/\s+/g, " ")
+                .trim();
+
+            const directDeleteBtn = btns.find((b) => /\b(?:delete|trash|remove)\b|删除/i.test(btnLabel(b)));
             const menuBtn =
-              btns.find((b) =>
-                /more|action|menu|option|更多|操作/i.test(
-                  `${b.getAttribute("aria-label") || ""} ${b.getAttribute("title") || ""} ${b.textContent || ""}`
-                )
-              ) ||
+              directDeleteBtn ||
+              btns.find((b) => /\b(?:more|more_vert|more_horiz|action|actions|menu|options)\b|更多|操作/i.test(btnLabel(b))) ||
               btns.find((b) => b.classList.contains("mat-mdc-menu-trigger") || b.hasAttribute("aria-haspopup")) ||
               btns[btns.length - 1];
 
-            if (!menuBtn) continue;
-            menuBtn.click();
-            await sleep(240);
-
-            const menuItems = Array.from(
-              document.querySelectorAll(
-                ".cdk-overlay-container [role='menuitem'], .cdk-overlay-container button.mat-mdc-menu-item, .cdk-overlay-container .mat-mdc-menu-content button"
-              )
-            ).filter(isVisible);
-            const delItem = menuItems.find((el) => /\bdelete\b|删除|remove/i.test((el.textContent || "").trim()));
-            if (!delItem) {
-              document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-              await sleep(120);
+            if (!menuBtn) {
+              if (debugDom.length < 4) {
+                debugDom.push({
+                  step: "no_button",
+                  appKey,
+                  rowTag: rowEl.tagName,
+                  rowClass: String(rowEl.className || "").slice(0, 80),
+                  htmlSnippet: rowEl.outerHTML.slice(0, 380),
+                });
+              }
               continue;
             }
-            delItem.click();
-            await sleep(280);
 
-            const dlg = document.querySelector("mat-dialog-container, .cdk-overlay-container [role='dialog']");
+            menuBtn.click();
+            await sleep(260);
+
+            if (!directDeleteBtn) {
+              const menuItems = Array.from(
+                document.querySelectorAll(
+                  ".cdk-overlay-container [role='menuitem'], .cdk-overlay-container button.mat-mdc-menu-item, .cdk-overlay-container .mat-mdc-menu-content button, .cdk-overlay-container [mat-menu-item]"
+                )
+              ).filter(isVisible);
+              const delItem = menuItems.find((el) => /\b(?:delete|remove|trash)\b|删除|回收站/i.test((el.textContent || "").trim()));
+              if (!delItem) {
+                if (debugDom.length < 4) {
+                  debugDom.push({
+                    step: "no_delete_menuitem",
+                    appKey,
+                    clickedBtn: btnLabel(menuBtn),
+                    menuTexts: menuItems.map((m) => (m.textContent || "").replace(/\s+/g, " ").trim()),
+                  });
+                }
+                document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+                await sleep(120);
+                continue;
+              }
+              delItem.click();
+              await sleep(300);
+            }
+
+            const dlg = document.querySelector(
+              "mat-dialog-container, .cdk-overlay-container [role='dialog'], .cdk-overlay-container [role='alertdialog']"
+            );
             if (dlg && isVisible(dlg)) {
-              const confirmBtn = Array.from(dlg.querySelectorAll("button"))
-                .filter(isVisible)
-                .find((b) => /^(?:delete|confirm|yes|ok|remove|删除|确定|确认)$/i.test((b.textContent || "").trim()));
+              const dlgBtns = Array.from(dlg.querySelectorAll("button")).filter(isVisible);
+              const confirmBtn =
+                dlgBtns.find((b) => {
+                  const txt = btnLabel(b);
+                  return /\b(?:delete|confirm|yes|remove|trash)\b|删除|确定|确认/i.test(txt) && !/\bcancel\b|取消/i.test(txt);
+                }) || dlgBtns.find((b) => b.classList.contains("mat-warn") || b.getAttribute("color") === "warn");
               if (confirmBtn) {
                 confirmBtn.click();
-                await sleep(480);
+                const t0 = Date.now();
+                while (Date.now() - t0 < 2500) {
+                  await sleep(150);
+                  const stillHere = Array.from(document.querySelectorAll('a[href*="/apps/"]')).some(
+                    (el) => extractAppKey(el.getAttribute("href") || el.href || "") === appKey
+                  );
+                  if (!stillHere) break;
+                }
+              } else if (debugDom.length < 4) {
+                debugDom.push({
+                  step: "no_dialog_confirm",
+                  appKey,
+                  dlgButtons: dlgBtns.map(btnLabel),
+                });
+                document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+                await sleep(150);
+                continue;
               }
             }
 
@@ -10191,6 +10255,7 @@
           deletedKeys,
           deletedTitles,
           debugRows,
+          debugDom,
         };
       })()
         .then((r) => sendResponse(r))

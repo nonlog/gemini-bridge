@@ -997,8 +997,12 @@ export class BridgeDb {
       )
       .all(conversationId, Math.max(1, Number(limit) || 10));
     return rows.map((r) => ({
-      ...r,
-      meta: safeJsonParse(r.meta_json, {}),
+      id: r.id,
+      conversation_id: r.conversation_id,
+      role: r.role,
+      content: r.content,
+      meta: safeParseJson(r.meta_json),
+      created_at: r.created_at,
     }));
   }
 
