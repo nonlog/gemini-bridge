@@ -13,6 +13,7 @@ import {
   normalizeAiStudioUrl,
 } from "./db.mjs";
 import { pullWorkspaceSnapshot, pushWorkspaceChanges } from "./sandbox-sync.mjs";
+import { generateSmartTitle, isPlaceholderOrDumpTitle } from "./auto-title.mjs";
 
 const CALL_BLOCK_RE = /@@MCP-CALL@@\s*([\s\S]*?)(?:@@END-MCP-CALL@@|@@END_MCP_CALL@@|@@\/MCP-CALL@@|$)/g;
 const MAX_TOOL_OUTPUT_CHARS = 12000;
@@ -1384,7 +1385,7 @@ export class BridgeOrchestrator {
     this.resumeInProgress = false;
     this.disconnectGraceTimer = null;
     this.disconnectedSince = 0;
-    this.quotaReset = null;
+    this.quotaReset = this._restorePersistedQuotaReset();
 
     // Load persisted activeRun checkpoint if Hub restarted mid-generation
     try {
@@ -1700,25 +1701,138 @@ export class BridgeOrchestrator {
     return this._serializeRun(run);
   }
 
+  _restorePersistedQuotaReset() {
+    try {
+      const saved = this.db?.getSetting?.("quotaReset", null);
+      if (saved && typeof saved.resetAt === "number" && saved.resetAt > Date.now()) {
+        return saved;
+      }
+      if (this.db?.db) {
+        const rows = this.db.db
+          .prepare(
+            `SELECT m.content, m.created_at, c.provider, c.model
+             FROM messages m
+             LEFT JOIN conversations c ON c.id = m.conversation_id
+             WHERE m.role = 'assistant'
+               AND (m.content LIKE '%resets in%' OR m.content LIKE '%后重置%')
+             ORDER BY m.created_at DESC
+             LIMIT 6`
+          )
+          .all();
+        for (const r of rows) {
+          const parsed = parseQuotaResetTimestamp(r.content, Number(r.created_at) || Date.now());
+          if (parsed && parsed.resetAt > Date.now()) {
+            const restored = {
+              resetAt: parsed.resetAt,
+              reason: parsed.reason,
+              provider: r.provider || "aistudio",
+              model: r.model || "",
+              detectedAt: Number(r.created_at) || Date.now(),
+            };
+            this.db.setSetting?.("quotaReset", restored);
+            return restored;
+          }
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
   getQuotaReset() {
     if (this.quotaReset && this.quotaReset.resetAt <= Date.now()) {
       this.quotaReset = null;
+      try {
+        this.db?.setSetting?.("quotaReset", null);
+      } catch (_) {}
     }
     return this.quotaReset;
   }
 
-  recordQuotaResetFromText(text, provider = "aistudio") {
+  recordQuotaResetFromText(text, provider = "aistudio", model = "") {
     const parsed = parseQuotaResetTimestamp(text, Date.now());
     if (!parsed) return null;
-    this.quotaReset = { resetAt: parsed.resetAt, reason: parsed.reason, provider, detectedAt: Date.now() };
+    this.quotaReset = {
+      resetAt: parsed.resetAt,
+      reason: parsed.reason,
+      provider,
+      model: String(model || "").trim(),
+      detectedAt: Date.now(),
+    };
+    try {
+      this.db?.setSetting?.("quotaReset", this.quotaReset);
+    } catch (_) {}
     this.broadcastToClients({ type: "quota_reset_updated", quotaReset: this.quotaReset });
     return this.quotaReset;
   }
 
-  clearQuotaReset() {
+  clearQuotaReset(completedModel = "") {
     if (!this.quotaReset) return;
+    if (
+      completedModel &&
+      this.quotaReset.model &&
+      completedModel.trim().toLowerCase() !== this.quotaReset.model.trim().toLowerCase()
+    ) {
+      return;
+    }
     this.quotaReset = null;
+    try {
+      this.db?.setSetting?.("quotaReset", null);
+    } catch (_) {}
     this.broadcastToClients({ type: "quota_reset_updated", quotaReset: null });
+  }
+
+  _scheduleSmartTitleUpdate(conversationId, userText, assistantText = "", targetTabId = null) {
+    (async () => {
+      const cur = this.db?.getConversation?.(conversationId);
+      if (!cur || !isPlaceholderOrDumpTitle(cur.title)) return;
+      const aiTitle = await generateSmartTitle({
+        userText,
+        assistantText,
+        fallback: "",
+      });
+      if (!aiTitle || aiTitle === cur.title) return;
+      const latest = this.db?.getConversation?.(conversationId);
+      if (!latest || !isPlaceholderOrDumpTitle(latest.title)) return;
+      const updated = this.db.updateConversation(conversationId, { title: aiTitle, touch: false });
+      this.broadcastToClients({ type: "conversation_updated", conversation: updated });
+      if (
+        updated.provider === "aistudio" &&
+        updated.aistudio_url &&
+        /\/apps\/[^/?#]+/i.test(updated.aistudio_url)
+      ) {
+        this.sendControlCommand(
+          {
+            action: "rename_session",
+            provider: "aistudio",
+            url: updated.aistudio_url,
+            title: aiTitle.slice(0, 48),
+            force: true,
+            ...(typeof targetTabId === "number" ? { targetTabId } : {}),
+          },
+          10000
+        ).catch(() => {});
+      }
+    })().catch(() => {});
+  }
+
+  async autoRenameMessyBuildConversations() {
+    const convs = (this.db?.listConversations?.() || []).filter(
+      (c) => c.provider === "aistudio" && Number(c.message_count || 0) > 0 && isPlaceholderOrDumpTitle(c.title)
+    );
+    const renamed = [];
+    for (const c of convs) {
+      const tail = this.db.getMessagesTail ? this.db.getMessagesTail(c.id, 12).messages : this.db.getMessages(c.id).slice(0, 12);
+      const firstUser = tail.find((m) => m.role === "user")?.content || "";
+      const firstAsst = tail.find((m) => m.role === "assistant")?.content || "";
+      if (!firstUser && !firstAsst) continue;
+      const nextTitle = await generateSmartTitle({ userText: firstUser, assistantText: firstAsst, fallback: "" });
+      if (nextTitle && nextTitle !== c.title) {
+        const updated = this.db.updateConversation(c.id, { title: nextTitle, touch: false });
+        this.broadcastToClients({ type: "conversation_updated", conversation: updated });
+        renamed.push({ id: c.id, from: c.title, to: nextTitle });
+      }
+    }
+    return renamed;
   }
 
   getActiveRuns() {
@@ -2737,10 +2851,33 @@ export class BridgeOrchestrator {
             provider: "aistudio",
             url: newUrl,
             title: carryTitle.slice(0, 48),
+            force: true,
             ...(typeof compactTabId === "number" ? { targetTabId: compactTabId } : typeof options.targetTabId === "number" ? { targetTabId: options.targetTabId } : {}),
           },
           8000
         ).catch(() => {});
+      }
+      // Auto-delete the superseded pre-compaction Build app from AI Studio My apps so Untitled/old duplicates never pile up!
+      if (
+        oldUrl &&
+        oldUrl !== newUrl &&
+        /\/apps\/[0-9a-f-]{20,}/i.test(oldUrl) &&
+        hubSettings.autoCleanOldBuildApps !== false
+      ) {
+        setTimeout(() => {
+          const allActiveUrls = (this.db?.listConversations?.() || [])
+            .map((c) => c.aistudio_url)
+            .filter(Boolean);
+          this.sendControlCommand(
+            {
+              action: "delete_studio_apps",
+              urls: [oldUrl],
+              purgeUntitled: false,
+              protectedUrls: [newUrl, ...allActiveUrls],
+            },
+            35000
+          ).catch(() => {});
+        }, 4000);
       }
     }
     const compactDurationMs = Date.now() - compactStartedAt;
@@ -3413,6 +3550,12 @@ export class BridgeOrchestrator {
 
         const cleanProse = stripMcpCallBlocks(assistantText);
         if (cleanProse) lastFinalProse = cleanProse;
+        if (parseQuotaResetTimestamp(assistantText)) {
+          this.recordQuotaResetFromText(assistantText, convProvider, turnRes.model || conv.model || "");
+        }
+        if (round === startingRound && !isInPlaceSummarizePrompt && isPlaceholderOrDumpTitle(conv.title)) {
+          this._scheduleSmartTitleUpdate(conversationId, effectiveUserPrompt, cleanProse, explicitTargetTabId);
+        }
         let isFinalRound = isInPlaceSummarizePrompt || calls.length === 0 || run.cancelled;
 
         // Auto-heal MCP tool amnesia (e.g. after AI Studio server-side context compression or in-place summary):
@@ -3891,10 +4034,16 @@ export class BridgeOrchestrator {
         this.broadcastToClients({ type: "message_added", conversationId, message: synthMsg });
       }
 
-      if (typeof finalAssistantText === "string" && parseQuotaResetTimestamp(finalAssistantText)) {
-        this.recordQuotaResetFromText(finalAssistantText, convProvider);
-      } else if (!run.cancelled) {
-        this.clearQuotaReset();
+      const hitQuotaInProse = Boolean(lastFinalProse && parseQuotaResetTimestamp(lastFinalProse));
+      const looksLikeQuotaBlock =
+        hitQuotaInProse ||
+        /Link an API key to continue|You[’']ve reached your .* limit|Quota limits exceeded/i.test(
+          String(lastFinalProse || "")
+        );
+      if (hitQuotaInProse) {
+        this.recordQuotaResetFromText(lastFinalProse, convProvider, conv?.model || "");
+      } else if (!run.cancelled && !looksLikeQuotaBlock && lastFinalProse) {
+        this.clearQuotaReset(conv?.model || "");
       }
       const totalElapsedMs = Date.now() - turnStartedAt;
       this.activeRuns.delete(conversationId);
@@ -3934,7 +4083,7 @@ export class BridgeOrchestrator {
       this._saveRunCheckpoint();
 
       if (!wasCancelled) {
-        this.recordQuotaResetFromText(errMsg, convProvider);
+        this.recordQuotaResetFromText(errMsg, convProvider, conv?.model || "");
         const noticeText = `⚠️ **Run interrupted at round ${stoppedRound}**: ${errMsg}\n\nSend **"继续"** to resume from the last completed tool result.`;
         const errAssistantMsg = this.db.addMessage(conversationId, "assistant", noticeText, {
           round: stoppedRound,

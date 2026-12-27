@@ -58,7 +58,13 @@ export function canonicalSessionKey(rawUrl) {
       const appsM = p.match(/^\/apps\/((?:drive\/)?[A-Za-z0-9_.-]+)$/i);
       if (appsM) {
         const slug = appsM[1].toLowerCase();
-        if (slug === "gallery" || slug === "showcase" || slug === "bundled" || slug.startsWith("bundled/")) {
+        if (
+          slug === "gallery" ||
+          slug === "showcase" ||
+          slug === "wrapped" ||
+          slug === "bundled" ||
+          slug.startsWith("bundled/")
+        ) {
           return "";
         }
         return "aistudio:/apps/" + appsM[1];
@@ -402,6 +408,7 @@ export class BridgeDb {
     const rawAutoCompact = this.getSetting("autoCompactEnabled", true);
     const rawAutoCompactTokens = this.getSetting("autoCompactTokens", DEFAULT_AUTO_COMPACT_TOKENS);
     const rawBuildSandboxHybrid = this.getSetting("buildSandboxHybrid", true);
+    const rawAutoCleanBuild = this.getSetting("autoCleanOldBuildApps", true);
     const rawDefaultByProv = this.getSetting("defaultAccountByProvider", {});
     return {
       disabledMcpServers: this.getSetting("disabledMcpServers", []),
@@ -416,6 +423,7 @@ export class BridgeDb {
       autoCompactEnabled: rawAutoCompact !== false,
       autoCompactTokens: clampAutoCompactTokens(rawAutoCompactTokens),
       buildSandboxHybrid: rawBuildSandboxHybrid !== false,
+      autoCleanOldBuildApps: rawAutoCleanBuild !== false,
       defaultAccountEmail: String(this.getSetting("defaultAccountEmail", "") || ""),
       defaultAccountByProvider:
         rawDefaultByProv && typeof rawDefaultByProv === "object" && !Array.isArray(rawDefaultByProv)
@@ -473,6 +481,10 @@ export class BridgeDb {
           : cur.autoCompactTokens,
       buildSandboxHybrid:
         patch.buildSandboxHybrid !== undefined ? Boolean(patch.buildSandboxHybrid) : cur.buildSandboxHybrid,
+      autoCleanOldBuildApps:
+        patch.autoCleanOldBuildApps !== undefined
+          ? Boolean(patch.autoCleanOldBuildApps)
+          : cur.autoCleanOldBuildApps,
       defaultAccountEmail:
         patch.defaultAccountEmail !== undefined
           ? String(patch.defaultAccountEmail || "").trim()
@@ -494,6 +506,7 @@ export class BridgeDb {
     this.setSetting("autoCompactEnabled", next.autoCompactEnabled);
     this.setSetting("autoCompactTokens", next.autoCompactTokens);
     this.setSetting("buildSandboxHybrid", next.buildSandboxHybrid);
+    this.setSetting("autoCleanOldBuildApps", next.autoCleanOldBuildApps);
     this.setSetting("defaultAccountEmail", next.defaultAccountEmail);
     this.setSetting("defaultAccountByProvider", next.defaultAccountByProvider);
     return next;
@@ -575,13 +588,37 @@ export class BridgeDb {
     return null;
   }
 
-  syncDiscoveredSessions(items = []) {
+  syncDiscoveredSessions(items = [], options = {}) {
     if (!Array.isArray(items) || items.length === 0) {
       return { addedCount: 0, updatedCount: 0, conversations: this.listConversations() };
     }
+    const includeGemini = Boolean(options.includeGemini);
     const isGenericTitle = (t) => {
       const s = String(t || "").trim().toLowerCase();
-      return !s || s === "new chat" || s === "untitled prompt" || s === "untitled" || s === "gemini" || s === "google ai studio" || s === "新对话";
+      return (
+        !s ||
+        s === "new chat" ||
+        s === "untitled prompt" ||
+        s === "untitled app" ||
+        s === "untitled" ||
+        s === "generated" ||
+        s === "generated app" ||
+        s === "ai studio app" ||
+        s === "playground prompt" ||
+        s === "gemini" ||
+        s === "google ai studio" ||
+        s === "新对话"
+      );
+    };
+    const isJunkDiscoveredTitle = (t) => {
+      const s = String(t || "").trim();
+      return (
+        isGenericTitle(s) ||
+        /^mcp\s+bridge\b/i.test(s) ||
+        /^(?:ai\s+)?context\s+compact/i.test(s) ||
+        /^session\s+context\s+compact/i.test(s) ||
+        /2026\s+passport/i.test(s)
+      );
     };
 
     const seenKeys = new Set();
@@ -634,6 +671,12 @@ export class BridgeDb {
 
       const id = "conv-" + crypto.randomUUID();
       const prov = normalizeProvider(item.provider, item.url);
+      if (prov === "gemini" && !includeGemini) {
+        return;
+      }
+      if (isJunkDiscoveredTitle(cleanTitle)) {
+        return;
+      }
       const mode =
         prov === "gemini"
           ? "chat"
@@ -880,6 +923,27 @@ export class BridgeDb {
 
   deleteConversation(id) {
     this.db.prepare(`DELETE FROM conversations WHERE id = ?`).run(id);
+  }
+
+  pruneJunkConversations({ removeEmptyGemini = false } = {}) {
+    const all = this.listConversations();
+    let deletedCount = 0;
+    const deletedIds = [];
+    const junkTitleRe =
+      /^(?:untitled(?:\s+(?:app|prompt|chat))?|generated(?:\s+app)?|ai\s+studio\s+app|playground\s+prompt|new\s+chat|新对话|mcp\s+bridge.*|(?:ai\s+|session\s+)?context\s+compact.*|上下文压缩与会话交接|.*2026\s+passport.*)$/i;
+    for (const c of all) {
+      const msgCnt = Number(c.message_count || 0);
+      if (msgCnt > 0) continue;
+      const t = String(c.title || "").trim();
+      const isWrapped = /\/apps\/wrapped\b/i.test(String(c.aistudio_url || ""));
+      const isEmptyGemini = removeEmptyGemini && c.provider === "gemini";
+      if (isWrapped || isEmptyGemini || !t || junkTitleRe.test(t)) {
+        this.deleteConversation(c.id);
+        deletedCount += 1;
+        deletedIds.push(c.id);
+      }
+    }
+    return { deletedCount, deletedIds };
   }
 
   addMessage(conversationId, role, content, meta = {}) {

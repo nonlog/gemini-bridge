@@ -245,7 +245,8 @@
   const historyFilterBar = document.getElementById("historyFilterBar");
   const historyList = document.getElementById("historyList");
 
-  let historyFilter = "all";
+  let historyFilter = localStorage.getItem("gb_hist_filter") || "apps";
+  let forceStickUntil = 0;
   let hydratingConvId = null;
   let selectConvSeq = 0;
   let sessionSyncInFlight = false;
@@ -264,6 +265,11 @@
   const toolbarModelSummary = document.getElementById("toolbarModelSummary");
   const toolbarTokenBadge = document.getElementById("toolbarTokenBadge");
   const toolbarQuotaBadge = document.getElementById("toolbarQuotaBadge");
+  const quotaCooldownBanner = document.getElementById("quotaCooldownBanner");
+  const quotaCooldownText = document.getElementById("quotaCooldownText");
+  const quotaCooldownDismissBtn = document.getElementById("quotaCooldownDismissBtn");
+  const swAutoCleanBuildApps = document.getElementById("swAutoCleanBuildApps");
+  const cleanBuildAppsBtn = document.getElementById("cleanBuildAppsBtn");
   let quotaResetState = null;
   let quotaCountdownTimer = null;
   const statusAlertBanner = document.getElementById("statusAlertBanner");
@@ -302,21 +308,87 @@
     return `${m}m ${String(sec).padStart(2, "0")}s`;
   }
 
+  function parseQuotaResetFromMessageClient(text, baseTs) {
+    const raw = String(text || "");
+    if (!raw) return null;
+    const en = raw.match(
+      /resets?\s+in\s+(?:(\d+)\s*hours?(?:\s*,?\s*(?:and\s+)?)?)?(?:(\d+)\s*minutes?(?:\s*,?\s*(?:and\s+)?)?)?(?:(\d+)\s*seconds?)?/i
+    );
+    if (en && (en[1] || en[2] || en[3])) {
+      const ms = (Number(en[1] || 0) * 3600 + Number(en[2] || 0) * 60 + Number(en[3] || 0)) * 1000;
+      const resetAt = (Number(baseTs) || Date.now()) + ms;
+      if (resetAt > Date.now()) return { resetAt, reason: en[0].trim() };
+    }
+    const zh = raw.match(/(?:(\d+)\s*小时)?\s*(?:(\d+)\s*分钟)?\s*(?:(\d+)\s*秒)?\s*后重置/);
+    if (zh && (zh[1] || zh[2] || zh[3])) {
+      const ms = (Number(zh[1] || 0) * 3600 + Number(zh[2] || 0) * 60 + Number(zh[3] || 0)) * 1000;
+      const resetAt = (Number(baseTs) || Date.now()) + ms;
+      if (resetAt > Date.now()) return { resetAt, reason: zh[0].trim() };
+    }
+    return null;
+  }
+
+  function hydrateQuotaFromMessagesIfEmpty(messages = []) {
+    if (quotaResetState && quotaResetState.resetAt > Date.now()) return;
+    const tail = Array.isArray(messages) ? messages.slice(-6).reverse() : [];
+    for (const m of tail) {
+      if (!m || m.role !== "assistant") continue;
+      const parsed = parseQuotaResetFromMessageClient(m.content, m.created_at);
+      if (parsed) {
+        quotaResetState = {
+          resetAt: parsed.resetAt,
+          reason: parsed.reason,
+          model: m.meta?.model || "",
+        };
+        renderQuotaCountdown();
+        return;
+      }
+      // Stop at the first normal non-error assistant reply so an older recovered quota warning isn't resurrected
+      if (!m.meta?.isError) break;
+    }
+  }
+
+  function updateBrowserTabTitle() {
+    const activeConv = conversations.find((c) => c.id === currentConvId);
+    const rawTitle = String(activeConv?.title || "").trim();
+    const isGeneric = !rawTitle || /^(?:new\s+chat|untitled(?:\s+prompt|\s+app)?)$/i.test(rawTitle);
+    const baseName = isGeneric ? "Build" : rawTitle;
+    const isRunningHere = Boolean(activeRun && activeRun.conversationId === currentConvId);
+    const hasQuotaCooldown = Boolean(quotaResetState && quotaResetState.resetAt > Date.now());
+    const prefix = isRunningHere ? "⚡ " : hasQuotaCooldown ? "⏳ " : "";
+    const nextDocTitle = `${prefix}${baseName} — Gemini Bridge`;
+    if (document.title !== nextDocTitle) {
+      document.title = nextDocTitle;
+    }
+  }
+
   function renderQuotaCountdown() {
     if (!toolbarQuotaBadge) return;
     if (!quotaResetState || !quotaResetState.resetAt || quotaResetState.resetAt <= Date.now()) {
       const wasVisible = !toolbarQuotaBadge.hidden;
       toolbarQuotaBadge.hidden = true;
+      if (quotaCooldownBanner) quotaCooldownBanner.hidden = true;
       quotaResetState = null;
-      if (quotaCountdownTimer) { clearInterval(quotaCountdownTimer); quotaCountdownTimer = null; }
-      if (wasVisible) showToast("Quota reset countdown reached 0", 2400);
+      if (quotaCountdownTimer) {
+        clearInterval(quotaCountdownTimer);
+        quotaCountdownTimer = null;
+      }
+      if (wasVisible) showToast("额度重置倒计时已结束，可恢复使用", 2600);
+      updateBrowserTabTitle();
       return;
     }
     const rem = quotaResetState.resetAt - Date.now();
-    toolbarQuotaBadge.hidden = false;
-    toolbarQuotaBadge.textContent = `⏳ ${formatCountdownMs(rem)}`;
+    const cdStr = formatCountdownMs(rem);
     const dtStr = new Date(quotaResetState.resetAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    toolbarQuotaBadge.title = `Quota resets at ${dtStr} (${quotaResetState.reason || "rate limit"}) — click to dismiss`;
+    const modelTag = quotaResetState.model ? `${quotaResetState.model} ` : "";
+    toolbarQuotaBadge.hidden = false;
+    toolbarQuotaBadge.textContent = `⏳ ${cdStr}`;
+    toolbarQuotaBadge.title = `${modelTag}额度预计 ${dtStr} 重置（点击关闭提示）`;
+    if (quotaCooldownBanner && quotaCooldownText) {
+      quotaCooldownBanner.hidden = false;
+      quotaCooldownText.textContent = `${modelTag}今日 Ultra 额度冷却中 · 剩余 ${cdStr}（预计 ${dtStr} 重置）`;
+    }
+    updateBrowserTabTitle();
     if (!quotaCountdownTimer) {
       quotaCountdownTimer = setInterval(renderQuotaCountdown, 1000);
     }
@@ -843,14 +915,7 @@
         if (Array.isArray(freshState.conversations)) conversations = freshState.conversations;
       }
 
-      // Also discover official sessions from Gemini Web, Playground & Build, and hydrate current session tail!
-      if (!activeRun && extensionState.connected) {
-        const syncRes = await api("/api/sessions/sync", { method: "POST" }).catch(() => null);
-        if (Array.isArray(syncRes?.conversations)) {
-          conversations = syncRes.conversations;
-        }
-      }
-
+      // Refresh current conversation tail without auto-scraping Gemini Web sessions!
       if (currentConvId) {
         const activeConv = conversations.find((c) => c.id === currentConvId);
         if (activeConv?.aistudio_url && !activeRun && extensionState.connected) {
@@ -2189,7 +2254,7 @@
     if (newPromptBtnLabel) {
       newPromptBtnLabel.textContent = activeProvider === "gemini" ? "New chat" : "New prompt";
     }
-    document.title = "Gemini Bridge";
+    updateBrowserTabTitle();
     if (promptTextarea) {
       const ph = isRunning
         ? activeRun && activeRun.conversationId === currentConvId
@@ -2485,6 +2550,9 @@
             "[/Gemini Bridge Core Protocol]",
           ].join("\n");
     }
+    if (swAutoCleanBuildApps) {
+      setSwitchVisual(swAutoCleanBuildApps, hubSettings.autoCleanOldBuildApps !== false, false);
+    }
     if (swAutoCompact) {
       setSwitchVisual(swAutoCompact, hubSettings.autoCompactEnabled !== false, false);
     }
@@ -2582,10 +2650,23 @@
       syncHistoryBtn.classList.add("spinning");
     }
     if (syncHistoryBtnLabel) syncHistoryBtnLabel.textContent = "Syncing…";
-    if (!silent) showToast("Scanning Gemini Web, Playground & Build history…", 2400);
+    if (!silent) {
+      showToast(
+        historyFilter === "gemini"
+          ? "Scanning Gemini Web & Build sessions…"
+          : "Syncing Build apps from Google AI Studio…",
+        2400
+      );
+    }
 
     try {
-      const res = await api("/api/sessions/sync", { method: "POST" });
+      const res = await api("/api/sessions/sync", {
+        method: "POST",
+        body: JSON.stringify({
+          includeGemini: historyFilter === "gemini",
+          includePlayground: historyFilter === "chat",
+        }),
+      });
       if (Array.isArray(res?.conversations)) {
         conversations = res.conversations;
       }
@@ -2614,10 +2695,18 @@
 
   syncHistoryBtn?.addEventListener("click", () => syncOfficialSessions(false));
 
+  if (historyFilterBar) {
+    historyFilterBar.querySelectorAll("[data-hist-filter]").forEach((b) => {
+      b.classList.toggle("active", b.getAttribute("data-hist-filter") === historyFilter);
+    });
+  }
   historyFilterBar?.addEventListener("click", (ev) => {
     const btn = ev.target instanceof Element ? ev.target.closest("[data-hist-filter]") : null;
     if (!btn) return;
-    historyFilter = btn.getAttribute("data-hist-filter") || "all";
+    historyFilter = btn.getAttribute("data-hist-filter") || "apps";
+    try {
+      localStorage.setItem("gb_hist_filter", historyFilter);
+    } catch (_) {}
     historyFilterBar.querySelectorAll("[data-hist-filter]").forEach((b) => {
       b.classList.toggle("active", b === btn);
     });
@@ -3681,6 +3770,19 @@
     window.scrollTo({ top: el.scrollHeight, behavior: smooth ? "smooth" : "instant" });
   }
 
+  function lockScrollToBottom(durationMs = 2200) {
+    stickToBottom = true;
+    forceStickUntil = Date.now() + durationMs;
+    if (jumpBottomBtn) jumpBottomBtn.style.display = "none";
+    scrollToChatBottom(false);
+    requestAnimationFrame(() => {
+      scrollToChatBottom(false);
+      setTimeout(() => {
+        if (stickToBottom) scrollToChatBottom(false);
+      }, 90);
+    });
+  }
+
   function updateTimelineActiveFromScroll() {
     const blocks = chatColumn.querySelectorAll("article.turn-block[data-turn-idx]");
     if (blocks.length === 0) return;
@@ -4151,7 +4253,11 @@
         scrollRafPending = false;
         const { scrollTop, scrollHeight, clientHeight } = getDocScrollMetrics();
         const dist = scrollHeight - scrollTop - clientHeight;
-        stickToBottom = dist < 120;
+        if (Date.now() < forceStickUntil) {
+          stickToBottom = true;
+        } else {
+          stickToBottom = dist < 120;
+        }
         jumpBottomBtn.style.display = stickToBottom ? "none" : "inline-flex";
         updateTimelineActiveFromScroll();
       });
@@ -4204,6 +4310,7 @@
     currentMessages = data.messages || [];
     currentConvTotalMessages = Number(data.totalMessageCount) || currentMessages.length;
     currentConvHasOlder = Boolean(data.hasOlderMessages);
+    hydrateQuotaFromMessagesIfEmpty(currentMessages);
     stickToBottom = true;
     renderStudioChromeAndSettings();
 
@@ -5123,7 +5230,7 @@
       setPromptText("");
       pendingAttachments = [];
       renderAttachmentStrip();
-      stickToBottom = true;
+      lockScrollToBottom(2400);
 
       const res = await api(`/api/conversations/${encodeURIComponent(currentConvId)}/send`, {
         method: "POST",
@@ -5664,10 +5771,77 @@
     triggerConversationCompact();
   });
 
-  toolbarQuotaBadge?.addEventListener("click", () => {
+  const dismissQuotaCountdown = () => {
     quotaResetState = null;
     renderQuotaCountdown();
     api("/api/quota-reset", { method: "DELETE" }).catch(() => {});
+  };
+  toolbarQuotaBadge?.addEventListener("click", dismissQuotaCountdown);
+  quotaCooldownDismissBtn?.addEventListener("click", dismissQuotaCountdown);
+  quotaCooldownBanner?.addEventListener("click", async (ev) => {
+    const btn = ev.target instanceof Element ? ev.target.closest("[data-quota-switch-model]") : null;
+    if (!btn) return;
+    const nextModel = btn.getAttribute("data-quota-switch-model");
+    if (!nextModel) return;
+    btn.disabled = true;
+    try {
+      await api("/api/control", {
+        method: "POST",
+        body: JSON.stringify({
+          action: "select_model",
+          provider: "aistudio",
+          targetMode: "apps",
+          conversationId: currentConvId || undefined,
+          model: nextModel,
+        }),
+      });
+      const conv = conversations.find((c) => c.id === currentConvId);
+      if (conv) conv.model = nextModel;
+      extensionState.model = nextModel;
+      renderStudioChromeAndSettings();
+      showToast(`已切换至 ${nextModel}，可直接发送“继续”`, 2600);
+    } catch (err) {
+      showToast(err.message || `切换 ${nextModel} 失败`, 2800);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  swAutoCleanBuildApps?.addEventListener("click", () => {
+    const next = swAutoCleanBuildApps.getAttribute("aria-checked") !== "true";
+    saveHubSettingsPatch(
+      { autoCleanOldBuildApps: next },
+      next ? "Auto-clean old Build apps: ON" : "Auto-clean old Build apps: OFF"
+    );
+  });
+
+  cleanBuildAppsBtn?.addEventListener("click", async () => {
+    cleanBuildAppsBtn.disabled = true;
+    const origLabel = cleanBuildAppsBtn.textContent;
+    cleanBuildAppsBtn.textContent = "Cleaning Untitled & old Build apps…";
+    try {
+      const res = await api("/api/sessions/cleanup-build", {
+        method: "POST",
+        body: JSON.stringify({ purgeUntitled: true, removeEmptyGemini: true, autoRename: true }),
+      });
+      if (Array.isArray(res?.conversations)) {
+        conversations = res.conversations;
+      }
+      renderHistoryList();
+      renderStudioChromeAndSettings();
+      const delHub = Number(res?.deletedInHub || 0);
+      const delStudio = Number(res?.deletedInStudio || 0);
+      const ren = Array.isArray(res?.renamed) ? res.renamed.length : 0;
+      showToast(
+        `清理完成：AI Studio 删除 ${delStudio} 个旧/Untitled 应用 · 列表清理 ${delHub} 条 · 智能重命名 ${ren} 条`,
+        3600
+      );
+    } catch (err) {
+      showToast(err.message || "Cleanup failed", 3000);
+    } finally {
+      cleanBuildAppsBtn.disabled = false;
+      cleanBuildAppsBtn.textContent = origLabel;
+    }
   });
   window.addEventListener("popstate", () => {
     const nextId = extractConvIdFromLocation();
@@ -6289,6 +6463,9 @@
     lastReconcileAt = Date.now();
     reconcileInFlight = (async () => {
       try {
+        const wasStuckToBottom = stickToBottom;
+        const beforeMetrics = getDocScrollMetrics();
+        const prevOffsetFromBottom = Math.max(0, (beforeMetrics.scrollHeight || 0) - (beforeMetrics.scrollTop || 0));
         const [freshState, convData] = await Promise.all([
           api("/api/state").catch(() => null),
           currentConvId
@@ -6326,6 +6503,15 @@
         renderStudioChromeAndSettings();
         if (messagesChanged) {
           renderMessages();
+          if (wasStuckToBottom) {
+            scrollToChatBottom(false);
+          } else {
+            const afterEl = getDocScrollMetrics().el;
+            window.scrollTo({
+              top: Math.max(0, (afterEl.scrollHeight || 0) - prevOffsetFromBottom),
+              behavior: "instant",
+            });
+          }
         }
       } finally {
         reconcileInFlight = null;
@@ -6505,6 +6691,7 @@
           if (msg.conversationId === currentConvId) {
             streamPreview = { round: 1, phase: initPhase, text: "", thought: "" };
             runningTools = [];
+            lockScrollToBottom(2200);
           }
           renderStudioChromeAndSettings();
           renderMessages();
@@ -6595,6 +6782,11 @@
               currentMessages.push(msg.message);
               currentConvTotalMessages += 1;
             }
+            if (msg.message.role === "user") {
+              lockScrollToBottom(2200);
+            } else if (msg.message.role === "assistant") {
+              hydrateQuotaFromMessagesIfEmpty([msg.message]);
+            }
             if (msg.message.meta?.isCompaction) {
               renderStudioChromeAndSettings();
               renderMessages();
@@ -6602,6 +6794,7 @@
               patchLiveTurnDom();
             } else {
               renderMessages();
+              if (msg.message.role === "user") lockScrollToBottom(2200);
             }
           }
           return;
@@ -6705,10 +6898,11 @@
     initPushNotifications();
 
     const deepConvId = extractConvIdFromLocation();
+    const firstBuildConv = conversations.find((c) => c.provider !== "gemini" && c.mode !== "chat");
     const initialConvId =
       deepConvId && conversations.some((c) => c.id === deepConvId)
         ? deepConvId
-        : conversations[0]?.id || null;
+        : firstBuildConv?.id || conversations[0]?.id || null;
 
     if (initialConvId) {
       await selectConversation(initialConvId).catch((selErr) => {
@@ -6718,10 +6912,7 @@
     } else {
       renderMessages();
     }
-    if (extensionState.connected && !activeRun && !autoSyncedOnce) {
-      autoSyncedOnce = true;
-      setTimeout(() => syncOfficialSessions(true), 800);
-    }
+    // Build-First: do NOT auto-run syncOfficialSessions on every page load (prevents background Gemini Web scraping)
     // --- Session Goal Bar Controls ---
     const handleToggleGoalBar = () => {
       const goalBar = document.getElementById("sessionGoalBar");

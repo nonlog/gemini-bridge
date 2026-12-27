@@ -310,7 +310,13 @@ function canonicalSessionKeyBg(rawUrl) {
       const appsM = p.match(/^\/apps\/((?:drive\/)?[A-Za-z0-9_.-]+)$/i);
       if (appsM) {
         const sub = appsM[1].toLowerCase();
-        if (sub !== "gallery" && sub !== "showcase" && sub !== "bundled" && !sub.startsWith("bundled/")) {
+        if (
+          sub !== "gallery" &&
+          sub !== "showcase" &&
+          sub !== "wrapped" &&
+          sub !== "bundled" &&
+          !sub.startsWith("bundled/")
+        ) {
           return "aistudio:/apps/" + appsM[1];
         }
       }
@@ -1002,26 +1008,29 @@ async function waitTabLoadComplete(tabId, maxWaitMs = 9500) {
   return null;
 }
 
-async function discoverOfficialSessionsAcrossProviders() {
+async function discoverOfficialSessionsAcrossProviders(opts = {}) {
+  const includeGemini = Boolean(opts.includeGemini);
+  const includePlayground = Boolean(opts.includePlayground);
   const sessions = [];
   const seenKeys = new Set();
   const debug = { openTabs: 0, geminiSidebar: 0, studioLibrary: 0, studioApps: 0 };
 
   const pushSession = (item) => {
     if (!item || !item.url) return;
+    if (!includeGemini && detectProviderFromUrl(item.url) === "gemini") return;
     const key = canonicalSessionKeyBg(item.url);
     if (!key || seenKeys.has(key)) return;
     seenKeys.add(key);
     sessions.push(item);
   };
 
-  // 1. Instantly harvest concrete sessions & open sidebars from already-open Chrome tabs (zero navigation!)
+  // 1. Instantly harvest concrete sessions from already-open Chrome tabs (Build/AI Studio focused unless includeGemini=true)
   try {
-    const openTabs = await chrome.tabs.query({ url: ALL_PROVIDER_MATCHES });
+    const openTabs = await chrome.tabs.query({ url: includeGemini ? ALL_PROVIDER_MATCHES : [STUDIO_MATCH] });
     for (const tab of openTabs) {
       if (!tab.id || !tab.url) continue;
       const prov = detectProviderFromUrl(tab.url);
-      if (!prov) continue;
+      if (!prov || (!includeGemini && prov === "gemini")) continue;
       const st = await sendToTabWithAutoInject(tab.id, { type: "probe_status", wsConnected }, prov);
       if (st && st.ok) {
         storeTabStatus(tab.id, st, tab);
@@ -1044,7 +1053,6 @@ async function discoverOfficialSessionsAcrossProviders() {
           debug.openTabs += 1;
         }
       }
-      // Also scrape any already-rendered sidebar/library links on this open tab without clicking menus
       const listRes = await sendToTabWithAutoInject(
         tab.id,
         { type: "scrape_session_list", allowOpenSidenav: false },
@@ -1056,7 +1064,7 @@ async function discoverOfficialSessionsAcrossProviders() {
     }
   } catch (_) {}
 
-  // 2. Use ONE temporary hidden probe tab (active: false, closed in finally) to scan Gemini sidebar + AI Studio Library & Apps
+  // 2. Use ONE temporary hidden probe tab to scan user's Build apps (ONLY scans Gemini/Library when explicitly requested!)
   let probeTabId = null;
   try {
     const created = await chrome.tabs.create({ url: "about:blank", active: false });
@@ -1065,38 +1073,40 @@ async function discoverOfficialSessionsAcrossProviders() {
       const gemPrefix = resolveAccountPrefix("gemini");
       const studioPrefix = resolveAccountPrefix("aistudio");
 
-      // 2a. Gemini Web sidebar
-      await chrome.tabs.update(probeTabId, { url: `${GEMINI_ORIGIN}${gemPrefix}/app` });
-      if (await waitTabLoadComplete(probeTabId, 9500)) {
-        await new Promise((r) => setTimeout(r, 900));
-        const gemList = await sendToTabWithAutoInject(
-          probeTabId,
-          { type: "scrape_session_list", allowOpenSidenav: true },
-          "gemini"
-        );
-        if (Array.isArray(gemList?.sessions)) {
-          debug.geminiSidebar = gemList.sessions.length;
-          for (const s of gemList.sessions) pushSession(s);
+      if (includeGemini) {
+        await chrome.tabs.update(probeTabId, { url: `${GEMINI_ORIGIN}${gemPrefix}/app` });
+        if (await waitTabLoadComplete(probeTabId, 9500)) {
+          await new Promise((r) => setTimeout(r, 900));
+          const gemList = await sendToTabWithAutoInject(
+            probeTabId,
+            { type: "scrape_session_list", allowOpenSidenav: true },
+            "gemini"
+          );
+          if (Array.isArray(gemList?.sessions)) {
+            debug.geminiSidebar = gemList.sessions.length;
+            for (const s of gemList.sessions) pushSession(s);
+          }
         }
       }
 
-      // 2b. AI Studio /library (user's saved Playground prompts + Build apps)
-      await chrome.tabs.update(probeTabId, { url: `${AISTUDIO_ORIGIN}${studioPrefix}/library` });
-      if (await waitTabLoadComplete(probeTabId, 9500)) {
-        await new Promise((r) => setTimeout(r, 1200));
-        const libList = await sendToTabWithAutoInject(
-          probeTabId,
-          { type: "scrape_session_list" },
-          "aistudio"
-        );
-        if (Array.isArray(libList?.sessions)) {
-          debug.studioLibrary = libList.sessions.length;
-          for (const s of libList.sessions) pushSession(s);
+      if (includePlayground) {
+        await chrome.tabs.update(probeTabId, { url: `${AISTUDIO_ORIGIN}${studioPrefix}/library` });
+        if (await waitTabLoadComplete(probeTabId, 9500)) {
+          await new Promise((r) => setTimeout(r, 1200));
+          const libList = await sendToTabWithAutoInject(
+            probeTabId,
+            { type: "scrape_session_list" },
+            "aistudio"
+          );
+          if (Array.isArray(libList?.sessions)) {
+            debug.studioLibrary = libList.sessions.length;
+            for (const s of libList.sessions) pushSession(s);
+          }
         }
       }
 
-      // 2c. AI Studio /apps (user's recent Build apps)
-      await chrome.tabs.update(probeTabId, { url: `${AISTUDIO_ORIGIN}${studioPrefix}/apps?source=user` });
+      // Build-First: scan user-created Build apps (/apps?source=user&tag=created-by-you)
+      await chrome.tabs.update(probeTabId, { url: `${AISTUDIO_ORIGIN}${studioPrefix}/apps?source=user&tag=created-by-you` });
       if (await waitTabLoadComplete(probeTabId, 9500)) {
         await new Promise((r) => setTimeout(r, 1100));
         const appsList = await sendToTabWithAutoInject(
@@ -1761,7 +1771,10 @@ async function handleControlCommand(msg) {
     }
 
     if (action === "discover_official_sessions") {
-      const discovered = await discoverOfficialSessionsAcrossProviders();
+      const discovered = await discoverOfficialSessionsAcrossProviders({
+        includeGemini: Boolean(msg.includeGemini),
+        includePlayground: Boolean(msg.includePlayground),
+      });
       sendToHub({
         type: "control_result",
         requestId,
@@ -1770,6 +1783,46 @@ async function handleControlCommand(msg) {
         debug: discovered.debug,
         state: buildStatusPayload("bridge_status"),
       });
+      return;
+    }
+
+    if (action === "delete_studio_apps") {
+      const sampleUrl = (Array.isArray(msg.urls) && msg.urls[0]) || (Array.isArray(msg.protectedUrls) && msg.protectedUrls[0]) || "";
+      const samplePrefix = String(sampleUrl).match(/\/u\/\d+/i)?.[0] || "";
+      const studioPrefix = resolveAccountPrefix("aistudio") || samplePrefix;
+      const listUrl = `${AISTUDIO_ORIGIN}${studioPrefix}/apps?source=user&tag=created-by-you`;
+      const noActiveTurns = activeTurnsByTab.size === 0;
+      let cleanTabId = null;
+      try {
+        const created = await chrome.tabs.create({ url: listUrl, active: noActiveTurns });
+        cleanTabId = created.id || null;
+        let delRes = { ok: false, error: "Could not open temporary My apps tab" };
+        if (cleanTabId && (await waitTabLoadComplete(cleanTabId, 12000))) {
+          await new Promise((r) => setTimeout(r, 1500));
+          delRes =
+            (await sendMessageWithTimeout(
+              cleanTabId,
+              {
+                type: "delete_studio_apps_on_page",
+                urls: Array.isArray(msg.urls) ? msg.urls : [],
+                purgeUntitled: Boolean(msg.purgeUntitled),
+                protectedUrls: Array.isArray(msg.protectedUrls) ? msg.protectedUrls : [],
+              },
+              45000
+            ).catch((e) => ({ ok: false, error: e.message }))) || { ok: false, error: "No response from My apps tab" };
+        }
+        sendToHub({
+          type: "control_result",
+          requestId,
+          ok: Boolean(delRes?.ok),
+          ...(delRes || {}),
+        });
+      } finally {
+        if (cleanTabId) {
+          tabStates.delete(cleanTabId);
+          await chrome.tabs.remove(cleanTabId).catch(() => {});
+        }
+      }
       return;
     }
 

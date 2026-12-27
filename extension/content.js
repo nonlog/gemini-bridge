@@ -2380,31 +2380,75 @@
       if (el.closest(".bubble, [data-turn-role]")) continue;
       const txt = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
       if (!txt) continue;
+      if (/rename\s+app|edit\s+app\s+name/i.test(txt)) continue;
       if (
         /rate\s*limit|quota|resource\s*exhausted|\b429\b|too\s*many\s*requests|api\s*key|permission\s*denied|something\s*went\s*wrong|internal\s*error|failed\s*to\s*generate/i.test(
           txt
         )
       ) {
-        return txt.slice(0, 240);
+        return txt.slice(0, 280);
       }
     }
-    // Also inspect the tail of AI Studio Build chat where Quota limits exceeded / Link an API key errors render inline
+    // Inspect the tail of AI Studio Build chat where Quota limits / Link an API key errors render inline (strip .bubble.user first!)
     try {
       const chat = document.querySelector("ms-code-assistant-chat");
       if (chat) {
         const tc = chat.querySelector(".turn-container") || chat;
         const tailEls = Array.from(tc.children).slice(-3).reverse();
         for (const el of tailEls) {
-          if (!isVisible(el) || el.querySelector?.(".bubble.user")) continue;
-          const txt = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
+          if (!isVisible(el)) continue;
+          const clone = el.cloneNode(true);
+          clone.querySelectorAll?.(".bubble.user, [data-turn-role='user'], .user-bubble")?.forEach((n) => n.remove());
+          const txt = (clone.textContent || "").replace(/\s+/g, " ").trim();
           if (!txt) continue;
-          const m =
-            txt.match(/(?:Quota limits exceeded[^\n]{0,180}|Link an API key to continue[^\n]{0,220}|You[’']ve reached your [^\n]{0,180}limit[^\n]{0,140}|aistudio\.google\.com\/docs\/rate-limits[^\n]{0,80})/i);
-          if (m) return m[0].trim().slice(0, 240);
+          const m = txt.match(
+            /(?:Link an API key to continue[\s\S]{0,220}|You[’']ve reached your [^.!?\n]{0,160}limit[^.!?\n]{0,160}(?:\(resets in [^)]+\))?|Quota limits exceeded[^.!?\n]{0,180})/i
+          );
+          if (m) return m[0].replace(/\s+/g, " ").trim().slice(0, 280);
+          // Only check the very last model turn/card so an older recovered quota warning further up is never re-triggered
+          break;
         }
       }
     } catch (_) {}
     return "";
+  }
+
+  function diagnoseExactStudioBlocker(mode, elapsedMs, userTurnAccepted) {
+    const curModel = detectCurrentModel(mode) || "当前模型";
+    const banner = detectStudioErrorBannerText();
+    if (banner) {
+      if (/reached your .* limit|quota|rate[- ]?limit|resets in/i.test(banner)) {
+        return `Google AI Ultra 配额已达上限（${curModel}）：${banner}`;
+      }
+      return `AI Studio 页面报错（${curModel}）：${banner}`;
+    }
+    if (/accounts\.google\.com|\/signin/i.test(location.href || "")) {
+      return "Google 登录态已过期（页面已跳转至登录页），请在宿主浏览器重新登录。";
+    }
+    const openDlg = document.querySelector("mat-dialog-container, .cdk-overlay-container [role='dialog']");
+    if (openDlg && isVisible(openDlg)) {
+      const dlgHeading =
+        (openDlg.querySelector("h1, h2, h3, [mat-dialog-title], .mat-mdc-dialog-title")?.textContent || openDlg.textContent || "")
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 90) || "未知弹窗";
+      return `AI Studio 页面被弹窗遮挡阻塞（"${dlgHeading}"），导致无法发送或开始生成。`;
+    }
+    const inp = findComposerInput(mode);
+    const draftLen = inp ? readInputDraft(inp).trim().length : -1;
+    const btn = findSendButton(mode);
+    const btnState = !btn ? "未找到发送按钮" : isButtonEnabled(btn) ? "发送按钮可用" : "发送按钮处于禁用状态";
+    const sec = Math.round(elapsedMs / 1000);
+    if (!userTurnAccepted) {
+      if (draftLen > 0 && btn && !isButtonEnabled(btn)) {
+        return `消息未能送出（${sec}s）：AI Studio ${btnState}（模型=${curModel}，可能处于额度锁定或缺少 API Key，输入框仍有 ${draftLen} 字未发出）。`;
+      }
+      if (draftLen > 0) {
+        return `消息未能送出（${sec}s）：点击发送后 AI Studio 未接收消息（模型=${curModel}，${btnState}，输入框残留 ${draftLen} 字，tabHidden=${document.hidden}）。`;
+      }
+      return `AI Studio 未接收发送请求（${sec}s，模型=${curModel}，${btnState}，输入框=${inp ? "已就绪" : "未找到"}，tabHidden=${document.hidden}）。`;
+    }
+    return `AI Studio 已接收消息上屏，但模型（${curModel}）等待 ${sec}s 仍未返回任何思考或文本（Google 上游队列拥塞或流响应中断）。`;
   }
 
   function isAppsComposerSubtree(el) {
@@ -8979,7 +9023,15 @@
         mode = "chat";
       } else if (/^\/apps\/((?:drive\/)?[A-Za-z0-9_.-]+)$/i.test(cleanPath)) {
         const sub = cleanPath.replace(/^\/apps\//i, "").toLowerCase();
-        if (sub === "gallery" || sub === "showcase" || sub === "bundled" || sub.startsWith("bundled/")) continue;
+        if (
+          sub === "gallery" ||
+          sub === "showcase" ||
+          sub === "wrapped" ||
+          sub === "bundled" ||
+          sub.startsWith("bundled/")
+        ) {
+          continue;
+        }
         // Skip built-in snake_case/kebab-case demo slugs if they are not UUIDs or Drive IDs
         const leaf = sub.replace(/^drive\//, "");
         const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(leaf);
@@ -8998,6 +9050,9 @@
 
       const finalUrl = u.origin + (prefix && !u.pathname.startsWith("/u/") ? prefix : "") + u.pathname.replace(/\/+$/, "");
       const title = cleanScrapedStudioTitle(a) || (mode === "apps" ? "AI Studio App" : "Playground Prompt");
+      if (/^(?:untitled(?:\s+app|\s+prompt)?|generated(?:\s+app)?|ai\s+studio\s+app|playground\s+prompt|.*2026\s+passport.*)$/i.test(title.trim())) {
+        continue;
+      }
       sessions.push({
         provider: "aistudio",
         mode,
@@ -9813,14 +9868,15 @@
         }
       }
 
-      const preGenTimeoutMs = runState.userTurnAccepted ? 300000 : 90000;
+      const preGenTimeoutMs = runState.userTurnAccepted ? 180000 : 18000;
       if (!runState.sawActivity && elapsed > preGenTimeoutMs) {
         clearInterval(runState.timer);
         if (activeRun === runState) activeRun = null;
+        const exactReason = diagnoseExactStudioBlocker(mode, elapsed, Boolean(runState.userTurnAccepted));
         const errPayload = {
           type: "turn_error",
           requestId,
-          error: `AI Studio did not start generating within ${Math.round(preGenTimeoutMs / 1000)}s (background tab throttle, API key dialog, or rate limit).`,
+          error: exactReason,
         };
         rememberCompletedTurn(requestId, errPayload);
         updateFloatingBar();
@@ -10027,6 +10083,118 @@
       scrapeStudioSessionList()
         .then((r) => sendResponse(r))
         .catch((err) => sendResponse({ ok: false, sessions: [], error: err instanceof Error ? err.message : String(err) }));
+      return true;
+    }
+
+    if (msg.type === "delete_studio_apps_on_page") {
+      (async () => {
+        const extractAppKey = (u) => {
+          const m = String(u || "").match(/\/apps\/((?:drive\/)?[A-Za-z0-9_.-]+)/i);
+          return m ? m[1].toLowerCase() : "";
+        };
+        const targetSet = new Set((Array.isArray(msg.urls) ? msg.urls : []).map(extractAppKey).filter(Boolean));
+        const protectedSet = new Set(
+          (Array.isArray(msg.protectedUrls) ? msg.protectedUrls : []).map(extractAppKey).filter(Boolean)
+        );
+        const purgeUntitled = Boolean(msg.purgeUntitled);
+        const untitledRe =
+          /^(?:untitled(?:\s+app)?|generated(?:\s+app)?|mcp\s+bridge\s+hub|(?:ai\s+|session\s+)?context\s+compact.*)$/i;
+
+        const waitStart = Date.now();
+        while (Date.now() - waitStart < 6000) {
+          const cnt = document.querySelectorAll('a[href*="/apps/"]').length;
+          const spin = Boolean(document.querySelector("mat-spinner, mat-progress-spinner, mat-progress-bar"));
+          if (cnt > 1 && !spin) break;
+          await sleep(250);
+        }
+
+        const deletedKeys = [];
+        const deletedTitles = [];
+        const debugRows = [];
+
+        for (let pass = 0; pass < 40; pass++) {
+          const anchors = Array.from(document.querySelectorAll('a[href*="/apps/"]'));
+          let actedThisPass = false;
+
+          for (const a of anchors) {
+            if (a.closest("nav, mat-sidenav, aside, header")) continue;
+            const appKey = extractAppKey(a.getAttribute("href") || a.href || "");
+            if (!appKey || appKey === "wrapped" || appKey === "gallery" || appKey === "showcase") continue;
+            if (protectedSet.has(appKey) || deletedKeys.includes(appKey)) continue;
+
+            const rowEl =
+              a.closest("tr, mat-row, [role='row'], li, .app-row, .library-item, .entity-row, mat-list-item") ||
+              a.parentElement?.parentElement ||
+              a.parentElement;
+            const title = cleanScrapedStudioTitle(a) || "";
+            const shouldDelete = targetSet.has(appKey) || (purgeUntitled && (!title || untitledRe.test(title.trim())));
+            if (debugRows.length < 15) {
+              debugRows.push({ appKey, title, shouldDelete });
+            }
+            if (!shouldDelete || !rowEl) continue;
+
+            rowEl.dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
+            rowEl.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+            await sleep(80);
+
+            const btns = Array.from(rowEl.querySelectorAll("button"));
+            const menuBtn =
+              btns.find((b) =>
+                /more|action|menu|option|更多|操作/i.test(
+                  `${b.getAttribute("aria-label") || ""} ${b.getAttribute("title") || ""} ${b.textContent || ""}`
+                )
+              ) ||
+              btns.find((b) => b.classList.contains("mat-mdc-menu-trigger") || b.hasAttribute("aria-haspopup")) ||
+              btns[btns.length - 1];
+
+            if (!menuBtn) continue;
+            menuBtn.click();
+            await sleep(240);
+
+            const menuItems = Array.from(
+              document.querySelectorAll(
+                ".cdk-overlay-container [role='menuitem'], .cdk-overlay-container button.mat-mdc-menu-item, .cdk-overlay-container .mat-mdc-menu-content button"
+              )
+            ).filter(isVisible);
+            const delItem = menuItems.find((el) => /\bdelete\b|删除|remove/i.test((el.textContent || "").trim()));
+            if (!delItem) {
+              document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+              await sleep(120);
+              continue;
+            }
+            delItem.click();
+            await sleep(280);
+
+            const dlg = document.querySelector("mat-dialog-container, .cdk-overlay-container [role='dialog']");
+            if (dlg && isVisible(dlg)) {
+              const confirmBtn = Array.from(dlg.querySelectorAll("button"))
+                .filter(isVisible)
+                .find((b) => /^(?:delete|confirm|yes|ok|remove|删除|确定|确认)$/i.test((b.textContent || "").trim()));
+              if (confirmBtn) {
+                confirmBtn.click();
+                await sleep(480);
+              }
+            }
+
+            deletedKeys.push(appKey);
+            deletedTitles.push(title || appKey);
+            actedThisPass = true;
+            break;
+          }
+
+          if (!actedThisPass) break;
+        }
+
+        return {
+          ok: true,
+          deletedCount: deletedKeys.length,
+          deletedKeys,
+          deletedTitles,
+          debugRows,
+        };
+      })()
+        .then((r) => sendResponse(r))
+        .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }));
       return true;
     }
 

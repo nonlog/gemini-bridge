@@ -4,15 +4,15 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
   <meta id="metaThemeColor" name="theme-color" content="#ffffff" />
-  <link rel="icon" href="/icon-192.png?v=3.17.0" sizes="192x192" type="image/png" />
-  <link rel="icon" href="/icon.svg?v=3.17.0" type="image/svg+xml" />
-  <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=3.17.0" />
-  <link rel="manifest" href="/manifest.webmanifest?v=3.17.0" />
+  <link rel="icon" href="/icon-192.png?v=3.18.0" sizes="192x192" type="image/png" />
+  <link rel="icon" href="/icon.svg?v=3.18.0" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=3.18.0" />
+  <link rel="manifest" href="/manifest.webmanifest?v=3.18.0" />
   <title>Gemini Bridge</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Google+Sans+Text:wght@400;500&family=Inter:wght@400;500;600&family=Inter+Tight:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=3.17.0" />
+  <link rel="stylesheet" href="/styles.css?v=3.18.0" />
 </head>
 <body>
   <!-- Shared Gemini Brand Gradient SVG Defs -->
@@ -33,7 +33,7 @@
     <aside class="left-rail" aria-label="Navigation">
       <div class="rail-header">
         <div class="studio-wordmark">
-          <img class="brand-logo-img" src="/icon-192.png?v=3.17.0" alt="" width="22" height="22" />
+          <img class="brand-logo-img" src="/icon-192.png?v=3.18.0" alt="" width="22" height="22" />
           <span class="google-g">Gemini</span>
           <span id="brandSubTitle" class="studio-sub">Bridge</span>
         </div>
@@ -55,17 +55,17 @@
 
       <div class="rail-section">
         <div class="rail-section-label">Workspace</div>
+        <button id="navBuildBtn" class="rail-nav-item active" type="button">
+          <svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M13 13v8h8v-8h-8zM3 21h8v-8H3v8zM3 3v8h8V3H3zm13.66-1.31L11 7.34 16.66 13l5.66-5.66-5.66-5.65zM15 15h4v4h-4v-4zM5 15h4v4H5v-4zM5 5h4v4H5V5zm11.66-.51L19.49 7.34 16.66 10.17 13.83 7.34l2.83-2.85z"/>
+          </svg>
+          <span>Build (Apps)</span>
+        </button>
         <button id="navPlaygroundBtn" class="rail-nav-item" type="button">
           <svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H5.17L4 17.17V4h16v12zm-6.5-9.5c.22 2.18 1.82 3.78 4 4-2.18.22-3.78 1.82-4 4-.22-2.18-1.82-3.78-4-4 2.18-.22 3.78-1.82 4-4z"/>
           </svg>
           <span>Playground</span>
-        </button>
-        <button id="navBuildBtn" class="rail-nav-item" type="button">
-          <svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M13 13v8h8v-8h-8zM3 21h8v-8H3v8zM3 3v8h8V3H3zm13.66-1.31L11 7.34 16.66 13l5.66-5.66-5.66-5.65zM15 15h4v4h-4v-4zM5 15h4v4H5v-4zM5 5h4v4H5V5zm11.66-.51L19.49 7.34 16.66 10.17 13.83 7.34l2.83-2.85z"/>
-          </svg>
-          <span>Build (Apps)</span>
         </button>
         <button id="navGeminiBtn" class="rail-nav-item" type="button">
           <svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true">
@@ -77,9 +77,9 @@
 
       <div class="rail-history-head">
         <span class="rail-section-label" style="padding:0">History</span>
-        <button id="syncHistoryBtn" class="history-sync-btn" type="button" title="Sync existing sessions from Gemini Web, Playground &amp; Build">
+        <button id="syncHistoryBtn" class="history-sync-btn" type="button" title="Sync Build apps from Google AI Studio">
           <svg class="ui-svg xs" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M17.65 6.35A7.958 7.958 0 0 0 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.17.0 4.22 1.78L13 11h7V4l-2.35 2.35z"/>
+            <path d="M17.65 6.35A7.958 7.958 0 0 0 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.18.0 4.22 1.78L13 11h7V4l-2.35 2.35z"/>
           </svg>
           <span id="syncHistoryBtnLabel">Sync</span>
         </button>
@@ -88,12 +88,12 @@
         <svg class="ui-svg search-inline-icon" viewBox="0 0 24 24" aria-hidden="true">
           <path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/>
         </svg>
-        <input id="convSearchInput" class="rail-search" type="search" placeholder="Search prompts &amp; chats…" />
+        <input id="convSearchInput" class="rail-search" type="search" placeholder="Search Build apps &amp; chats…" />
       </div>
       <div id="historyFilterBar" class="history-filter-bar" role="tablist" aria-label="Filter history by source">
-        <button type="button" class="history-filter-pill active" data-hist-filter="all">All</button>
+        <button type="button" class="history-filter-pill active" data-hist-filter="apps">Build</button>
+        <button type="button" class="history-filter-pill" data-hist-filter="all">All</button>
         <button type="button" class="history-filter-pill" data-hist-filter="chat">Playground</button>
-        <button type="button" class="history-filter-pill" data-hist-filter="apps">Build</button>
         <button type="button" class="history-filter-pill" data-hist-filter="gemini">Gemini</button>
       </div>
 
@@ -146,7 +146,7 @@
           </button>
           <button id="toolbarSyncBtn" class="icon-button" type="button" title="Sync Chrome &amp; MCP state">
             <svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M17.65 6.35A7.958 7.958 0 0 0 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.17.0 4.22 1.78L13 11h7V4l-2.35 2.35z"/>
+              <path d="M17.65 6.35A7.958 7.958 0 0 0 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.18.0 4.22 1.78L13 11h7V4l-2.35 2.35z"/>
             </svg>
           </button>
           <button id="toggleRightBtn" class="icon-button" type="button" title="Toggle Run settings (or swipe left)">
@@ -203,6 +203,17 @@
       </div>
 
       <footer class="composer-dock">
+        <div id="quotaCooldownBanner" class="quota-cooldown-banner" hidden>
+          <div class="quota-cooldown-main">
+            <span class="quota-cooldown-icon">⏳</span>
+            <span id="quotaCooldownText" class="quota-cooldown-text"></span>
+          </div>
+          <div class="quota-cooldown-actions">
+            <button type="button" class="quota-switch-btn" data-quota-switch-model="Gemini Helium">切换 Helium</button>
+            <button type="button" class="quota-switch-btn" data-quota-switch-model="Gemini Flash Latest">切换 Flash</button>
+            <button id="quotaCooldownDismissBtn" type="button" class="quota-dismiss-btn" title="关闭倒计时提示">×</button>
+          </div>
+        </div>
         <div class="prompt-box-anchor">
           <!-- Upward-Anchored Floating Popover for Bottom Composer Chips -->
           <div id="composerPopover" class="composer-popover" hidden></div>
@@ -283,8 +294,8 @@
       <div class="panel-scroll" id="runSettingsScroll">
         <!-- Provider & Mode Switcher (3-way segmented slider — AI Studio First) -->
         <div class="m3-segmented cols-3" role="group" aria-label="Provider and workspace mode">
-          <button id="segChatBtn" class="m3-seg-btn active" type="button">Playground</button>
-          <button id="segAppsBtn" class="m3-seg-btn" type="button">Build</button>
+          <button id="segAppsBtn" class="m3-seg-btn active" type="button">Build</button>
+          <button id="segChatBtn" class="m3-seg-btn" type="button">Playground</button>
           <button id="segGeminiBtn" class="m3-seg-btn" type="button">Gemini Web</button>
         </div>
 
@@ -567,6 +578,20 @@
               </div>
               <input id="autoCompactTokensInput" class="rounds-number-input" type="number" min="50" max="950" step="50" value="400" />
             </div>
+
+            <div class="tool-toggle-row">
+              <div class="tool-toggle-info">
+                <span class="tool-toggle-name">Auto-clean old Build apps</span>
+                <span class="tool-toggle-sub">Delete superseded pre-compaction Build apps &amp; auto-title via NewAPI</span>
+              </div>
+              <button id="swAutoCleanBuildApps" class="m3-switch" type="button" role="switch" aria-checked="true"></button>
+            </div>
+
+            <div style="margin-top:6px">
+              <button id="cleanBuildAppsBtn" class="tonal-btn" type="button" style="width:100%">
+                Clean Untitled &amp; Old Build Apps Now
+              </button>
+            </div>
           </div>
         </details>
 
@@ -773,6 +798,6 @@
   </div>
 
   <div id="studioToast" class="studio-toast"></div>
-  <script type="module" src="/app.js?v=3.17.0"></script>
+  <script type="module" src="/app.js?v=3.18.0"></script>
 </body>
 </html>

@@ -23,7 +23,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HUB_ROOT = path.resolve(__dirname, "..");
 const PUBLIC_DIR = path.join(HUB_ROOT, "public");
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(HUB_ROOT, "data"));
-export const HUB_VERSION = "3.17.0";
+export const HUB_VERSION = "3.18.0";
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -245,6 +245,14 @@ export async function createHubServer(options = {}) {
   }
 
   const db = new BridgeDb(dbPath);
+  try {
+    if (!db.getSetting("prunedEmptyGemini_v3180", false)) {
+      db.pruneJunkConversations({ removeEmptyGemini: true });
+      db.setSetting("prunedEmptyGemini_v3180", true);
+    } else {
+      db.pruneJunkConversations({ removeEmptyGemini: false });
+    }
+  } catch (_) {}
   const pushManager = new PushNotificationManager(path.dirname(dbPath));
   const mcpConfigs = options.mcpServers || db.seedDefaultMcpServers(defaultMcpSeeds);
   const mcpPool = new McpPool(mcpConfigs, tokenStoreFile);
@@ -286,10 +294,14 @@ export async function createHubServer(options = {}) {
       type: "hub_run_state",
       activeRun: orchestrator.getActiveRun(),
       activeRuns: orchestrator.getActiveRuns(),
-    quotaReset: orchestrator.getQuotaReset(),
+      quotaReset: orchestrator.getQuotaReset(),
       queue: orchestrator.getQueueSnapshot(),
     });
   }
+
+  setTimeout(() => {
+    orchestrator.autoRenameMessyBuildConversations?.().catch(() => {});
+  }, 3500);
 
   function applyExtensionStatusMsg(msg) {
     const nextProvider =
@@ -944,11 +956,22 @@ export async function createHubServer(options = {}) {
         }
 
         if (req.method === "POST" && pathname === "/api/sessions/sync") {
-          const result = await orchestrator.sendControlCommand({ action: "discover_official_sessions" }, 42000);
+          const body = await readJsonBody(req).catch(() => ({}));
+          const includeGemini = Boolean(body?.includeGemini);
+          const includePlayground = Boolean(body?.includePlayground);
+          db.pruneJunkConversations({ removeEmptyGemini: false });
+          const result = await orchestrator.sendControlCommand(
+            {
+              action: "discover_official_sessions",
+              includeGemini,
+              includePlayground,
+            },
+            42000
+          );
           if (result?.state) {
             applyExtensionStatusMsg(result.state);
           }
-          const synced = db.syncDiscoveredSessions(result?.sessions || []);
+          const synced = db.syncDiscoveredSessions(result?.sessions || [], { includeGemini });
           broadcastBridgeState();
           return sendJson(res, 200, {
             ok: true,
@@ -957,6 +980,59 @@ export async function createHubServer(options = {}) {
             discoveredCount: Array.isArray(result?.sessions) ? result.sessions.length : 0,
             debug: result?.debug || null,
             conversations: synced.conversations,
+          });
+        }
+
+        if (req.method === "POST" && pathname === "/api/sessions/cleanup-build") {
+          const body = await readJsonBody(req).catch(() => ({}));
+          const prunedHub = db.pruneJunkConversations({ removeEmptyGemini: Boolean(body?.removeEmptyGemini) });
+          const allConvs = db.listConversations();
+          const protectedUrls = allConvs.map((c) => c.aistudio_url).filter(Boolean);
+          const archivedSet = new Set();
+          for (const c of allConvs) {
+            for (const u of c.archived_urls || []) {
+              if (/\/apps\/[0-9a-f-]{20,}/i.test(u) && !protectedUrls.includes(u)) {
+                archivedSet.add(u);
+              }
+            }
+          }
+          let studioRes = null;
+          if (orchestrator.getExtensionState()?.connected) {
+            studioRes = await orchestrator
+              .sendControlCommand(
+                {
+                  action: "delete_studio_apps",
+                  urls: Array.from(archivedSet),
+                  purgeUntitled: body?.purgeUntitled !== false,
+                  protectedUrls,
+                },
+                55000
+              )
+              .catch((e) => ({ ok: false, error: e.message }));
+          }
+          if (studioRes?.ok && Array.isArray(studioRes.deletedKeys) && studioRes.deletedKeys.length > 0) {
+            const delSet = new Set(studioRes.deletedKeys);
+            for (const c of allConvs) {
+              if (Array.isArray(c.archived_urls) && c.archived_urls.length > 0) {
+                const kept = c.archived_urls.filter((u) => {
+                  const m = String(u).match(/\/apps\/([0-9a-f-]{20,})/i);
+                  return !(m && delSet.has(m[1].toLowerCase()));
+                });
+                if (kept.length !== c.archived_urls.length) {
+                  db.updateConversation(c.id, { archived_urls: kept, touch: false });
+                }
+              }
+            }
+          }
+          const renamed = body?.autoRename !== false ? await orchestrator.autoRenameMessyBuildConversations().catch(() => []) : [];
+          broadcastBridgeState();
+          return sendJson(res, 200, {
+            ok: true,
+            deletedInHub: prunedHub.deletedCount,
+            deletedInStudio: Number(studioRes?.deletedCount || 0),
+            studioResult: studioRes,
+            renamed,
+            conversations: db.listConversations(),
           });
         }
 
