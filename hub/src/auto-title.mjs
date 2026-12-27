@@ -67,8 +67,8 @@ export async function generateSmartTitle({ userText = "", assistantText = "", fa
       ? `User:\n${cleanUser}\n\nAssistant:\n${cleanAssistant}`
       : `User:\n${cleanUser}`;
     const userInstruction =
-      `请仅根据下方 <snippet> 中的对话开头，提炼一个简短精准的会话标题（中文 4~14 字，或英文 2~5 词）。\n` +
-      `要求：保留项目/仓库/应用专有名词（如 Conduit、ColorOS Native、Pixel AOD、Gemini Bridge、Tern 等），去掉“搜索一下/帮我/查看”等口语前缀，绝对不要回答对话内容，只输出纯标题文本（不加引号和句末标点）：\n\n` +
+      `请仅根据下方 <snippet> 中的项目任务描述，提炼一个简短精准的具体项目/功能会话标题（中文 4~14 字，或英文 2~5 词）。\n` +
+      `要求：1) 保留项目/仓库/应用专有名词（如 Conduit、ColorOS Native、Pixel AOD、Gemini Bridge、Tern 等）；2) 严禁输出“会话压缩”、“交接简报”、“任务总结”这类元描述，必须提取正文里的具体项目和具体开发任务；3) 去掉“搜索一下/帮我/查看”等口语前缀，不要回答对话内容，只输出纯标题文本（不加引号和句末标点）：\n\n` +
       `<snippet>\n${snippetBody}\n</snippet>`;
 
     for (const model of modelCandidates.slice(0, 3)) {

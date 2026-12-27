@@ -10097,8 +10097,13 @@
           (Array.isArray(msg.protectedUrls) ? msg.protectedUrls : []).map(extractAppKey).filter(Boolean)
         );
         const purgeUntitled = Boolean(msg.purgeUntitled);
+        const orphanTitleSet = new Set(
+          (Array.isArray(msg.orphanDuplicateTitles) ? msg.orphanDuplicateTitles : [])
+            .map((t) => String(t || "").trim().toLowerCase())
+            .filter(Boolean)
+        );
         const untitledRe =
-          /^(?:untitled(?:\s+app)?|generated(?:\s+app)?|mcp\s+bridge\s+hub|(?:ai\s+|session\s+)?context\s+compact.*)$/i;
+          /^(?:untitled(?:\s+app)?|generated(?:\s+app)?|mcp\s+bridge(?:\s+hub)?|(?:ai\s+|session\s+)?context\s+compact.*|会话压缩交接.*)$/i;
 
         const waitStart = Date.now();
         while (Date.now() - waitStart < 6000) {
@@ -10131,7 +10136,7 @@
           return cur;
         };
 
-        for (let pass = 0; pass < 45; pass++) {
+        for (let pass = 0; pass < 65; pass++) {
           const anchors = Array.from(document.querySelectorAll('a[href*="/apps/"]'));
           let actedThisPass = false;
 
@@ -10143,7 +10148,11 @@
 
             const rowEl = findSingleAppContainer(a, appKey);
             const title = cleanScrapedStudioTitle(a) || "";
-            const shouldDelete = targetSet.has(appKey) || (purgeUntitled && (!title || untitledRe.test(title.trim())));
+            const normTitle = title.trim().toLowerCase();
+            const shouldDelete =
+              targetSet.has(appKey) ||
+              (purgeUntitled && (!normTitle || untitledRe.test(title.trim()))) ||
+              (normTitle && orphanTitleSet.has(normTitle));
             if (debugRows.length < 15) {
               debugRows.push({ appKey, title, shouldDelete });
             }
@@ -10216,28 +10225,40 @@
               const confirmBtn =
                 dlgBtns.find((b) => {
                   const txt = btnLabel(b);
-                  return /\b(?:delete|confirm|yes|remove|trash)\b|删除|确定|确认/i.test(txt) && !/\bcancel\b|取消/i.test(txt);
+                  return /\b(?:delete|confirm|yes|ok|okay|remove|trash)\b|删除|确定|确认|好/i.test(txt) && !/\bcancel\b|取消/i.test(txt);
                 }) || dlgBtns.find((b) => b.classList.contains("mat-warn") || b.getAttribute("color") === "warn");
-              if (confirmBtn) {
-                confirmBtn.click();
-                const t0 = Date.now();
-                while (Date.now() - t0 < 2500) {
-                  await sleep(150);
-                  const stillHere = Array.from(document.querySelectorAll('a[href*="/apps/"]')).some(
-                    (el) => extractAppKey(el.getAttribute("href") || el.href || "") === appKey
-                  );
-                  if (!stillHere) break;
+              if (!confirmBtn) {
+                if (debugDom.length < 6) {
+                  debugDom.push({
+                    step: "no_dialog_confirm",
+                    appKey,
+                    dlgButtons: dlgBtns.map(btnLabel),
+                  });
                 }
-              } else if (debugDom.length < 4) {
-                debugDom.push({
-                  step: "no_dialog_confirm",
-                  appKey,
-                  dlgButtons: dlgBtns.map(btnLabel),
-                });
                 document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-                await sleep(150);
+                await sleep(180);
                 continue;
               }
+              confirmBtn.click();
+            }
+
+            let disappeared = false;
+            const t0 = Date.now();
+            while (Date.now() - t0 < 4000) {
+              await sleep(160);
+              const stillHere = Array.from(document.querySelectorAll('a[href*="/apps/"]')).some(
+                (el) => extractAppKey(el.getAttribute("href") || el.href || "") === appKey
+              );
+              if (!stillHere) {
+                disappeared = true;
+                break;
+              }
+            }
+            if (!disappeared) {
+              if (debugDom.length < 6) {
+                debugDom.push({ step: "row_did_not_disappear", appKey, title });
+              }
+              continue;
             }
 
             deletedKeys.push(appKey);

@@ -989,14 +989,25 @@ export async function createHubServer(options = {}) {
           const prunedHub = db.pruneJunkConversations({ removeEmptyGemini: Boolean(body?.removeEmptyGemini) });
           const allConvs = db.listConversations();
           const protectedUrls = allConvs.map((c) => c.aistudio_url).filter(Boolean);
-          const archivedSet = new Set();
+          const archivedSet = new Set(Array.isArray(body?.extraUrls) ? body.extraUrls.filter(Boolean) : []);
           for (const c of allConvs) {
             for (const u of c.archived_urls || []) {
-              if (/\/apps\/[0-9a-f-]{20,}/i.test(u) && !protectedUrls.includes(u)) {
+              if (/\/apps\/(?:drive\/)?[A-Za-z0-9_.-]{12,}/i.test(u) && !protectedUrls.includes(u)) {
                 archivedSet.add(u);
               }
             }
           }
+          const orphanDuplicateTitles =
+            body?.purgeOrphanDuplicates === false
+              ? []
+              : Array.from(
+                  new Set(
+                    allConvs
+                      .filter((c) => c.mode === "apps" && Number(c.message_count || 0) > 0 && c.title)
+                      .map((c) => String(c.title).trim())
+                      .filter(Boolean)
+                  )
+                );
           let studioRes = null;
           if (orchestrator.getExtensionState()?.connected) {
             studioRes = await orchestrator
@@ -1005,9 +1016,10 @@ export async function createHubServer(options = {}) {
                   action: "delete_studio_apps",
                   urls: Array.from(archivedSet),
                   purgeUntitled: body?.purgeUntitled !== false,
+                  orphanDuplicateTitles,
                   protectedUrls,
                 },
-                55000
+                110000
               )
               .catch((e) => ({ ok: false, error: e.message }));
           }

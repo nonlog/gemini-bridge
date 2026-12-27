@@ -1797,42 +1797,75 @@ async function handleControlCommand(msg) {
     }
 
     if (action === "delete_studio_apps") {
-      const sampleUrl = (Array.isArray(msg.urls) && msg.urls[0]) || (Array.isArray(msg.protectedUrls) && msg.protectedUrls[0]) || "";
-      const samplePrefix = String(sampleUrl).match(/\/u\/\d+/i)?.[0] || "";
-      const studioPrefix = resolveAccountPrefix("aistudio") || samplePrefix;
-      const listUrl = `${AISTUDIO_ORIGIN}${studioPrefix}/apps?source=user&tag=created-by-you`;
+      const prefixSet = new Set();
+      for (const p of resolveAllAccountPrefixes("aistudio")) {
+        if (p) prefixSet.add(p);
+      }
+      for (const u of [...(Array.isArray(msg.urls) ? msg.urls : []), ...(Array.isArray(msg.protectedUrls) ? msg.protectedUrls : [])]) {
+        const m = String(u || "").match(/\/u\/\d+/i);
+        if (m) prefixSet.add(m[0].toLowerCase());
+      }
+      if (prefixSet.size === 0) {
+        prefixSet.add(resolveAccountPrefix("aistudio") || "");
+      }
       const noActiveTurns = activeTurnsByTab.size === 0;
-      let cleanTabId = null;
-      try {
-        const created = await chrome.tabs.create({ url: listUrl, active: noActiveTurns });
-        cleanTabId = created.id || null;
-        let delRes = { ok: false, error: "Could not open temporary My apps tab" };
-        if (cleanTabId && (await waitTabLoadComplete(cleanTabId, 12000))) {
-          await new Promise((r) => setTimeout(r, 1500));
-          delRes =
-            (await sendMessageWithTimeout(
-              cleanTabId,
-              {
-                type: "delete_studio_apps_on_page",
-                urls: Array.isArray(msg.urls) ? msg.urls : [],
-                purgeUntitled: Boolean(msg.purgeUntitled),
-                protectedUrls: Array.isArray(msg.protectedUrls) ? msg.protectedUrls : [],
-              },
-              45000
-            ).catch((e) => ({ ok: false, error: e.message }))) || { ok: false, error: "No response from My apps tab" };
-        }
-        sendToHub({
-          type: "control_result",
-          requestId,
-          ok: Boolean(delRes?.ok),
-          ...(delRes || {}),
-        });
-      } finally {
-        if (cleanTabId) {
-          tabStates.delete(cleanTabId);
-          await chrome.tabs.remove(cleanTabId).catch(() => {});
+      const mergedKeys = [];
+      const mergedTitles = [];
+      const mergedDebugRows = [];
+      const mergedDebugDom = [];
+      let anyOk = false;
+      let lastError = "";
+
+      for (const studioPrefix of prefixSet) {
+        const listUrl = `${AISTUDIO_ORIGIN}${studioPrefix}/apps?source=user&tag=created-by-you`;
+        let cleanTabId = null;
+        try {
+          const created = await chrome.tabs.create({ url: listUrl, active: noActiveTurns });
+          cleanTabId = created.id || null;
+          if (cleanTabId && (await waitTabLoadComplete(cleanTabId, 12000))) {
+            await new Promise((r) => setTimeout(r, 1500));
+            const delRes =
+              (await sendMessageWithTimeout(
+                cleanTabId,
+                {
+                  type: "delete_studio_apps_on_page",
+                  urls: Array.isArray(msg.urls) ? msg.urls : [],
+                  purgeUntitled: Boolean(msg.purgeUntitled),
+                  orphanDuplicateTitles: Array.isArray(msg.orphanDuplicateTitles) ? msg.orphanDuplicateTitles : [],
+                  protectedUrls: Array.isArray(msg.protectedUrls) ? msg.protectedUrls : [],
+                },
+                55000
+              ).catch((e) => ({ ok: false, error: e.message }))) || { ok: false, error: "No response from My apps tab" };
+            if (delRes?.ok) {
+              anyOk = true;
+              for (const k of delRes.deletedKeys || []) {
+                if (!mergedKeys.includes(k)) mergedKeys.push(k);
+              }
+              for (const t of delRes.deletedTitles || []) mergedTitles.push(t);
+              for (const r of delRes.debugRows || []) if (mergedDebugRows.length < 20) mergedDebugRows.push({ account: studioPrefix || "/u/0", ...r });
+              for (const d of delRes.debugDom || []) if (mergedDebugDom.length < 10) mergedDebugDom.push({ account: studioPrefix || "/u/0", ...d });
+            } else if (delRes?.error) {
+              lastError = delRes.error;
+            }
+          }
+        } finally {
+          if (cleanTabId) {
+            tabStates.delete(cleanTabId);
+            await chrome.tabs.remove(cleanTabId).catch(() => {});
+          }
         }
       }
+      sendToHub({
+        type: "control_result",
+        requestId,
+        ok: anyOk,
+        deletedCount: mergedKeys.length,
+        deletedKeys: mergedKeys,
+        deletedTitles: mergedTitles,
+        debugRows: mergedDebugRows,
+        debugDom: mergedDebugDom,
+        ...(anyOk ? {} : { error: lastError || "Could not open My apps tab" }),
+      });
       return;
     }
 
