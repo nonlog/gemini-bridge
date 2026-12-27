@@ -1798,15 +1798,19 @@ async function handleControlCommand(msg) {
 
     if (action === "delete_studio_apps") {
       const prefixSet = new Set();
-      for (const p of resolveAllAccountPrefixes("aistudio")) {
-        if (p) prefixSet.add(p);
+      const defPrefix = resolveAccountPrefix("aistudio");
+      if (defPrefix) prefixSet.add(defPrefix.toLowerCase());
+      for (const st of tabStates.values()) {
+        if (st?.provider === "aistudio" && st.accountPrefix) {
+          prefixSet.add(String(st.accountPrefix).toLowerCase());
+        }
       }
       for (const u of [...(Array.isArray(msg.urls) ? msg.urls : []), ...(Array.isArray(msg.protectedUrls) ? msg.protectedUrls : [])]) {
         const m = String(u || "").match(/\/u\/\d+/i);
         if (m) prefixSet.add(m[0].toLowerCase());
       }
       if (prefixSet.size === 0) {
-        prefixSet.add(resolveAccountPrefix("aistudio") || "");
+        prefixSet.add("");
       }
       const noActiveTurns = activeTurnsByTab.size === 0;
       const mergedKeys = [];
@@ -1834,7 +1838,7 @@ async function handleControlCommand(msg) {
                   orphanDuplicateTitles: Array.isArray(msg.orphanDuplicateTitles) ? msg.orphanDuplicateTitles : [],
                   protectedUrls: Array.isArray(msg.protectedUrls) ? msg.protectedUrls : [],
                 },
-                55000
+                95000
               ).catch((e) => ({ ok: false, error: e.message }))) || { ok: false, error: "No response from My apps tab" };
             if (delRes?.ok) {
               anyOk = true;
