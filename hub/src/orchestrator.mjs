@@ -3090,8 +3090,12 @@ export class BridgeOrchestrator {
       });
       this.broadcastToClients({ type: "message_added", conversationId, message: userMsg });
     }
-    const resolveEffectiveMaxRounds = (s) =>
-      Math.max(
+    const GOAL_UNBOUNDED_ROUNDS = 100000;
+    const resolveEffectiveMaxRounds = (s, goalText = conv?.goal) => {
+      if (String(goalText || "").trim()) {
+        return GOAL_UNBOUNDED_ROUNDS;
+      }
+      return Math.max(
         1,
         Math.min(
           200,
@@ -3099,7 +3103,8 @@ export class BridgeOrchestrator {
             (convProvider === "gemini" ? DEFAULT_GEMINI_MAX_TOOL_ROUNDS : DEFAULT_MAX_TOOL_ROUNDS)
         )
       );
-    const initialMaxRounds = resolveEffectiveMaxRounds(initialSettings);
+    };
+    const initialMaxRounds = resolveEffectiveMaxRounds(initialSettings, conv?.goal);
 
     let explicitTargetTabId =
       adoptedCheckpoint?.targetTabId ||
@@ -3382,14 +3387,18 @@ export class BridgeOrchestrator {
         }
       }
 
-      let maxToolRounds = resolveEffectiveMaxRounds(hubSettings);
+      let maxToolRounds = resolveEffectiveMaxRounds(hubSettings, conv?.goal);
       let reachedRoundLimitWithTools = false;
       let autoReinjectCountThisRun = 0;
 
       for (let round = startingRound; round <= maxToolRounds; round++) {
         if (run.cancelled) break;
+        const liveConvSnapshot = this.db.getConversation?.(conversationId);
+        if (liveConvSnapshot) {
+          conv.goal = liveConvSnapshot.goal || "";
+        }
         const liveSettings = this.db.getHubSettings();
-        maxToolRounds = resolveEffectiveMaxRounds(liveSettings);
+        maxToolRounds = resolveEffectiveMaxRounds(liveSettings, conv?.goal);
         run.round = round;
         run.maxToolRounds = maxToolRounds;
 
@@ -3925,11 +3934,12 @@ export class BridgeOrchestrator {
           convProvider === "gemini"
             ? Math.min(midLoopSettings.autoCompactTokens || DEFAULT_AUTO_COMPACT_TOKENS, 180000)
             : midLoopSettings.autoCompactTokens || DEFAULT_AUTO_COMPACT_TOKENS;
+        const hasActiveGoalNow = Boolean(String(conv?.goal || "").trim());
         if (
           !run.cancelled &&
           !options.fromNativeTab &&
           round < maxToolRounds &&
-          midLoopCompactionsThisRun < 3 &&
+          (hasActiveGoalNow || midLoopCompactionsThisRun < 3) &&
           midLoopSettings.autoCompactEnabled !== false
         ) {
           const midCtx = estimateActiveContextTokens(this.db.getMessages(conversationId));

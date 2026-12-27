@@ -2511,8 +2511,11 @@
         activeProvider === "gemini" ? "Max Bridge rounds (Gemini)" : "Max tool rounds";
     }
     if (maxToolRoundsSub) {
-      maxToolRoundsSub.textContent =
-        activeProvider === "gemini"
+      const curConvForGoal = conversations.find((c) => c.id === currentConvId);
+      const goalBypassed = Boolean(String(curConvForGoal?.goal || "").trim());
+      maxToolRoundsSub.textContent = goalBypassed
+        ? "Bypassed while Session Goal is active (unlimited rounds)"
+        : activeProvider === "gemini"
           ? "Safety cap when Bridge text loop runs on Gemini Web"
           : "Auto-synthesize summary when limit is reached";
     }
