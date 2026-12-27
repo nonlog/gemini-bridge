@@ -412,6 +412,7 @@ export async function createHubServer(options = {}) {
       hubSettings: db.getHubSettings(),
       activeRun: orchestrator.getActiveRun(),
       activeRuns: orchestrator.getActiveRuns(),
+      quotaReset: orchestrator.getQuotaReset(),
       queue: orchestrator.getQueueSnapshot(),
     };
   }

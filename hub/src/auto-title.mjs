@@ -3,7 +3,16 @@
 // using kimi-k3.2-flash / deepseek-v4.1-flash and syncs to both Hub SQLite and AI Studio Build.
 
 const PLACEHOLDER_TITLE_RE =
-  /^(?:new\s+chat|新对话|untitled(?:\s+(?:prompt|app|chat))?|generated(?:\s+app)?|gemini(?:\s+chat)?|google\s+(?:ai\s+studio|gemini)|ai\s+studio(?:\s+(?:chat|app))?|build|playground|mcp\s+bridge.*)$/i;
+  /^(?:new\s+chat|新对话|untitled(?:\s+(?:prompt|app|chat))?|generated(?:\s+app)?|gemini(?:\s+chat)?|google\s+(?:ai\s+studio|gemini)|ai\s+studio(?:\s+(?:chat|app))?|build|playground|mcp\s+bridge.*|会话压缩交接.*|上下文压缩.*|context\s+(?:handoff|compact).*)$/i;
+
+export function isCompactionOrTrivialPrompt(text) {
+  const t = String(text || "").trim();
+  if (!t || t.length < 6) return true;
+  if (/We are compacting this conversation so a fresh agent/i.test(t)) return true;
+  if (/output ONLY a dense,\s*operational handoff brief/i.test(t)) return true;
+  if (/^(?:继续|好|好的|可以|行|没问题|ok|okay|continue|yes|go ahead)[。！!.\s]*$/i.test(t)) return true;
+  return false;
+}
 
 export function isPlaceholderOrDumpTitle(title) {
   const t = String(title || "").replace(/\s+/g, " ").trim();

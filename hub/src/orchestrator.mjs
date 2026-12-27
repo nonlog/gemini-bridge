@@ -13,7 +13,7 @@ import {
   normalizeAiStudioUrl,
 } from "./db.mjs";
 import { pullWorkspaceSnapshot, pushWorkspaceChanges } from "./sandbox-sync.mjs";
-import { generateSmartTitle, isPlaceholderOrDumpTitle } from "./auto-title.mjs";
+import { generateSmartTitle, isPlaceholderOrDumpTitle, isCompactionOrTrivialPrompt } from "./auto-title.mjs";
 
 const CALL_BLOCK_RE = /@@MCP-CALL@@\s*([\s\S]*?)(?:@@END-MCP-CALL@@|@@END_MCP_CALL@@|@@\/MCP-CALL@@|$)/g;
 const MAX_TOOL_OUTPUT_CHARS = 12000;
@@ -1821,14 +1821,32 @@ export class BridgeOrchestrator {
     );
     const renamed = [];
     for (const c of convs) {
-      const tail = this.db.getMessagesTail ? this.db.getMessagesTail(c.id, 12).messages : this.db.getMessages(c.id).slice(0, 12);
-      const firstUser = tail.find((m) => m.role === "user")?.content || "";
-      const firstAsst = tail.find((m) => m.role === "assistant")?.content || "";
-      if (!firstUser && !firstAsst) continue;
+      const head = this.db.getHeadMessages ? this.db.getHeadMessages(c.id, 10) : this.db.getMessages(c.id).slice(0, 10);
+      const userCandidates = head
+        .filter((m) => m.role === "user" && !isCompactionOrTrivialPrompt(m.content))
+        .map((m) => m.content);
+      const goalPrefix = c.goal ? `Session Goal: ${c.goal}\n` : "";
+      const firstUser = goalPrefix + userCandidates.slice(0, 2).join("\n---\n");
+      const firstAsst =
+        head.find((m) => m.role === "assistant" && !isCompactionOrTrivialPrompt(m.content))?.content || "";
+      if (!firstUser.trim() && !firstAsst.trim()) continue;
       const nextTitle = await generateSmartTitle({ userText: firstUser, assistantText: firstAsst, fallback: "" });
-      if (nextTitle && nextTitle !== c.title) {
+      if (nextTitle && nextTitle !== c.title && !isPlaceholderOrDumpTitle(nextTitle)) {
         const updated = this.db.updateConversation(c.id, { title: nextTitle, touch: false });
         this.broadcastToClients({ type: "conversation_updated", conversation: updated });
+        if (c.aistudio_url && /\/apps\/(?:drive\/)?[A-Za-z0-9_.-]+/i.test(c.aistudio_url)) {
+          this.sendControlCommand(
+            {
+              action: "rename_session",
+              provider: "aistudio",
+              mode: c.mode || "apps",
+              url: c.aistudio_url,
+              title: nextTitle,
+              force: true,
+            },
+            6000
+          ).catch(() => {});
+        }
         renamed.push({ id: c.id, from: c.title, to: nextTitle });
       }
     }

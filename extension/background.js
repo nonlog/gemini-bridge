@@ -1786,6 +1786,16 @@ async function handleControlCommand(msg) {
       return;
     }
 
+    if (action === "reload_extension") {
+      sendToHub({ type: "control_result", requestId, ok: true, reloading: true });
+      setTimeout(() => {
+        try {
+          chrome.runtime.reload();
+        } catch (_) {}
+      }, 150);
+      return;
+    }
+
     if (action === "delete_studio_apps") {
       const sampleUrl = (Array.isArray(msg.urls) && msg.urls[0]) || (Array.isArray(msg.protectedUrls) && msg.protectedUrls[0]) || "";
       const samplePrefix = String(sampleUrl).match(/\/u\/\d+/i)?.[0] || "";

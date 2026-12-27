@@ -986,6 +986,22 @@ export class BridgeDb {
     }));
   }
 
+  getHeadMessages(conversationId, limit = 10) {
+    const rows = this.db
+      .prepare(
+        `SELECT id, conversation_id, role, content, meta_json, created_at
+         FROM messages
+         WHERE conversation_id = ?
+         ORDER BY created_at ASC, rowid ASC
+         LIMIT ?`
+      )
+      .all(conversationId, Math.max(1, Number(limit) || 10));
+    return rows.map((r) => ({
+      ...r,
+      meta: safeJsonParse(r.meta_json, {}),
+    }));
+  }
+
   getMessagesTail(conversationId, maxMessages = 260) {
     const countRow = this.db
       .prepare(`SELECT COUNT(*) AS cnt FROM messages WHERE conversation_id = ?`)
