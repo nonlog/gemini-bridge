@@ -3,16 +3,40 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
-  <meta id="metaThemeColor" name="theme-color" content="#ffffff" />
-  <link rel="icon" href="/icon-192.png?v=3.18.3" sizes="192x192" type="image/png" />
-  <link rel="icon" href="/icon.svg?v=3.18.3" type="image/svg+xml" />
-  <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=3.18.3" />
-  <link rel="manifest" href="/manifest.webmanifest?v=3.18.3" />
+  <meta name="color-scheme" content="light dark" />
+  <meta id="metaThemeColorDark" name="theme-color" media="(prefers-color-scheme: dark)" content="#131314" />
+  <meta id="metaThemeColorLight" name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff" />
+  <script>
+    (function () {
+      try {
+        var p = localStorage.getItem("aistudio_bridge_theme") || "auto";
+        var sysDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+        var isDark = p === "dark" || (p !== "light" && sysDark);
+        var root = document.documentElement;
+        if (p === "dark" || p === "light") root.setAttribute("data-theme", p);
+        else root.removeAttribute("data-theme");
+        root.style.colorScheme = isDark ? "dark" : "light";
+        var dEl = document.getElementById("metaThemeColorDark");
+        var lEl = document.getElementById("metaThemeColorLight");
+        if (p === "dark") {
+          if (dEl) dEl.setAttribute("content", "#131314");
+          if (lEl) lEl.setAttribute("content", "#131314");
+        } else if (p === "light") {
+          if (dEl) dEl.setAttribute("content", "#ffffff");
+          if (lEl) lEl.setAttribute("content", "#ffffff");
+        }
+      } catch (_) {}
+    })();
+  </script>
+  <link rel="icon" href="/icon-192.png?v=3.18.4" sizes="192x192" type="image/png" />
+  <link rel="icon" href="/icon.svg?v=3.18.4" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=3.18.4" />
+  <link rel="manifest" href="/manifest.webmanifest?v=3.18.4" />
   <title>Gemini Bridge</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Google+Sans+Text:wght@400;500&family=Inter:wght@400;500;600&family=Inter+Tight:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=3.18.3" />
+  <link rel="stylesheet" href="/styles.css?v=3.18.4" />
 </head>
 <body>
   <!-- Shared Gemini Brand Gradient SVG Defs -->
@@ -33,7 +57,7 @@
     <aside class="left-rail" aria-label="Navigation">
       <div class="rail-header">
         <div class="studio-wordmark">
-          <img class="brand-logo-img" src="/icon-192.png?v=3.18.3" alt="" width="22" height="22" />
+          <img class="brand-logo-img" src="/icon-192.png?v=3.18.4" alt="" width="22" height="22" />
           <span class="google-g">Gemini</span>
           <span id="brandSubTitle" class="studio-sub">Bridge</span>
         </div>
@@ -798,6 +822,6 @@
   </div>
 
   <div id="studioToast" class="studio-toast"></div>
-  <script type="module" src="/app.js?v=3.18.3"></script>
+  <script type="module" src="/app.js?v=3.18.4"></script>
 </body>
 </html>

@@ -471,6 +471,8 @@
   const mcpServersContainer = document.getElementById("mcpServersContainer");
 
   const metaThemeColor = document.getElementById("metaThemeColor");
+  const metaThemeColorDark = document.getElementById("metaThemeColorDark");
+  const metaThemeColorLight = document.getElementById("metaThemeColorLight");
   const themeSegGroup = document.getElementById("themeSegGroup");
   const appearanceModeSub = document.getElementById("appearanceModeSub");
 
@@ -837,13 +839,31 @@
     currentThemePref = "auto";
   }
 
-  function syncThemeMetaAndControls() {
+  function syncThemeMetaAndControls(forceNotify = false) {
+    const sysDark = Boolean(darkMediaQuery?.matches);
     const cssDark = String(getComputedStyle(document.documentElement).colorScheme || "").includes("dark");
     const resolvedDark =
       currentThemePref === "dark" ||
-      (currentThemePref === "auto" && (Boolean(darkMediaQuery?.matches) || cssDark));
-    if (metaThemeColor) {
-      metaThemeColor.setAttribute("content", resolvedDark ? "#131314" : "#ffffff");
+      (currentThemePref === "auto" && (sysDark || cssDark));
+    const targetHex = resolvedDark ? "#131314" : "#ffffff";
+    document.documentElement.style.colorScheme = resolvedDark ? "dark" : "light";
+
+    const darkTagColor = currentThemePref === "light" ? "#ffffff" : "#131314";
+    const lightTagColor = currentThemePref === "dark" ? "#131314" : "#ffffff";
+    const nudgeColor = resolvedDark ? "#131315" : "#fefefe";
+    if (forceNotify) {
+      if (metaThemeColorDark) metaThemeColorDark.setAttribute("content", nudgeColor);
+      if (metaThemeColorLight) metaThemeColorLight.setAttribute("content", nudgeColor);
+      if (metaThemeColor) metaThemeColor.setAttribute("content", nudgeColor);
+      requestAnimationFrame(() => {
+        if (metaThemeColorDark) metaThemeColorDark.setAttribute("content", darkTagColor);
+        if (metaThemeColorLight) metaThemeColorLight.setAttribute("content", lightTagColor);
+        if (metaThemeColor) metaThemeColor.setAttribute("content", targetHex);
+      });
+    } else {
+      if (metaThemeColorDark) metaThemeColorDark.setAttribute("content", darkTagColor);
+      if (metaThemeColorLight) metaThemeColorLight.setAttribute("content", lightTagColor);
+      if (metaThemeColor) metaThemeColor.setAttribute("content", targetHex);
     }
     if (appearanceModeSub) {
       appearanceModeSub.textContent =
@@ -872,8 +892,9 @@
   applyThemePref(currentThemePref);
 
   darkMediaQuery?.addEventListener?.("change", () => {
-    if (currentThemePref === "auto") syncThemeMetaAndControls();
+    syncThemeMetaAndControls(true);
   });
+  window.addEventListener("pageshow", () => syncThemeMetaAndControls(true));
 
   themeSegGroup?.addEventListener("click", (ev) => {
     const btn = ev.target instanceof Element ? ev.target.closest("[data-theme-opt]") : null;
@@ -6532,10 +6553,12 @@
 
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") {
+      syncThemeMetaAndControls(true);
       triggerForegroundSync();
     }
   });
   window.addEventListener("focus", () => {
+    syncThemeMetaAndControls(false);
     if (activeRuns.length > 0 || Date.now() - lastWsActivityAt > 10000) {
       triggerForegroundSync();
     }
