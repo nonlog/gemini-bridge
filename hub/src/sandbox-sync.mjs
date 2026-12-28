@@ -580,7 +580,7 @@ const TOKEN = ${JSON.stringify(String(sandboxToken))};
 const CONV_ID = process.env.BRIDGE_CONV_ID || ${JSON.stringify(String(convId || ""))};
 const WS_BASE = "/app/applet/ws";
 
-const SKIP_SCAN = new Set([".git", "node_modules", "target", "dist", "build", ".gradle", ".idea", "__pycache__", ".venv"]);
+const SKIP_SCAN = new Set([".git", ".tmp", "node_modules", "target", "dist", "build", ".gradle", ".idea", "__pycache__", ".venv"]);
 
 function sha256(buf) {
   return crypto.createHash("sha256").update(buf).digest("hex");
@@ -658,6 +658,10 @@ async function cmdPull(workdir, extraArgs) {
   };
   fs.writeFileSync(path.join(targetRoot, ".wsync-manifest.json"), JSON.stringify(manifest, null, 2));
   fs.mkdirSync(WS_BASE, { recursive: true });
+  const wsPkg = path.join(WS_BASE, "package.json");
+  if (!fs.existsSync(wsPkg)) {
+    fs.writeFileSync(wsPkg, JSON.stringify({ private: true, type: "commonjs" }, null, 2));
+  }
   fs.writeFileSync(path.join(WS_BASE, ".last-workspace.json"), JSON.stringify({ targetRoot, workdir: data.workdir }, null, 2));
 
   console.log("=== WSYNC PULLED ===");
@@ -780,7 +784,8 @@ async function cmdPullFile(remotePath, localDest) {
     console.error("Usage: node /tmp/wsync.cjs pull-file <remoteAbsPath> [localDestPath]");
     process.exit(1);
   }
-  const dest = localDest ? path.resolve(localDest) : path.join("/tmp", path.basename(remotePath.replace(/\\\\/g, "/")));
+  const defaultTmpDir = path.join(WS_BASE, ".tmp");
+  const dest = localDest ? path.resolve(localDest) : path.join(defaultTmpDir, path.basename(remotePath.replace(/\\\\/g, "/")));
   const res = await fetch(HUB_ORIGIN + "/api/sandbox/pull-file", {
     method: "POST",
     headers: headers({ "Content-Type": "application/json" }),
@@ -793,7 +798,8 @@ async function cmdPullFile(remotePath, localDest) {
   const buf = Buffer.from(await res.arrayBuffer());
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   fs.writeFileSync(dest, buf);
-  console.log("Saved " + buf.length + " bytes -> " + dest + " (you can now inspect it with native view_file)");
+  const relFromApplet = dest.startsWith("/app/applet/") ? dest.slice("/app/applet/".length) : dest;
+  console.log("Saved " + buf.length + " bytes -> " + dest + " (inspect natively via view_file on \\"" + relFromApplet + "\\")");
 }
 
 async function cmdMcp(server, tool, rawJsonOrFlag, maybeFile) {
