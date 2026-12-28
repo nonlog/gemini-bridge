@@ -23,7 +23,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HUB_ROOT = path.resolve(__dirname, "..");
 const PUBLIC_DIR = path.join(HUB_ROOT, "public");
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(HUB_ROOT, "data"));
-export const HUB_VERSION = "3.18.2";
+export const HUB_VERSION = "3.18.3";
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -1049,6 +1049,13 @@ export async function createHubServer(options = {}) {
             renamed,
             conversations: db.listConversations(),
           });
+        }
+
+        const refreshTabMatch = pathname.match(/^\/api\/conversations\/([^/]+)\/refresh-tab$/);
+        if (refreshTabMatch && req.method === "POST") {
+          const id = decodeURIComponent(refreshTabMatch[1]);
+          const out = await orchestrator.bounceConversationTab(id);
+          return sendJson(res, out.ok ? 200 : 400, out);
         }
 
         const hydrateMatch = pathname.match(/^\/api\/conversations\/([^/]+)\/hydrate$/);

@@ -1857,6 +1857,67 @@ export class BridgeOrchestrator {
     return Array.from(this.activeRuns.values()).map((r) => this._serializeRun(r)).filter(Boolean);
   }
 
+  async bounceConversationTab(conversationId) {
+    const conv = this.db.getConversation?.(conversationId);
+    if (!conv || !conv.aistudio_url || !isConcreteAiStudioSessionUrl(conv.aistudio_url)) {
+      return { ok: false, error: "No concrete AI Studio URL on conversation" };
+    }
+    const desiredProvider = conv.provider === "gemini" ? "gemini" : "aistudio";
+    const desiredMode = desiredProvider === "gemini" ? "chat" : conv.mode === "chat" ? "chat" : "apps";
+    const excludeTabIds = Array.from(this.activeRuns.values())
+      .filter((r) => r && r.conversationId !== conv.id && typeof r.targetTabId === "number")
+      .map((r) => r.targetTabId);
+    const preferredTabId = this.conversationTabIds.get(conv.id) || null;
+    const prefixMatch = String(conv.aistudio_url).match(/\/u\/\d+/i);
+    const acctPrefix = prefixMatch ? prefixMatch[0] : "/u/0";
+    const blankResetUrl =
+      desiredProvider === "gemini"
+        ? `https://gemini.google.com${acctPrefix}/app`
+        : `https://aistudio.google.com${acctPrefix}/${desiredMode === "chat" ? "prompts/new_chat" : "apps"}`;
+
+    const firstAcq = await this.sendControlCommand(
+      {
+        action: "acquire_worker_tab",
+        provider: desiredProvider,
+        targetMode: desiredMode,
+        url: conv.aistudio_url,
+        preferredTabId: preferredTabId && !excludeTabIds.includes(preferredTabId) ? preferredTabId : undefined,
+        excludeTabIds,
+      },
+      45000
+    );
+    const tid = firstAcq?.tabId;
+    if (typeof tid !== "number" || excludeTabIds.includes(tid)) {
+      return { ok: false, error: "Could not acquire idle worker tab for bounce" };
+    }
+    await this.sendControlCommand(
+      {
+        action: "acquire_worker_tab",
+        provider: desiredProvider,
+        targetMode: desiredMode,
+        url: blankResetUrl,
+        preferredTabId: tid,
+        excludeTabIds,
+      },
+      30000
+    );
+    const reloaded = await this.sendControlCommand(
+      {
+        action: "acquire_worker_tab",
+        provider: desiredProvider,
+        targetMode: desiredMode,
+        url: conv.aistudio_url,
+        preferredTabId: tid,
+        excludeTabIds,
+      },
+      48000
+    );
+    if (typeof reloaded?.tabId === "number") {
+      this.conversationTabIds.set(conv.id, reloaded.tabId);
+    }
+    return { ok: Boolean(reloaded?.ok), tabId: reloaded?.tabId || tid, url: reloaded?.url || conv.aistudio_url };
+  }
+
   releaseConversationTab(conversationId, provider = "aistudio") {
     const tabId = this.conversationTabIds.get(conversationId);
     this.conversationTabIds.delete(conversationId);
@@ -2543,8 +2604,21 @@ export class BridgeOrchestrator {
       this.conversationTabIds.get(conv.id) ||
       null;
     const concreteUrl = conv.aistudio_url && isConcreteAiStudioSessionUrl(conv.aistudio_url) ? conv.aistudio_url : "";
+    let needPostQuotaHardReload = false;
+    if (concreteUrl && desiredProvider === "aistudio" && (!run || !run.round || run.round <= 1)) {
+      try {
+        const tailMsgs = this.db.getMessagesTail ? this.db.getMessagesTail(conv.id, 4).messages : this.db.getMessages(conv.id).slice(-4);
+        const lastAsst = [...tailMsgs].reverse().find((m) => m && m.role === "assistant");
+        if (
+          lastAsst &&
+          /Link an API key to continue|reached your .* limit|Quota limits exceeded/i.test(String(lastAsst.content || ""))
+        ) {
+          needPostQuotaHardReload = true;
+        }
+      } catch (_) {}
+    }
     try {
-      const acquired = await this.sendControlCommand(
+      let acquired = await this.sendControlCommand(
         {
           action: "acquire_worker_tab",
           provider: desiredProvider,
@@ -2556,6 +2630,34 @@ export class BridgeOrchestrator {
         },
         48000
       );
+      if (needPostQuotaHardReload && acquired && acquired.ok && typeof acquired.tabId === "number" && !excludeTabIds.includes(acquired.tabId)) {
+        const prefixMatch = String(concreteUrl).match(/\/u\/\d+/i);
+        const acctPrefix = prefixMatch ? prefixMatch[0] : "/u/0";
+        const bounceUrl = `https://aistudio.google.com${acctPrefix}/${desiredMode === "chat" ? "prompts/new_chat" : "apps"}`;
+        await this.sendControlCommand(
+          {
+            action: "acquire_worker_tab",
+            provider: desiredProvider,
+            targetMode: desiredMode,
+            url: bounceUrl,
+            preferredTabId: acquired.tabId,
+            excludeTabIds,
+          },
+          28000
+        ).catch(() => {});
+        acquired = await this.sendControlCommand(
+          {
+            action: "acquire_worker_tab",
+            provider: desiredProvider,
+            targetMode: desiredMode,
+            url: concreteUrl,
+            accountEmail: preferredEmail || undefined,
+            preferredTabId: acquired.tabId,
+            excludeTabIds,
+          },
+          48000
+        );
+      }
       if (acquired && acquired.ok && typeof acquired.tabId === "number") {
         if (desiredProvider === "aistudio" && !conv.tools_injected) {
           const useHybridSys = desiredMode === "apps" && hubSettings?.buildSandboxHybrid !== false;
