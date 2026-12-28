@@ -851,12 +851,20 @@ async function run() {
       assert.equal(normCheck.messages[2].role, "tool");
       assert.equal(normCheck.messages[2].meta.arguments.query, "vps");
 
-      const syncRes = await fetch(`${baseHttp}/api/sessions/sync`, {
+      const syncStudioOnly = await fetch(`${baseHttp}/api/sessions/sync`, {
         method: "POST",
         headers: authHeaders,
       }).then((r) => r.json());
+      assert.equal(syncStudioOnly.ok, true);
+      assert.equal(syncStudioOnly.addedCount, 2, "Default sync must import only AI Studio sessions (Playground + Build) without scraping Gemini Web");
+
+      const syncRes = await fetch(`${baseHttp}/api/sessions/sync`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ includeGemini: true }),
+      }).then((r) => r.json());
       assert.equal(syncRes.ok, true);
-      assert.equal(syncRes.addedCount, 3, "Should sync 3 distinct official sessions (Gemini Web, Playground, Build)");
+      assert.equal(syncRes.addedCount, 1, "Explicit includeGemini=true sync must import the remaining Gemini Web session");
 
       const importedGem = syncRes.conversations.find((c) => (c.aistudio_url || "").includes("existing_gem_chat_01"));
       assert.ok(importedGem, "Imported Gemini Web conversation must appear in conversation list");
@@ -1759,6 +1767,131 @@ async function run() {
       await new Promise((r) => setTimeout(r, 350));
       assert.equal(postSumFollowupHadBootstrap, true, "Next turn after in-place compaction must re-inject MCP bootstrap");
       console.log("[self-test] 15. In-place compaction hard no-tools guard & post-summary tool reinjection verified");
+
+      // --- 16. v3.19.0 True Out-of-Band Sandbox Hybrid Tunnel & Mechanical Tool Gating ---
+      {
+        const sbTok = hub.orchestrator.sandboxToken;
+        assert.ok(sbTok && sbTok.length >= 20, "Hub must mint & persist dedicated sandboxToken");
+
+        // Unauthenticated wsync.cjs request must be rejected with 401
+        const unauthWsync = await fetch(`${baseHttp}/api/sandbox/wsync.cjs?t=invalid`);
+        assert.equal(unauthWsync.status, 401, "Invalid sandbox token must return 401");
+
+        const hybConvRes = await fetch(`${baseHttp}/api/conversations`, {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({ title: "ColorOS Native 通知闪烁测试", provider: "aistudio", mode: "apps", openFreshTab: false }),
+        }).then((r) => r.json());
+        const hybConvId = hybConvRes.conversation.id;
+
+        const wsyncRes = await fetch(`${baseHttp}/api/sandbox/wsync.cjs?t=${encodeURIComponent(sbTok)}&c=${encodeURIComponent(hybConvId)}`);
+        assert.equal(wsyncRes.status, 200);
+        const wsyncCode = await wsyncRes.text();
+        assert.ok(wsyncCode.includes(hybConvId) && wsyncCode.includes("/api/sandbox/pull"), "wsync.cjs must embed convId and pull endpoint");
+
+        // Unminted stage slot PUT must return 404 (prevents unauthenticated memory exhaustion)
+        const unmintedPut = await fetch(`${baseHttp}/api/sandbox/stage/unminted_random_stage_id_123456`, {
+          method: "PUT",
+          body: Buffer.from("nope"),
+        });
+        assert.equal(unmintedPut.status, 404);
+
+        // Test mechanical gating of per-file workspace tools in Build mode (both @@MCP-CALL@@ and /api/sandbox/mcp)
+        let hybPromptSeen = "";
+        let hybRound = 0;
+        const prevExtHandler16 = extWs.onmessage;
+        extWs.onmessage = (ev) => {
+          const m = JSON.parse(String(ev.data));
+          if (m.type === "control_command" && scenarioMode === "hybrid_gate_test") {
+            extWs.send(JSON.stringify({
+              type: "control_result",
+              requestId: m.requestId,
+              ok: true,
+              tabId: 777,
+              state: { ...simState, mode: "apps", ready: true, url: `${httpsProto}${studioHost}/u/1/apps/hyb-gate-777` },
+            }));
+            return;
+          }
+          if (m.type === "submit_prompt" && scenarioMode === "hybrid_gate_test") {
+            hybRound += 1;
+            if (hybRound === 1) {
+              hybPromptSeen = m.text;
+              // Simulate model stubbornly trying to call gated gemini-workspace.read_file via @@MCP-CALL@@
+              extWs.send(JSON.stringify({
+                type: "turn_complete",
+                provider: "aistudio",
+                requestId: m.requestId,
+                fullText: '@@MCP-CALL@@\n{"id":"g1","server":"gemini-workspace","tool":"read_file","arguments":{"Path":"D:/Workspace/ColorOSNative/build.gradle.kts"}}\n@@END-MCP-CALL@@',
+                url: `${httpsProto}${studioHost}/u/1/apps/hyb-gate-777`,
+                model: "Gemini Flash Latest",
+              }));
+            } else {
+              assert.ok(
+                String(m.text || "").includes("MECHANICALLY BLOCKED IN BUILD SANDBOX HYBRID") &&
+                  String(m.text || "").includes("D:\\\\Workspace\\\\ColorOSNative"),
+                `Gated tool result must redirect model to wsync.cjs with inferred ColorOSNative workdir, got: ${m.text}`
+              );
+              extWs.send(JSON.stringify({
+                type: "turn_complete",
+                provider: "aistudio",
+                requestId: m.requestId,
+                fullText: "已改用 /tmp/wsync.cjs 同步并在沙盒内完成修复。",
+                url: `${httpsProto}${studioHost}/u/1/apps/hyb-gate-777`,
+                model: "Gemini Flash Latest",
+              }));
+            }
+            return;
+          }
+          prevExtHandler16(ev);
+        };
+        scenarioMode = "hybrid_gate_test";
+
+        await hub.orchestrator.runUserMessage(hybConvId, "检查 ColorOSNative 构建脚本");
+        assert.ok(
+          !hybPromptSeen.includes("read_file(") &&
+            !hybPromptSeen.includes("edit_file(") &&
+            hybPromptSeen.includes("run_command(") &&
+            hybPromptSeen.includes('node /tmp/wsync.cjs pull "D:\\Workspace\\ColorOSNative"'),
+          "Build Sandbox Hybrid bootstrap must strip per-file tools while keeping run_command and inferred workdir"
+        );
+
+        // Verify /api/sandbox/mcp ALSO blocks read_file while allowing run_command & posting progress
+        const gatedOob = await fetch(`${baseHttp}/api/sandbox/mcp`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${sbTok}` },
+          body: JSON.stringify({ convId: hybConvId, server: "gemini-workspace", tool: "read_file", arguments: { Path: "a.kt" } }),
+        });
+        assert.equal(gatedOob.status, 400);
+        const gatedOobJson = await gatedOob.json();
+        assert.ok(String(gatedOobJson.error || "").includes("MECHANICALLY BLOCKED"));
+
+        const allowedOob = await fetch(`${baseHttp}/api/sandbox/mcp`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${sbTok}` },
+          body: JSON.stringify({ convId: hybConvId, server: "gemini-workspace", tool: "run_command", arguments: { CommandLine: "adb devices" } }),
+        });
+        assert.equal(allowedOob.status, 200);
+        const allowedOobJson = await allowedOob.json();
+        assert.equal(allowedOobJson.ok, true);
+
+        const progOob = await fetch(`${baseHttp}/api/sandbox/progress`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${sbTok}` },
+          body: JSON.stringify({ convId: hybConvId, summary: "已在 /app/applet/ws/ColorOSNative 完成补丁自测，准备推送 CI。" }),
+        });
+        assert.equal(progOob.status, 200);
+
+        const hybDetail = await fetch(`${baseHttp}/api/conversations/${hybConvId}`, { headers: authHeaders }).then((r) => r.json());
+        assert.ok(
+          hybDetail.messages.some((m) => m.meta?.outOfBandSandbox && m.meta?.tool === "run_command" && m.meta?.ok === true),
+          "Out-of-band wsync mcp calls must record live tool telemetry in conversation worklog"
+        );
+        assert.ok(
+          hybDetail.messages.some((m) => m.meta?.outOfBandSandbox && m.meta?.isProgressUpdate === true),
+          "Out-of-band wsync progress calls must post live progress bubbles"
+        );
+        console.log("[self-test] 16. v3.19.0 Out-of-Band Sandbox Tunnel + Mechanical Tool Gating verified");
+      }
     }
 
     for (const s of Array.from(openSockets)) {

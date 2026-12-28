@@ -1,8 +1,73 @@
-// Built-in 1-call Workspace <-> Build Sandbox sync helpers (v3.16.0)
-// Allows AI Studio Build (/app/applet) and Playground to pull multi-file local repo snapshots
-// and push multi-file edits / unified diffs + run verification in a single external MCP round.
+// Out-of-Band Build Sandbox <-> Local Workspace Tunnel & CLI (v3.19.0)
+// Eliminates 12KB chat truncation, double token bloat, and 50+ per-file MCP rounds:
+// - Streams full gzipped repo snapshots (git ls-files + .local/) via one-time stage buffers between Log/marble and /app/applet
+// - Tracks SHA-256 manifests inside /app/applet/ws/<repo>/.wsync-manifest.json so `wsync push` atomically writes ONLY changed/deleted files
+// - Supports binary-safe `wsync pull-file` (for screenshots -> native Build view_file) and in-turn `wsync mcp` / `wsync progress` (0 extra Ultra prompts!)
 
+import crypto from "node:crypto";
 import path from "node:path";
+import zlib from "node:zlib";
+
+export const SANDBOX_GATED_FILE_TOOLS = new Set([
+  "read_file",
+  "read_slices",
+  "quick_outline",
+  "batch_search",
+  "edit_file",
+  "apply_edits",
+  "write_file",
+  "run_checks",
+  "execute",
+  "poll_execution",
+  "cancel_execution",
+]);
+
+export function isWorkspaceFileServerName(serverName = "") {
+  return /^(?:log-dev|marble-dev|gemini-workspace)$/i.test(String(serverName || "").trim());
+}
+
+export function isGatedSandboxFileTool(serverName, toolName) {
+  return isWorkspaceFileServerName(serverName) && SANDBOX_GATED_FILE_TOOLS.has(String(toolName || "").trim());
+}
+
+// Ephemeral in-memory binary staging store (Log/marble <-> Hub <-> /app/applet) avoiding 45KB MCP stdout truncation
+const stageBuffers = new Map(); // stageId -> { buf: Buffer, contentType: string, expiresAt: number }
+
+function sweepExpiredStages() {
+  const now = Date.now();
+  for (const [k, v] of stageBuffers.entries()) {
+    if (!v || v.expiresAt <= now) stageBuffers.delete(k);
+  }
+}
+
+export function createStageSlot(initialBuf = null, contentType = "application/octet-stream", ttlMs = 90000) {
+  sweepExpiredStages();
+  const stageId = crypto.randomBytes(24).toString("base64url");
+  stageBuffers.set(stageId, {
+    buf: initialBuf,
+    contentType,
+    expiresAt: Date.now() + ttlMs,
+  });
+  return stageId;
+}
+
+export function putStageBuffer(stageId, buf, contentType = "application/octet-stream") {
+  sweepExpiredStages();
+  const slot = stageBuffers.get(stageId);
+  if (!slot) return false;
+  slot.buf = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
+  slot.contentType = contentType || slot.contentType;
+  slot.expiresAt = Date.now() + 90000;
+  return true;
+}
+
+export function consumeStageBuffer(stageId, deleteOnRead = true) {
+  sweepExpiredStages();
+  const slot = stageBuffers.get(stageId);
+  if (!slot || !slot.buf) return null;
+  if (deleteOnRead) stageBuffers.delete(stageId);
+  return slot;
+}
 
 function extractMcpText(rawRes) {
   if (rawRes == null) return "";
@@ -17,7 +82,7 @@ function extractMcpText(rawRes) {
   return JSON.stringify(rawRes);
 }
 
-function isWindowsWorkdir(workdir) {
+export function isWindowsWorkdir(workdir) {
   return /^[A-Za-z]:[\\/]/.test(String(workdir || "").trim()) || String(workdir || "").startsWith("\\\\");
 }
 
@@ -38,6 +103,29 @@ function resolveSafeChildPath(workdir, relFile) {
   return { full, relPosix: relCheck.replace(/\\/g, "/") };
 }
 
+export function inferConversationWorkdir(conv, recentMessages = []) {
+  const hay = [
+    conv?.title || "",
+    conv?.goal || "",
+    ...(Array.isArray(recentMessages) ? recentMessages.slice(-8).map((m) => String(m?.content || "").slice(0, 800)) : []),
+  ].join("\n");
+
+  const winMatch = hay.match(/\b([A-Za-z]:[\\/](?:Workspace|workspace)[\\/][A-Za-z0-9_.-]+)/);
+  if (winMatch) return winMatch[1].replace(/\//g, "\\");
+
+  const linuxMatch = hay.match(/(\/(?:root\/Workspace|opt)\/[A-Za-z0-9_.-]+)/);
+  if (linuxMatch) return linuxMatch[1];
+
+  if (/coloros\s*native/i.test(hay)) return "D:\\Workspace\\ColorOSNative";
+  if (/pixel[- ]?aod/i.test(hay)) return "D:\\Workspace\\pixel-aod-xposed";
+  if (/\bconduit\b/i.test(hay)) return "D:\\Workspace\\Conduit";
+  if (/gemini[- ]?bridge/i.test(hay)) return "D:\\Workspace\\gemini-bridge";
+  if (/pinyin[- ]?plus/i.test(hay)) return "D:\\Workspace\\pinyin-plus";
+  if (/telegram[- ]?keep[- ]?alert/i.test(hay)) return "D:\\Workspace\\telegram-keep-alert";
+  if (/chrome[- ]?cct[- ]?share/i.test(hay)) return "D:\\Workspace\\chrome-cct-share";
+  return "D:\\Workspace\\<your-repo>";
+}
+
 export function resolveWorkspaceMcpServer(mcpPool, hubSettings, workdir, explicitHost = "", forceEnabledServers = null) {
   const allServers = mcpPool?.getAllToolsByServer?.() || [];
   const forced = forceEnabledServers instanceof Set ? forceEnabledServers : null;
@@ -47,13 +135,11 @@ export function resolveWorkspaceMcpServer(mcpPool, hubSettings, workdir, explici
     if (!srv || !Array.isArray(srv.tools) || srv.tools.length === 0) return false;
     if (!(forced && forced.has(srv.name)) && disabledServers.has(srv.name)) return false;
     const names = new Set(srv.tools.map((t) => t.name));
-    return names.has("run_command") && names.has("write_file");
+    return names.has("run_command");
   });
 
   if (candidates.length === 0) {
-    throw new Error(
-      'No connected workspace MCP server with run_command + write_file (e.g. "log-dev" or "marble-dev") is enabled.'
-    );
+    throw new Error('No connected workspace MCP server with run_command (e.g. "log-dev" or "marble-dev") is enabled.');
   }
 
   const hostHint = String(explicitHost || "").trim().toLowerCase();
@@ -77,310 +163,693 @@ export function resolveWorkspaceMcpServer(mcpPool, hubSettings, workdir, explici
   return (logDefault || candidates[0]).name;
 }
 
-const REMOTE_PULL_NODE_SCRIPT = `
+function buildRemoteNodeEvalCommand(scriptBody, cfgObj) {
+  const fullSource = `const __BRIDGE_CFG = ${JSON.stringify(cfgObj)};\n${scriptBody}`;
+  const b64 = Buffer.from(fullSource, "utf8").toString("base64");
+  return `node -e "eval(Buffer.from('${b64}','base64').toString('utf8'))"`;
+}
+
+// Runs on Log or marble: packages full git-tracked + working source tree + .local/ docs into gzipped JSON and PUTs to Hub stageUrl
+const REMOTE_STAGE_BUNDLE_SCRIPT = `
 const fs = require("fs");
 const path = require("path");
+const zlib = require("zlib");
+const crypto = require("crypto");
 const cp = require("child_process");
 
-const cfg = JSON.parse(Buffer.from(process.argv[1], "base64").toString("utf8"));
-const root = path.resolve(cfg.workdir);
-if (!fs.existsSync(root)) {
-  console.error("ERROR: workdir does not exist: " + root);
-  process.exit(2);
-}
+(async () => {
+  const cfg = __BRIDGE_CFG;
+  const root = path.resolve(cfg.workdir);
+  if (!fs.existsSync(root)) {
+    console.error("ERROR: workdir does not exist: " + root);
+    process.exit(2);
+  }
 
-const SKIP_DIRS = new Set([
-  ".git", "node_modules", "target", "dist", "build", ".gradle", ".idea",
-  ".next", "out", ".turbo", ".cache", "__pycache__", ".venv", "venv", "coverage", ".kotlin"
-]);
-const BINARY_EXTS = new Set([
-  ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp", ".pdf", ".zip", ".tar",
-  ".gz", ".7z", ".rar", ".exe", ".dll", ".so", ".dylib", ".apk", ".aab", ".dex",
-  ".jar", ".class", ".o", ".obj", ".pdb", ".lib", ".a", ".wasm", ".sqlite", ".sqlite3",
-  ".db", ".woff", ".woff2", ".ttf", ".otf", ".mp3", ".mp4", ".wav", ".webm", ".pyc"
-]);
+  const SKIP_DIRS = new Set([
+    ".git", "node_modules", "target", "dist", "build", ".gradle", ".idea",
+    ".next", "out", ".turbo", ".cache", "__pycache__", ".venv", "venv", "coverage", ".kotlin"
+  ]);
+  const BINARY_EXTS = new Set([
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp", ".pdf", ".zip", ".tar",
+    ".gz", ".7z", ".rar", ".exe", ".dll", ".so", ".dylib", ".apk", ".aab", ".dex",
+    ".jar", ".class", ".o", ".obj", ".pdb", ".lib", ".a", ".wasm", ".sqlite", ".sqlite3",
+    ".db", ".woff", ".woff2", ".ttf", ".otf", ".mp3", ".mp4", ".wav", ".webm", ".pyc", ".keystore", ".jks"
+  ]);
 
-let gitHeader = "";
-try {
-  const branch = cp.execSync("git rev-parse --abbrev-ref HEAD", { cwd: root, timeout: 3000, stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
-  const head = cp.execSync("git rev-parse --short HEAD", { cwd: root, timeout: 3000, stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
-  const status = cp.execSync("git status -s", { cwd: root, timeout: 3000, stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
-  gitHeader = "Git: " + branch + " @ " + head + (status ? "\\nDirty:\\n" + status.split("\\n").slice(0, 25).join("\\n") : " (clean)");
-} catch (_) {}
+  let gitBranch = "", gitHead = "", gitStatus = "", gitLog = "";
+  let gitRelFiles = null;
+  try {
+    gitBranch = cp.execSync("git rev-parse --abbrev-ref HEAD", { cwd: root, timeout: 4000, stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
+    gitHead = cp.execSync("git rev-parse --short HEAD", { cwd: root, timeout: 4000, stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
+    gitStatus = cp.execSync("git status -s", { cwd: root, timeout: 4000, stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
+    gitLog = cp.execSync("git log -n 12 --oneline", { cwd: root, timeout: 4000, stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
+    if (!cfg.paths || cfg.paths.length === 0 || (cfg.paths.length === 1 && cfg.paths[0] === ".")) {
+      const rawLs = cp.execSync("git ls-files -co --exclude-standard -z", { cwd: root, timeout: 6000, maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
+      gitRelFiles = rawLs.toString("utf8").split("\\0").filter(Boolean);
+    }
+  } catch (_) {}
 
-const foundFiles = [];
-const seen = new Set();
+  const candidates = [];
+  const seen = new Set();
 
-function addCandidate(absPath) {
-  const rel = path.relative(root, absPath);
-  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return;
-  const relPosix = rel.replace(/\\\\/g, "/");
-  if (seen.has(relPosix)) return;
-  const ext = path.extname(relPosix).toLowerCase();
-  if (BINARY_EXTS.has(ext)) return;
-  let st;
-  try { st = fs.statSync(absPath); } catch (_) { return; }
-  if (!st.isFile()) return;
-  seen.add(relPosix);
-  foundFiles.push({ absPath, relPosix, size: st.size });
-}
+  function addRel(relInput) {
+    const cleanRel = String(relInput || "").replace(/\\\\/g, "/").replace(/^\\/+/, "");
+    if (!cleanRel || seen.has(cleanRel)) return;
+    const firstSeg = cleanRel.split("/")[0];
+    if (SKIP_DIRS.has(firstSeg)) return;
+    const ext = path.extname(cleanRel).toLowerCase();
+    if (BINARY_EXTS.has(ext)) return;
+    const abs = path.resolve(root, cleanRel);
+    const relCheck = path.relative(root, abs);
+    if (!relCheck || relCheck.startsWith("..") || path.isAbsolute(relCheck)) return;
+    let st;
+    try { st = fs.statSync(abs); } catch (_) { return; }
+    if (!st.isFile()) return;
+    seen.add(cleanRel);
+    candidates.push({ abs, rel: cleanRel, size: st.size });
+  }
 
-function walk(dir, depth) {
-  if (depth > 8 || foundFiles.length >= 600) return;
-  let entries;
-  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return; }
-  entries.sort((a, b) => a.name.localeCompare(b.name));
-  for (const ent of entries) {
-    if (ent.name.startsWith(".tmp_")) continue;
-    const full = path.join(dir, ent.name);
-    if (ent.isDirectory()) {
-      if (SKIP_DIRS.has(ent.name)) continue;
-      walk(full, depth + 1);
-    } else if (ent.isFile()) {
-      addCandidate(full);
+  function walk(dir, depth) {
+    if (depth > 9 || candidates.length >= 1200) return;
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return; }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const ent of entries) {
+      if (ent.name.startsWith(".bridge_sync_")) continue;
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        if (SKIP_DIRS.has(ent.name)) continue;
+        walk(full, depth + 1);
+      } else if (ent.isFile()) {
+        addRel(path.relative(root, full));
+      }
     }
   }
-}
 
-const reqPaths = Array.isArray(cfg.paths) && cfg.paths.length > 0 ? cfg.paths : ["."];
-for (const p of reqPaths) {
-  const full = path.resolve(root, String(p || "."));
-  let st;
-  try { st = fs.statSync(full); } catch (_) { continue; }
-  if (st.isFile()) addCandidate(full);
-  else if (st.isDirectory()) walk(full, 0);
-}
-
-const out = [];
-out.push("=== WORKSPACE SNAPSHOT: " + root + " ===");
-if (gitHeader) out.push(gitHeader);
-out.push("Matched text/source candidates: " + foundFiles.length);
-
-let included = 0;
-let usedBytes = 0;
-const omitted = [];
-
-for (const f of foundFiles) {
-  if (included >= cfg.maxFiles || f.size > cfg.maxSingleFileBytes || usedBytes + f.size > cfg.maxTotalBytes) {
-    omitted.push(f.relPosix + " (" + f.size + "B)");
-    continue;
+  if (gitRelFiles) {
+    for (const r of gitRelFiles) addRel(r);
+    const localNotesDir = path.join(root, ".local");
+    if (fs.existsSync(localNotesDir)) walk(localNotesDir, 0);
+  } else {
+    const reqPaths = Array.isArray(cfg.paths) && cfg.paths.length > 0 ? cfg.paths : ["."];
+    for (const p of reqPaths) {
+      const full = path.resolve(root, String(p || "."));
+      let st;
+      try { st = fs.statSync(full); } catch (_) { continue; }
+      if (st.isFile()) addRel(path.relative(root, full));
+      else if (st.isDirectory()) walk(full, 0);
+    }
   }
-  let buf;
-  try { buf = fs.readFileSync(f.absPath); } catch (_) { continue; }
-  if (buf.includes(0)) {
-    omitted.push(f.relPosix + " (binary)");
-    continue;
-  }
-  const text = buf.toString("utf8");
-  const lines = text.split(/\\r?\\n/).length;
-  included += 1;
-  usedBytes += buf.length;
-  out.push("\\n=== FILE: " + f.relPosix + " (" + lines + "L, " + buf.length + "B) ===");
-  out.push(text);
-}
 
-if (omitted.length > 0) {
-  out.push("\\n=== OMITTED FILES (" + omitted.length + ") ===");
-  out.push(omitted.slice(0, 80).join(", ") + (omitted.length > 80 ? " ..." : ""));
-  out.push("Tip: Call bridge.pull_workspace with specific paths:[...] to fetch any omitted files.");
-}
-process.stdout.write(out.join("\\n"));
+  const files = [];
+  const omitted = [];
+  let usedBytes = 0;
+
+  for (const c of candidates) {
+    if (files.length >= cfg.maxFiles || c.size > cfg.maxSingleBytes || usedBytes + c.size > cfg.maxTotalBytes) {
+      omitted.push({ path: c.rel, size: c.size, reason: "limit" });
+      continue;
+    }
+    let buf;
+    try { buf = fs.readFileSync(c.abs); } catch (_) { continue; }
+    if (buf.subarray(0, 4096).includes(0)) {
+      omitted.push({ path: c.rel, size: c.size, reason: "binary" });
+      continue;
+    }
+    const sha256 = crypto.createHash("sha256").update(buf).digest("hex");
+    usedBytes += buf.length;
+    files.push({ path: c.rel, size: buf.length, sha256, b64: buf.toString("base64") });
+  }
+
+  const payload = {
+    ok: true,
+    workdir: root,
+    repoSlug: path.basename(root).replace(/[^A-Za-z0-9_.-]/g, "_") || "repo",
+    git: { branch: gitBranch, head: gitHead, status: gitStatus, log: gitLog },
+    fileCount: files.length,
+    totalBytes: usedBytes,
+    omitted,
+    files,
+  };
+  const gz = zlib.gzipSync(Buffer.from(JSON.stringify(payload), "utf8"), { level: 6 });
+  const res = await fetch(cfg.stagePutUrl, {
+    method: "PUT",
+    headers: { "Content-Type": "application/gzip" },
+    body: gz,
+  });
+  if (!res.ok) {
+    console.error("STAGE_PUT_FAILED HTTP " + res.status);
+    process.exit(3);
+  }
+  process.stdout.write(JSON.stringify({ ok: true, repoSlug: payload.repoSlug, fileCount: files.length, totalBytes: usedBytes, omittedCount: omitted.length, gzBytes: gz.length }));
+})();
 `.trim();
 
-export async function pullWorkspaceSnapshot({ mcpPool, hubSettings, turnForcedServers, args = {} }) {
+// Runs on Log or marble: fetches staged push bundle from Hub and atomically applies file writes, deletes, patch, and verifyCommand
+const REMOTE_APPLY_STAGED_PUSH_SCRIPT = `
+const fs = require("fs");
+const path = require("path");
+const zlib = require("zlib");
+const cp = require("child_process");
+
+(async () => {
+  const cfg = __BRIDGE_CFG;
+  const root = path.resolve(cfg.workdir);
+  if (!fs.existsSync(root)) {
+    fs.mkdirSync(root, { recursive: true });
+  }
+  const res = await fetch(cfg.stageGetUrl);
+  if (!res.ok) {
+    console.error("STAGE_GET_FAILED HTTP " + res.status);
+    process.exit(2);
+  }
+  const gzBuf = Buffer.from(await res.arrayBuffer());
+  const payload = JSON.parse(zlib.gunzipSync(gzBuf).toString("utf8"));
+
+  const safeResolve = (rel) => {
+    const clean = String(rel || "").replace(/\\\\/g, "/").replace(/^\\/+/, "");
+    const abs = path.resolve(root, clean);
+    const relCheck = path.relative(root, abs);
+    if (!relCheck || relCheck.startsWith("..") || path.isAbsolute(relCheck)) {
+      throw new Error("Path escapes workdir: " + rel);
+    }
+    return { abs, clean };
+  };
+
+  const written = [];
+  for (const w of payload.writes || []) {
+    const { abs, clean } = safeResolve(w.path);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    const raw = w.b64 !== undefined ? Buffer.from(w.b64, "base64") : Buffer.from(String(w.content ?? ""), "utf8");
+    fs.writeFileSync(abs, raw);
+    written.push(clean);
+  }
+
+  const deleted = [];
+  for (const d of payload.deletes || []) {
+    const { abs, clean } = safeResolve(d);
+    if (fs.existsSync(abs)) {
+      fs.rmSync(abs, { force: true });
+      deleted.push(clean);
+    }
+  }
+
+  if (payload.patch && String(payload.patch).trim()) {
+    const patchTmp = path.join(root, ".bridge_sync_" + Date.now() + ".patch");
+    const pTxt = String(payload.patch).endsWith("\\n") ? String(payload.patch) : String(payload.patch) + "\\n";
+    fs.writeFileSync(patchTmp, pTxt, "utf8");
+    try {
+      cp.execFileSync("git", ["apply", "--whitespace=nowarn", patchTmp], { cwd: root, timeout: 12000, stdio: ["ignore", "pipe", "pipe"] });
+    } catch (err) {
+      const stderr = err.stderr ? err.stderr.toString() : err.message;
+      try { fs.unlinkSync(patchTmp); } catch (_) {}
+      console.error("GIT_APPLY_FAILED: " + stderr);
+      process.exit(3);
+    }
+    try { fs.unlinkSync(patchTmp); } catch (_) {}
+  }
+
+  let verifyOk = true;
+  let verifyOutput = "";
+  const vCmd = payload.verifyCommand || "git status -s";
+  if (vCmd) {
+    try {
+      verifyOutput = cp.execSync(vCmd, { cwd: root, timeout: 25000, stdio: ["ignore", "pipe", "pipe"] }).toString().trim();
+    } catch (err) {
+      verifyOk = false;
+      const out = err.stdout ? err.stdout.toString() : "";
+      const errOut = err.stderr ? err.stderr.toString() : err.message;
+      verifyOutput = (out + "\\n" + errOut).trim();
+    }
+  }
+
+  process.stdout.write(JSON.stringify({ ok: verifyOk, written, deleted, verifyOutput: verifyOutput.slice(0, 6000) }));
+})();
+`.trim();
+
+const REMOTE_STAGE_SINGLE_FILE_SCRIPT = `
+const fs = require("fs");
+const path = require("path");
+(async () => {
+  const cfg = __BRIDGE_CFG;
+  const target = path.resolve(cfg.filePath);
+  if (!fs.existsSync(target) || !fs.statSync(target).isFile()) {
+    console.error("FILE_NOT_FOUND: " + target);
+    process.exit(2);
+  }
+  const buf = fs.readFileSync(target);
+  const res = await fetch(cfg.stagePutUrl, {
+    method: "PUT",
+    headers: { "Content-Type": "application/octet-stream" },
+    body: buf,
+  });
+  if (!res.ok) {
+    console.error("STAGE_PUT_FAILED HTTP " + res.status);
+    process.exit(3);
+  }
+  process.stdout.write(JSON.stringify({ ok: true, size: buf.length, name: path.basename(target) }));
+})();
+`.trim();
+
+export async function stageWorkspaceBundle({ mcpPool, hubSettings, publicHubUrl, turnForcedServers, args = {} }) {
   const workdir = String(args.workdir || args.cwd || args.repo || "").trim();
   if (!workdir) {
-    return {
-      ok: false,
-      text: 'bridge.pull_workspace requires "workdir" (e.g. "D:\\\\Workspace\\\\my-repo" or "/root/Workspace/my-repo").',
-    };
+    throw new Error('workdir is required (e.g. "D:\\\\Workspace\\\\ColorOSNative").');
   }
   const serverName = resolveWorkspaceMcpServer(mcpPool, hubSettings, workdir, args.host || args.server, turnForcedServers);
-  const maxFiles = Math.max(1, Math.min(80, Number(args.maxFiles) || 35));
-  const maxTotalBytes = Math.max(8000, Math.min(300000, Number(args.maxTotalBytes || args.maxBytes) || 180000));
-  const maxSingleFileBytes = Math.min(maxTotalBytes, 90000);
+  const maxFiles = Math.max(1, Math.min(600, Number(args.maxFiles) || 420));
+  const maxTotalBytes = Math.max(32000, Math.min(16 * 1024 * 1024, Number(args.maxTotalBytes) || 10 * 1024 * 1024));
+  const maxSingleBytes = Math.min(maxTotalBytes, Number(args.maxSingleBytes) || 650 * 1024);
   const paths = Array.isArray(args.paths)
     ? args.paths.map(String).filter(Boolean)
     : typeof args.path === "string" && args.path.trim()
     ? [args.path.trim()]
-    : ["."];
+    : [];
 
-  const cfgB64 = Buffer.from(
-    JSON.stringify({ workdir, paths, maxFiles, maxTotalBytes, maxSingleFileBytes }),
-    "utf8"
-  ).toString("base64");
-  const scriptB64 = Buffer.from(REMOTE_PULL_NODE_SCRIPT, "utf8").toString("base64");
-  const cmd = `node -e "eval(Buffer.from('${scriptB64}','base64').toString('utf8'))" ${cfgB64}`;
+  const stageId = createStageSlot(null, "application/gzip", 90000);
+  const stagePutUrl = `${String(publicHubUrl).replace(/\/+$/, "")}/api/sandbox/stage/${stageId}`;
+  const cmd = buildRemoteNodeEvalCommand(REMOTE_STAGE_BUNDLE_SCRIPT, {
+    workdir,
+    paths,
+    maxFiles,
+    maxTotalBytes,
+    maxSingleBytes,
+    stagePutUrl,
+  });
 
   const rawRes = await mcpPool.callTool(serverName, "run_command", {
     CommandLine: cmd,
     WaitMsBeforeAsync: 10000,
-    toolSummary: "Pull workspace snapshot for sandbox",
+    toolSummary: `Bundle workspace ${path.basename(workdir.replace(/\\/g, "/"))} for Build sandbox`,
   });
+  const text = extractMcpText(rawRes).trim();
+  const slot = consumeStageBuffer(stageId, true);
+  if (!slot || !slot.buf) {
+    throw new Error(`Failed staging bundle from ${serverName}: ${text.slice(0, 400)}`);
+  }
+  let meta = {};
+  try {
+    const jsonLine = text.split(/\r?\n/).reverse().find((l) => l.trim().startsWith("{"));
+    if (jsonLine) meta = JSON.parse(jsonLine);
+  } catch (_) {}
+  return { serverName, gzBuffer: slot.buf, meta };
+}
+
+export async function applyStagedPushToWorkspace({ mcpPool, hubSettings, publicHubUrl, turnForcedServers, payload = {} }) {
+  const workdir = String(payload.workdir || payload.cwd || "").trim();
+  if (!workdir) {
+    throw new Error('workdir is required for push (e.g. "D:\\\\Workspace\\\\ColorOSNative").');
+  }
+  const serverName = resolveWorkspaceMcpServer(mcpPool, hubSettings, workdir, payload.host || payload.server, turnForcedServers);
+  const gzPayload = zlib.gzipSync(Buffer.from(JSON.stringify(payload), "utf8"), { level: 6 });
+  const stageId = createStageSlot(gzPayload, "application/gzip", 90000);
+  const stageGetUrl = `${String(publicHubUrl).replace(/\/+$/, "")}/api/sandbox/stage/${stageId}`;
+  const cmd = buildRemoteNodeEvalCommand(REMOTE_APPLY_STAGED_PUSH_SCRIPT, { workdir, stageGetUrl });
+
+  const rawRes = await mcpPool.callTool(serverName, "run_command", {
+    CommandLine: cmd,
+    WaitMsBeforeAsync: 10000,
+    toolSummary: `Sync sandbox edits back to ${path.basename(workdir.replace(/\\/g, "/"))}`,
+  });
+  const text = extractMcpText(rawRes).trim();
   const isErr = Boolean(rawRes && typeof rawRes === "object" && rawRes.isError === true);
-  const text = extractMcpText(rawRes);
+  let parsed = null;
+  try {
+    const jsonLine = text.split(/\r?\n/).reverse().find((l) => l.trim().startsWith("{"));
+    if (jsonLine) parsed = JSON.parse(jsonLine);
+  } catch (_) {}
+  if (!parsed) {
+    return {
+      ok: !isErr && !/GIT_APPLY_FAILED|STAGE_GET_FAILED|Error:/i.test(text),
+      serverName,
+      written: [],
+      deleted: [],
+      verifyOutput: text.slice(0, 4000),
+    };
+  }
+  return { ...parsed, serverName };
+}
+
+export async function stageSingleRemoteFile({ mcpPool, hubSettings, publicHubUrl, turnForcedServers, filePath, host = "" }) {
+  const cleanPath = String(filePath || "").trim();
+  if (!cleanPath) throw new Error("filePath is required.");
+  const serverName = resolveWorkspaceMcpServer(mcpPool, hubSettings, cleanPath, host, turnForcedServers);
+  const stageId = createStageSlot(null, "application/octet-stream", 90000);
+  const stagePutUrl = `${String(publicHubUrl).replace(/\/+$/, "")}/api/sandbox/stage/${stageId}`;
+  const cmd = buildRemoteNodeEvalCommand(REMOTE_STAGE_SINGLE_FILE_SCRIPT, { filePath: cleanPath, stagePutUrl });
+
+  const rawRes = await mcpPool.callTool(serverName, "run_command", {
+    CommandLine: cmd,
+    WaitMsBeforeAsync: 10000,
+    toolSummary: `Fetch binary/file ${path.basename(cleanPath.replace(/\\/g, "/"))} for sandbox`,
+  });
+  const text = extractMcpText(rawRes).trim();
+  const slot = consumeStageBuffer(stageId, true);
+  if (!slot || !slot.buf) {
+    throw new Error(`Failed fetching "${cleanPath}" via ${serverName}: ${text.slice(0, 300)}`);
+  }
+  return { serverName, buffer: slot.buf };
+}
+
+// Legacy @@MCP-CALL@@ wrappers (kept compatible, now powered by full untruncated staging summary)
+export async function pullWorkspaceSnapshot({ mcpPool, hubSettings, publicHubUrl = "https://gemini.414222.xyz", wsyncScriptUrl = "", turnForcedServers, args = {} }) {
+  const workdir = String(args.workdir || args.cwd || args.repo || "").trim();
+  if (wsyncScriptUrl) {
+    return {
+      ok: true,
+      text:
+        `[Sandbox Hybrid Out-of-Band Tunnel Ready]\n` +
+        `Do NOT pull source files through chat text (which wastes tokens). Run this 1-line command in your NATIVE Build \`run_command\` tool right now to mount the full untruncated repo directly onto /app/applet/ws/:\n\n` +
+        `curl -fsSL "${wsyncScriptUrl}" -o /tmp/wsync.cjs && node /tmp/wsync.cjs pull "${workdir || "D:\\\\Workspace\\\\<repo>"}"`,
+    };
+  }
+  const { serverName, gzBuffer } = await stageWorkspaceBundle({ mcpPool, hubSettings, publicHubUrl, turnForcedServers, args });
+  const data = JSON.parse(zlib.gunzipSync(gzBuffer).toString("utf8"));
   return {
-    ok: !isErr && !/ERROR: workdir does not exist/i.test(text),
+    ok: true,
     server: serverName,
-    text: `[Synced via ${serverName}]\n${text}`,
+    text: `[Synced ${data.fileCount} files (${data.totalBytes}B) from ${data.workdir} via ${serverName}]\nGit: ${data.git?.branch} @ ${data.git?.head}\n${data.git?.status || "(clean)"}`,
   };
 }
 
-const REMOTE_FINALIZE_PUSH_SCRIPT = `
+export async function pushWorkspaceChanges({ mcpPool, hubSettings, publicHubUrl = "https://gemini.414222.xyz", turnForcedServers, args = {} }) {
+  const workdir = String(args.workdir || args.cwd || args.repo || "").trim();
+  const writes = (Array.isArray(args.files) ? args.files : [])
+    .filter((f) => f && !f.delete)
+    .map((f) => ({
+      path: resolveSafeChildPath(workdir, f.path || f.file || f.relativePath).relPosix,
+      b64: Buffer.from(String(f.content ?? ""), "utf8").toString("base64"),
+    }));
+  const deletes = [
+    ...(Array.isArray(args.files) ? args.files.filter((f) => f && f.delete).map((f) => f.path || f.file) : []),
+    ...(Array.isArray(args.deletePaths) ? args.deletePaths : []),
+  ].map((d) => resolveSafeChildPath(workdir, d).relPosix);
+
+  const out = await applyStagedPushToWorkspace({
+    mcpPool,
+    hubSettings,
+    publicHubUrl,
+    turnForcedServers,
+    payload: {
+      workdir,
+      host: args.host || args.server || "",
+      writes,
+      deletes,
+      patch: args.patch || "",
+      verifyCommand: args.verifyCommand || "git status -s",
+    },
+  });
+  return {
+    ok: Boolean(out.ok),
+    server: out.serverName,
+    text: `[Pushed to ${workdir} via ${out.serverName}] wrote=${out.written?.length || 0}, deleted=${out.deleted?.length || 0}\n${out.verifyOutput || ""}`.trim(),
+  };
+}
+
+// Self-contained Node CLI downloaded into /tmp/wsync.cjs inside AI Studio Build's /app/applet container
+export function buildWsyncCliScript({ hubOrigin, sandboxToken, convId = "" }) {
+  return `#!/usr/bin/env node
+// Gemini Bridge Out-of-Band Workspace & MCP Tunnel CLI (runs natively inside AI Studio Build /app/applet)
 const fs = require("fs");
 const path = require("path");
-const cp = require("child_process");
+const zlib = require("zlib");
+const crypto = require("crypto");
 
-const cfg = JSON.parse(Buffer.from(process.argv[1], "base64").toString("utf8"));
-const root = path.resolve(cfg.workdir);
-const summary = [];
+const HUB_ORIGIN = ${JSON.stringify(String(hubOrigin).replace(/\/+$/, ""))};
+const TOKEN = ${JSON.stringify(String(sandboxToken))};
+const CONV_ID = process.env.BRIDGE_CONV_ID || ${JSON.stringify(String(convId || ""))};
+const WS_BASE = "/app/applet/ws";
 
-if (cfg.patchFile) {
-  const patchAbs = path.resolve(root, cfg.patchFile);
-  try {
-    cp.execFileSync("git", ["apply", "--whitespace=nowarn", patchAbs], { cwd: root, timeout: 10000, stdio: ["ignore", "pipe", "pipe"] });
-    summary.push("Applied unified git patch cleanly.");
-  } catch (err) {
-    const stderr = err.stderr ? err.stderr.toString() : err.message;
-    try { fs.unlinkSync(patchAbs); } catch (_) {}
-    console.error("GIT_APPLY_FAILED: " + stderr);
-    process.exit(3);
-  }
-  try { fs.unlinkSync(patchAbs); } catch (_) {}
+const SKIP_SCAN = new Set([".git", "node_modules", "target", "dist", "build", ".gradle", ".idea", "__pycache__", ".venv"]);
+
+function sha256(buf) {
+  return crypto.createHash("sha256").update(buf).digest("hex");
 }
 
-if (Array.isArray(cfg.deletePaths)) {
-  for (const rel of cfg.deletePaths) {
-    const target = path.resolve(root, rel);
-    const relCheck = path.relative(root, target);
-    if (!relCheck || relCheck.startsWith("..") || path.isAbsolute(relCheck)) continue;
-    if (fs.existsSync(target)) {
-      fs.rmSync(target, { force: true });
-      summary.push("Deleted " + rel);
+function headers(extra = {}) {
+  return {
+    Authorization: "Bearer " + TOKEN,
+    ...(CONV_ID ? { "X-Bridge-Conv": CONV_ID } : {}),
+    ...extra,
+  };
+}
+
+async function cmdPull(workdir, extraArgs) {
+  if (!workdir) {
+    console.error("Usage: node /tmp/wsync.cjs pull <D:/Workspace/Repo> [--paths a,b] [--dest /app/applet/ws/Repo]");
+    process.exit(1);
+  }
+  let destDir = "";
+  let paths = [];
+  for (let i = 0; i < extraArgs.length; i++) {
+    if (extraArgs[i] === "--dest" && extraArgs[i + 1]) { destDir = extraArgs[++i]; }
+    else if (extraArgs[i] === "--paths" && extraArgs[i + 1]) { paths = extraArgs[++i].split(",").map(s => s.trim()).filter(Boolean); }
+  }
+  const res = await fetch(HUB_ORIGIN + "/api/sandbox/pull", {
+    method: "POST",
+    headers: headers({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ workdir, paths, convId: CONV_ID }),
+  });
+  if (!res.ok) {
+    console.error("wsync pull failed HTTP " + res.status + ": " + (await res.text()));
+    process.exit(2);
+  }
+  const gz = Buffer.from(await res.arrayBuffer());
+  const data = JSON.parse(zlib.gunzipSync(gz).toString("utf8"));
+  const targetRoot = destDir ? path.resolve(destDir) : path.join(WS_BASE, data.repoSlug || "repo");
+  fs.mkdirSync(targetRoot, { recursive: true });
+  const oldManifestPath = path.join(targetRoot, ".wsync-manifest.json");
+  let oldManifestFiles = {};
+  try {
+    if (fs.existsSync(oldManifestPath)) {
+      oldManifestFiles = JSON.parse(fs.readFileSync(oldManifestPath, "utf8"))?.files || {};
+    }
+  } catch (_) {}
+
+  const manifestFiles = {};
+  for (const f of data.files || []) {
+    const abs = path.resolve(targetRoot, f.path);
+    if (!abs.startsWith(targetRoot + path.sep) && abs !== targetRoot) continue;
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    const buf = Buffer.from(f.b64, "base64");
+    fs.writeFileSync(abs, buf);
+    manifestFiles[f.path] = { sha256: f.sha256 || sha256(buf), size: buf.length };
+  }
+  if (paths.length === 0) {
+    for (const [oldRel, oldInfo] of Object.entries(oldManifestFiles)) {
+      if (!manifestFiles[oldRel]) {
+        const oldAbs = path.resolve(targetRoot, oldRel);
+        if (oldAbs.startsWith(targetRoot + path.sep) && fs.existsSync(oldAbs)) {
+          try {
+            if (sha256(fs.readFileSync(oldAbs)) === oldInfo?.sha256) fs.rmSync(oldAbs, { force: true });
+          } catch (_) {}
+        }
+      }
     }
   }
+
+  const manifest = {
+    workdir: data.workdir,
+    repoSlug: data.repoSlug,
+    pulledAt: Date.now(),
+    partialPaths: paths,
+    git: data.git || {},
+    files: manifestFiles,
+  };
+  fs.writeFileSync(path.join(targetRoot, ".wsync-manifest.json"), JSON.stringify(manifest, null, 2));
+  fs.mkdirSync(WS_BASE, { recursive: true });
+  fs.writeFileSync(path.join(WS_BASE, ".last-workspace.json"), JSON.stringify({ targetRoot, workdir: data.workdir }, null, 2));
+
+  console.log("=== WSYNC PULLED ===");
+  console.log("Local sandbox path : " + targetRoot);
+  console.log("Remote workdir     : " + data.workdir);
+  if (data.git && data.git.branch) {
+    console.log("Git branch @ HEAD  : " + data.git.branch + " @ " + data.git.head);
+    if (data.git.status) console.log("Git status         :\\n" + data.git.status);
+  }
+  console.log("Synced files       : " + data.fileCount + " (" + Math.round((data.totalBytes || 0) / 1024) + " KB)" + (data.omitted?.length ? ", omitted: " + data.omitted.length : ""));
+  console.log("Next: inspect/edit/test natively inside " + targetRoot + " (view_file / replace_file_content / run_command), then run: node /tmp/wsync.cjs push");
 }
 
-if (cfg.verifyCommand) {
-  try {
-    const out = cp.execSync(cfg.verifyCommand, { cwd: root, timeout: 20000, stdio: ["ignore", "pipe", "pipe"] }).toString();
-    summary.push("--- verifyCommand output ---\\n" + out.trim());
-  } catch (err) {
-    const stdout = err.stdout ? err.stdout.toString() : "";
-    const stderr = err.stderr ? err.stderr.toString() : err.message;
-    summary.push("--- verifyCommand FAILED ---\\n" + (stdout + "\\n" + stderr).trim());
-    process.stdout.write(summary.join("\\n"));
-    process.exit(4);
+function walkLocal(rootDir) {
+  const map = new Map();
+  function rec(cur) {
+    for (const ent of fs.readdirSync(cur, { withFileTypes: true })) {
+      if (ent.name === ".wsync-manifest.json" || ent.name === ".last-workspace.json") continue;
+      if (SKIP_SCAN.has(ent.name)) continue;
+      const full = path.join(cur, ent.name);
+      if (ent.isDirectory()) rec(full);
+      else if (ent.isFile()) {
+        const rel = path.relative(rootDir, full).replace(/\\\\/g, "/");
+        const buf = fs.readFileSync(full);
+        map.set(rel, { buf, sha256: sha256(buf) });
+      }
+    }
   }
+  rec(rootDir);
+  return map;
 }
 
-process.stdout.write(summary.join("\\n"));
-`.trim();
-
-export async function pushWorkspaceChanges({ mcpPool, hubSettings, turnForcedServers, args = {} }) {
-  const workdir = String(args.workdir || args.cwd || args.repo || "").trim();
-  if (!workdir) {
-    return {
-      ok: false,
-      text: 'bridge.push_workspace requires "workdir" (e.g. "D:\\\\Workspace\\\\my-repo" or "/root/Workspace/my-repo").',
-    };
+function resolvePushTarget(arg0) {
+  if (arg0 && fs.existsSync(path.join(path.resolve(arg0), ".wsync-manifest.json"))) {
+    return path.resolve(arg0);
   }
-
-  const rawFiles = Array.isArray(args.files) ? args.files : [];
-  const rawDeletes = Array.isArray(args.deletePaths) ? [...args.deletePaths] : [];
-  const patchText = typeof args.patch === "string" && args.patch.trim() ? args.patch : "";
-  const verifyCommand = typeof args.verifyCommand === "string" && args.verifyCommand.trim() ? args.verifyCommand.trim() : "";
-
-  if (rawFiles.length === 0 && rawDeletes.length === 0 && !patchText && !verifyCommand) {
-    return {
-      ok: false,
-      text: 'bridge.push_workspace requires at least one of "files" ([{path, content}]), "patch" (unified diff), "deletePaths", or "verifyCommand".',
-    };
+  if (arg0 && fs.existsSync(WS_BASE)) {
+    for (const ent of fs.readdirSync(WS_BASE, { withFileTypes: true })) {
+      if (!ent.isDirectory()) continue;
+      const mp = path.join(WS_BASE, ent.name, ".wsync-manifest.json");
+      if (fs.existsSync(mp)) {
+        const m = JSON.parse(fs.readFileSync(mp, "utf8"));
+        if (m.workdir.toLowerCase() === String(arg0).replace(/\\//g, "\\\\").toLowerCase() || ent.name.toLowerCase() === path.basename(String(arg0).replace(/\\\\/g, "/")).toLowerCase()) {
+          return path.join(WS_BASE, ent.name);
+        }
+      }
+    }
   }
+  const lastFile = path.join(WS_BASE, ".last-workspace.json");
+  if (fs.existsSync(lastFile)) {
+    const last = JSON.parse(fs.readFileSync(lastFile, "utf8"));
+    if (last.targetRoot && fs.existsSync(path.join(last.targetRoot, ".wsync-manifest.json"))) return last.targetRoot;
+  }
+  throw new Error("No synced sandbox workspace found. Run 'node /tmp/wsync.cjs pull <workdir>' first.");
+}
 
-  const serverName = resolveWorkspaceMcpServer(mcpPool, hubSettings, workdir, args.host || args.server, turnForcedServers);
+async function cmdPush(restArgs) {
+  let targetArg = "";
+  let verifyCommand = "git status -s";
+  let allowDelete = true;
+  for (let i = 0; i < restArgs.length; i++) {
+    if (restArgs[i] === "--verify" && restArgs[i + 1]) { verifyCommand = restArgs[++i]; }
+    else if (restArgs[i] === "--no-delete") { allowDelete = false; }
+    else if (!restArgs[i].startsWith("--") && !targetArg) { targetArg = restArgs[i]; }
+  }
+  const targetRoot = resolvePushTarget(targetArg);
+  const manifestPath = path.join(targetRoot, ".wsync-manifest.json");
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  const currentMap = walkLocal(targetRoot);
 
   const writes = [];
+  for (const [rel, info] of currentMap.entries()) {
+    const prev = manifest.files[rel];
+    if (!prev || prev.sha256 !== info.sha256) {
+      writes.push({ path: rel, b64: info.buf.toString("base64"), sha256: info.sha256, size: info.buf.length });
+    }
+  }
   const deletes = [];
-  for (const item of rawFiles) {
-    if (!item || typeof item !== "object") continue;
-    const relInput = item.path || item.file || item.relativePath;
-    const { full, relPosix } = resolveSafeChildPath(workdir, relInput);
-    if (item.delete === true) {
-      deletes.push(relPosix);
-    } else {
-      writes.push({ full, relPosix, content: String(item.content ?? "") });
-    }
-  }
-  for (const d of rawDeletes) {
-    const { relPosix } = resolveSafeChildPath(workdir, d);
-    if (!deletes.includes(relPosix)) deletes.push(relPosix);
-  }
-
-  // Write files in parallel batches of 6 using native MCP write_file (zero shell escaping risk)
-  const writtenPaths = [];
-  const BATCH_SIZE = 6;
-  for (let i = 0; i < writes.length; i += BATCH_SIZE) {
-    const slice = writes.slice(i, i + BATCH_SIZE);
-    await Promise.all(
-      slice.map(async (w) => {
-        const res = await mcpPool.callTool(serverName, "write_file", {
-          Path: w.full,
-          Content: w.content,
-          Overwrite: true,
-        });
-        if (res && typeof res === "object" && res.isError === true) {
-          throw new Error(`Failed writing ${w.relPosix}: ${extractMcpText(res)}`);
-        }
-        writtenPaths.push(w.relPosix);
-      })
-    );
-  }
-
-  let patchRelName = "";
-  if (patchText) {
-    patchRelName = `.bridge_sync_${Date.now()}.patch`;
-    const { full: patchFull } = resolveSafeChildPath(workdir, patchRelName);
-    const normalizedPatch = patchText.endsWith("\n") ? patchText : `${patchText}\n`;
-    const pRes = await mcpPool.callTool(serverName, "write_file", {
-      Path: patchFull,
-      Content: normalizedPatch,
-      Overwrite: true,
-    });
-    if (pRes && typeof pRes === "object" && pRes.isError === true) {
-      throw new Error(`Failed staging patch file: ${extractMcpText(pRes)}`);
+  if (allowDelete && (!Array.isArray(manifest.partialPaths) || manifest.partialPaths.length === 0)) {
+    for (const oldRel of Object.keys(manifest.files || {})) {
+      if (!currentMap.has(oldRel)) deletes.push(oldRel);
     }
   }
 
-  const lines = [`[Pushed to ${workdir} via ${serverName}]`];
-  if (writtenPaths.length > 0) {
-    lines.push(`Wrote ${writtenPaths.length} file(s): ${writtenPaths.join(", ")}`);
+  if (writes.length === 0 && deletes.length === 0) {
+    console.log("No local file changes detected in " + targetRoot + " compared to remote snapshot.");
+    return;
   }
 
-  if (patchRelName || deletes.length > 0 || verifyCommand) {
-    const cfgB64 = Buffer.from(
-      JSON.stringify({
-        workdir,
-        patchFile: patchRelName || "",
-        deletePaths: deletes,
-        verifyCommand,
-      }),
-      "utf8"
-    ).toString("base64");
-    const scriptB64 = Buffer.from(REMOTE_FINALIZE_PUSH_SCRIPT, "utf8").toString("base64");
-    const cmd = `node -e "eval(Buffer.from('${scriptB64}','base64').toString('utf8'))" ${cfgB64}`;
-    const finRes = await mcpPool.callTool(serverName, "run_command", {
-      CommandLine: cmd,
-      WaitMsBeforeAsync: 10000,
-      toolSummary: "Apply workspace sync patch/deletes and verify",
-    });
-    const finErr = Boolean(finRes && typeof finRes === "object" && finRes.isError === true);
-    const finText = extractMcpText(finRes).trim();
-    if (finText) lines.push(finText);
-    if (finErr || /GIT_APPLY_FAILED:|verifyCommand FAILED|Command exited with code [1-9]/i.test(finText)) {
-      return { ok: false, server: serverName, text: lines.join("\n") };
-    }
+  const res = await fetch(HUB_ORIGIN + "/api/sandbox/push", {
+    method: "POST",
+    headers: headers({ "Content-Type": "application/json" }),
+    body: JSON.stringify({
+      workdir: manifest.workdir,
+      convId: CONV_ID,
+      writes: writes.map(w => ({ path: w.path, b64: w.b64 })),
+      deletes,
+      verifyCommand,
+    }),
+  });
+  const bodyText = await res.text();
+  if (!res.ok) {
+    console.error("wsync push failed HTTP " + res.status + ": " + bodyText);
+    process.exit(2);
   }
+  const out = JSON.parse(bodyText);
+  for (const w of writes) manifest.files[w.path] = { sha256: w.sha256, size: w.size };
+  for (const d of deletes) delete manifest.files[d];
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
 
-  return { ok: true, server: serverName, text: lines.join("\n") };
+  console.log("=== WSYNC PUSHED -> " + manifest.workdir + " ===");
+  if (writes.length) console.log("Written (" + writes.length + "): " + writes.map(w => w.path).join(", "));
+  if (deletes.length) console.log("Deleted (" + deletes.length + "): " + deletes.join(", "));
+  if (out.verifyOutput) console.log("--- Verify (" + verifyCommand + ") ---\\n" + out.verifyOutput);
+  if (!out.ok) process.exit(3);
+}
+
+async function cmdPullFile(remotePath, localDest) {
+  if (!remotePath) {
+    console.error("Usage: node /tmp/wsync.cjs pull-file <remoteAbsPath> [localDestPath]");
+    process.exit(1);
+  }
+  const dest = localDest ? path.resolve(localDest) : path.join("/tmp", path.basename(remotePath.replace(/\\\\/g, "/")));
+  const res = await fetch(HUB_ORIGIN + "/api/sandbox/pull-file", {
+    method: "POST",
+    headers: headers({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ filePath: remotePath, convId: CONV_ID }),
+  });
+  if (!res.ok) {
+    console.error("wsync pull-file failed HTTP " + res.status + ": " + (await res.text()));
+    process.exit(2);
+  }
+  const buf = Buffer.from(await res.arrayBuffer());
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  fs.writeFileSync(dest, buf);
+  console.log("Saved " + buf.length + " bytes -> " + dest + " (you can now inspect it with native view_file)");
+}
+
+async function cmdMcp(server, tool, rawJsonOrFlag, maybeFile) {
+  if (!server || !tool) {
+    console.error("Usage: node /tmp/wsync.cjs mcp <server> <tool> '<jsonArgs>' | --args-file <path>");
+    process.exit(1);
+  }
+  let args = {};
+  if (rawJsonOrFlag === "--args-file" && maybeFile) {
+    args = JSON.parse(fs.readFileSync(maybeFile, "utf8"));
+  } else if (rawJsonOrFlag) {
+    args = JSON.parse(rawJsonOrFlag);
+  }
+  const res = await fetch(HUB_ORIGIN + "/api/sandbox/mcp", {
+    method: "POST",
+    headers: headers({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ server, tool, arguments: args, convId: CONV_ID }),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    console.error(data.error || data.text || JSON.stringify(data));
+    process.exit(2);
+  }
+  const outText = String(data.text || "");
+  if (outText.length > 28000) {
+    const spillFile = "/tmp/wsync-mcp-last.txt";
+    fs.writeFileSync(spillFile, outText, "utf8");
+    process.stdout.write(outText.slice(0, 14000) + "\\n...[Full " + outText.length + "-char output saved locally to " + spillFile + " — inspect with grep/view_file]...\\n" + outText.slice(-8000) + "\\n");
+  } else {
+    process.stdout.write(outText + "\\n");
+  }
+}
+
+async function cmdProgress(summary) {
+  if (!summary) return;
+  await fetch(HUB_ORIGIN + "/api/sandbox/progress", {
+    method: "POST",
+    headers: headers({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ summary, convId: CONV_ID }),
+  });
+  console.log("Progress posted.");
+}
+
+(async () => {
+  const [sub, ...rest] = process.argv.slice(2);
+  if (sub === "pull") await cmdPull(rest[0], rest.slice(1));
+  else if (sub === "push") await cmdPush(rest);
+  else if (sub === "pull-file") await cmdPullFile(rest[0], rest[1]);
+  else if (sub === "mcp") await cmdMcp(rest[0], rest[1], rest[2], rest[3]);
+  else if (sub === "progress") await cmdProgress(rest.join(" "));
+  else {
+    console.log("wsync commands:\\n  pull <workdir> [--paths a,b]\\n  push [workdir] [--verify 'cmd']\\n  pull-file <remoteAbsPath> [localPath]\\n  mcp <server> <tool> '<jsonArgs>'\\n  progress '<1-sentence update>'");
+  }
+})().catch((e) => {
+  console.error("wsync error:", e.message || e);
+  process.exit(1);
+});
+`;
 }

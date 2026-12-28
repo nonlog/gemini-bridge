@@ -18,12 +18,20 @@ import {
   normalizeExtractedDomTurns,
   estimateActiveContextTokens,
 } from "./orchestrator.mjs";
+import {
+  putStageBuffer,
+  consumeStageBuffer,
+  stageWorkspaceBundle,
+  applyStagedPushToWorkspace,
+  stageSingleRemoteFile,
+  buildWsyncCliScript,
+} from "./sandbox-sync.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HUB_ROOT = path.resolve(__dirname, "..");
 const PUBLIC_DIR = path.join(HUB_ROOT, "public");
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(HUB_ROOT, "data"));
-export const HUB_VERSION = "3.18.4";
+export const HUB_VERSION = "3.19.0";
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -437,6 +445,28 @@ export async function createHubServer(options = {}) {
     return false;
   }
 
+  function isAuthorizedSandboxRequest(req, parsedUrl) {
+    const sbTok = orchestrator.sandboxToken;
+    const authHeader = String(req.headers.authorization || "");
+    if (sbTok && (authHeader === `Bearer ${sbTok}` || parsedUrl.searchParams.get("t") === sbTok)) {
+      return true;
+    }
+    return isAuthorizedRequest(req, parsedUrl);
+  }
+
+  async function readRawBody(req, maxBytes = 32 * 1024 * 1024) {
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of req) {
+      size += chunk.length;
+      if (size > maxBytes) {
+        throw new Error(`Request body too large (max ${Math.round(maxBytes / (1024 * 1024))} MB)`);
+      }
+      chunks.push(chunk);
+    }
+    return Buffer.concat(chunks);
+  }
+
   function getPublicOrigin(req) {
     const xfProto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim();
     const xfHost = String(req.headers["x-forwarded-host"] || req.headers.host || `localhost:${port}`)
@@ -532,6 +562,170 @@ export async function createHubServer(options = {}) {
           const msg = oauthErr instanceof Error ? oauthErr.message : String(oauthErr);
           return sendHtml(res, 400, renderOAuthCallbackPage({ ok: false, error: msg }));
         }
+      }
+
+      // Ephemeral one-time binary staging slots for out-of-band workspace sync (authorized by 24-byte cryptographic stageId)
+      const stageMatch = pathname.match(/^\/api\/sandbox\/stage\/([A-Za-z0-9_-]{16,80})$/);
+      if (stageMatch) {
+        const stageId = stageMatch[1];
+        if (req.method === "PUT") {
+          const rawBuf = await readRawBody(req, 32 * 1024 * 1024);
+          const ok = putStageBuffer(stageId, rawBuf, req.headers["content-type"] || "application/octet-stream");
+          if (!ok) return sendJson(res, 404, { ok: false, error: "Expired or invalid stage slot" });
+          return sendJson(res, 200, { ok: true, bytes: rawBuf.length });
+        }
+        if (req.method === "GET") {
+          const slot = consumeStageBuffer(stageId, true);
+          if (!slot || !slot.buf) return sendJson(res, 404, { ok: false, error: "Expired or empty stage slot" });
+          res.writeHead(200, {
+            "Content-Type": slot.contentType || "application/octet-stream",
+            "Content-Length": String(slot.buf.length),
+            "Cache-Control": "no-store",
+          });
+          res.end(slot.buf);
+          return;
+        }
+      }
+
+      // Out-of-Band AI Studio Build (/app/applet) <-> Workspace & MCP Tunnel (/tmp/wsync.cjs)
+      if (pathname.startsWith("/api/sandbox/")) {
+        if (!isAuthorizedSandboxRequest(req, parsedUrl)) {
+          return sendJson(res, 401, { ok: false, error: "Unauthorized sandbox tunnel token" });
+        }
+        const publicOrigin = getPublicOrigin(req);
+        const convHeader = String(req.headers["x-bridge-conv"] || parsedUrl.searchParams.get("c") || "").trim();
+
+        if (pathname === "/api/sandbox/wsync.cjs" && req.method === "GET") {
+          const script = buildWsyncCliScript({
+            hubOrigin: publicOrigin,
+            sandboxToken: orchestrator.sandboxToken,
+            convId: convHeader,
+          });
+          res.writeHead(200, {
+            "Content-Type": "text/javascript; charset=utf-8",
+            "Cache-Control": "no-store",
+          });
+          res.end(script);
+          return;
+        }
+
+        if (pathname === "/api/sandbox/pull" && req.method === "POST") {
+          const body = await readJsonBody(req);
+          const startedAt = Date.now();
+          const convId = orchestrator.resolveSandboxTargetConvId(body?.convId || convHeader);
+          const run = convId ? orchestrator._getRun(convId) : null;
+          const { serverName, gzBuffer, meta } = await stageWorkspaceBundle({
+            mcpPool,
+            hubSettings: db.getHubSettings(),
+            publicHubUrl: publicOrigin,
+            turnForcedServers: run?.turnForcedServers || null,
+            args: body || {},
+          });
+          orchestrator.recordSandboxActivity({
+            convId,
+            server: "sandbox",
+            tool: "pull",
+            args: {
+              toolSummary: `Mount ${meta.repoSlug || body?.workdir} (${meta.fileCount || 0} files) -> /app/applet/ws/`,
+              workdir: body?.workdir,
+              ...(Array.isArray(body?.paths) && body.paths.length ? { paths: body.paths } : {}),
+            },
+            ok: true,
+            text: `Mounted ${meta.fileCount || 0} files (${Math.round((meta.totalBytes || 0) / 1024)} KB, gzip ${Math.round(gzBuffer.length / 1024)} KB) from ${body?.workdir} via ${serverName}`,
+            durationMs: Date.now() - startedAt,
+          });
+          res.writeHead(200, {
+            "Content-Type": "application/gzip",
+            "Content-Length": String(gzBuffer.length),
+            "Cache-Control": "no-store",
+          });
+          res.end(gzBuffer);
+          return;
+        }
+
+        if (pathname === "/api/sandbox/push" && req.method === "POST") {
+          const body = await readJsonBody(req);
+          const startedAt = Date.now();
+          const convId = orchestrator.resolveSandboxTargetConvId(body?.convId || convHeader);
+          const run = convId ? orchestrator._getRun(convId) : null;
+          const out = await applyStagedPushToWorkspace({
+            mcpPool,
+            hubSettings: db.getHubSettings(),
+            publicHubUrl: publicOrigin,
+            turnForcedServers: run?.turnForcedServers || null,
+            payload: body || {},
+          });
+          orchestrator.recordSandboxActivity({
+            convId,
+            server: "sandbox",
+            tool: "push",
+            args: {
+              toolSummary: `Push ${(out.written || []).length} edited, ${(out.deleted || []).length} deleted -> ${body?.workdir}`,
+              workdir: body?.workdir,
+              files: [...(out.written || []), ...(out.deleted || []).map((d) => `-${d}`)],
+            },
+            ok: Boolean(out.ok),
+            text: `Synced to ${body?.workdir} via ${out.serverName}\nWritten: ${(out.written || []).join(", ") || "(none)"}\nDeleted: ${(out.deleted || []).join(", ") || "(none)"}\n${out.verifyOutput || ""}`.trim(),
+            durationMs: Date.now() - startedAt,
+          });
+          return sendJson(res, out.ok ? 200 : 422, out);
+        }
+
+        if (pathname === "/api/sandbox/pull-file" && req.method === "POST") {
+          const body = await readJsonBody(req);
+          const startedAt = Date.now();
+          const convId = orchestrator.resolveSandboxTargetConvId(body?.convId || convHeader);
+          const run = convId ? orchestrator._getRun(convId) : null;
+          const { serverName, buffer } = await stageSingleRemoteFile({
+            mcpPool,
+            hubSettings: db.getHubSettings(),
+            publicHubUrl: publicOrigin,
+            turnForcedServers: run?.turnForcedServers || null,
+            filePath: body?.filePath,
+            host: body?.host || "",
+          });
+          orchestrator.recordSandboxActivity({
+            convId,
+            server: "sandbox",
+            tool: "pull_file",
+            args: {
+              toolSummary: `Pull file ${path.basename(String(body?.filePath || "").replace(/\\/g, "/"))}`,
+              Path: body?.filePath,
+            },
+            ok: true,
+            text: `Fetched ${buffer.length} bytes from ${body?.filePath} via ${serverName}`,
+            durationMs: Date.now() - startedAt,
+          });
+          res.writeHead(200, {
+            "Content-Type": "application/octet-stream",
+            "Content-Length": String(buffer.length),
+            "Cache-Control": "no-store",
+          });
+          res.end(buffer);
+          return;
+        }
+
+        if (pathname === "/api/sandbox/mcp" && req.method === "POST") {
+          const body = await readJsonBody(req);
+          const out = await orchestrator.executeOutOfBandSandboxMcp({
+            convId: body?.convId || convHeader,
+            server: body?.server,
+            tool: body?.tool,
+            arguments: body?.arguments || {},
+          });
+          return sendJson(res, out.ok ? 200 : 400, out);
+        }
+
+        if (pathname === "/api/sandbox/progress" && req.method === "POST") {
+          const body = await readJsonBody(req);
+          orchestrator.postSandboxProgress({
+            convId: body?.convId || convHeader,
+            summary: body?.summary || "",
+          });
+          return sendJson(res, 200, { ok: true });
+        }
+
+        return sendJson(res, 404, { ok: false, error: "Unknown sandbox endpoint" });
       }
 
       if (pathname.startsWith("/api/")) {

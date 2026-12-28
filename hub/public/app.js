@@ -2552,17 +2552,17 @@
       const hybridActive = activeProvider === "aistudio" && activeMode === "apps" && hubSettings.buildSandboxHybrid !== false;
       if (sysBuiltinLabel) {
         sysBuiltinLabel.textContent = hybridActive
-          ? "Built-in core protocol · Sandbox Hybrid (auto-synced)"
+          ? "Built-in core protocol · Out-of-Band Sandbox Hybrid (mechanically gated)"
           : "Built-in core protocol · Strict MCP (auto-synced)";
       }
       sysBuiltinPre.textContent = hybridActive
         ? [
-            "[Gemini Bridge Core Protocol — Sandbox Hybrid Mode]",
-            "You have BOTH your native AI Studio Build sandbox (/app/applet) AND live local/remote MCP servers via Gemini Bridge Hub. Minimize external MCP round-trips to save quota:",
-            "1. SANDBOX-FIRST CODING (0 EXTRA ROUNDS): Do multi-file reading, drafting, refactoring, JS/TS/Python/logic unit tests, and iterative bug-fixing natively inside your /app/applet sandbox within a single turn.",
-            '2. 1-CALL WORKSPACE SYNC: Pull local repo files into your sandbox in 1 batch via bridge.pull_workspace({"workdir":"...","paths":[...]}), and push all finished edits/diffs back to the local machine in 1 batch via bridge.push_workspace({"workdir":"...","files":[...],"verifyCommand":"git status -s"}).',
-            '3. MCP FOR MEMORY, DEVICES & CI: Output fenced JSON @@MCP-CALL@@ {"id":"c1","server":"...","tool":"...","arguments":{}} @@END-MCP-CALL@@ blocks (then STOP immediately with ZERO trailing characters and wait for @@MCP-RESULT@@) for central memory (claude-mem / Hindsight), Windows/Linux/Android device execution & UI testing (CUA / browse / agent-device / CI), git commits/pushes with exact author identity, and live services.',
-            '4. On multi-step work, call bridge.report_progress({"summary":"..."}) in parallel with @@MCP-CALL@@ at substantive transitions. Never repeat empty filler.',
+            "[Gemini Bridge Core Protocol — True Out-of-Band Sandbox Hybrid (v3.19)]",
+            "Per-file MCP read/edit tools on log-dev/marble-dev are MECHANICALLY DISABLED to save 90%+ prompt quota:",
+            '1. MOUNT REPO ON DISK (0 CHAT TOKENS): curl -fsSL ".../api/sandbox/wsync.cjs?..." -o /tmp/wsync.cjs && node /tmp/wsync.cjs pull "<workdir>" -> /app/applet/ws/<repo>/',
+            '2. 100% NATIVE CODING & TESTING (0 EXTRA ROUNDS): Browse, search, edit, and run tests natively inside /app/applet/ws/<repo>/; inspect remote screenshots via `node /tmp/wsync.cjs pull-file "<path>" /tmp/shot.png` + native `view_file`.',
+            '3. ATOMIC DIFF SYNC BACK: `node /tmp/wsync.cjs push --verify "git status -s && git diff --stat"` pushes only SHA-256 changed/deleted files.',
+            '4. IN-TURN MCP & PROGRESS: `node /tmp/wsync.cjs mcp <server> <tool> \'<json>\'` and `node /tmp/wsync.cjs progress "<summary>"` invoke central memory, ADB/CI/git, and live UI progress with 0 extra prompt rounds.',
             "[/Gemini Bridge Core Protocol]",
           ].join("\n")
         : [

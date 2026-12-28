@@ -12,7 +12,12 @@ import {
   isConcreteAiStudioSessionUrl,
   normalizeAiStudioUrl,
 } from "./db.mjs";
-import { pullWorkspaceSnapshot, pushWorkspaceChanges } from "./sandbox-sync.mjs";
+import {
+  pullWorkspaceSnapshot,
+  pushWorkspaceChanges,
+  isGatedSandboxFileTool,
+  inferConversationWorkdir,
+} from "./sandbox-sync.mjs";
 import { generateSmartTitle, isPlaceholderOrDumpTitle, isCompactionOrTrivialPrompt } from "./auto-title.mjs";
 
 const CALL_BLOCK_RE = /@@MCP-CALL@@\s*([\s\S]*?)(?:@@END-MCP-CALL@@|@@END_MCP_CALL@@|@@\/MCP-CALL@@|$)/g;
@@ -238,14 +243,19 @@ export function parseQuotaResetTimestamp(text, now = Date.now()) {
 }
 export function buildNativeSystemInstructions(userSystemInstructions = "", options = {}) {
   const sandboxHybrid = Boolean(options?.sandboxHybrid);
+  const wsyncUrl = String(options?.wsyncUrl || "").trim();
+  const workdirHint = String(options?.workdirHint || "D:\\Workspace\\<repo>").trim();
+  const setupLine = wsyncUrl
+    ? `curl -fsSL "${wsyncUrl}" -o /tmp/wsync.cjs && node /tmp/wsync.cjs pull "${workdirHint}"`
+    : `node /tmp/wsync.cjs pull "${workdirHint}"`;
   const core = sandboxHybrid
     ? [
-        "[Gemini Bridge Core Protocol — Sandbox Hybrid Mode]",
-        "You have BOTH your native AI Studio Build sandbox (/app/applet) AND live local/remote MCP servers via Gemini Bridge Hub. Minimize external MCP round-trips to save quota:",
-        "1. SANDBOX-FIRST CODING (0 EXTRA ROUNDS): Do multi-file reading, drafting, refactoring, JS/TS/Python/logic unit tests, and iterative bug-fixing natively inside your /app/applet sandbox within a single turn.",
-        "2. 1-CALL WORKSPACE SYNC: Pull local repo files into your sandbox in 1 batch via bridge.pull_workspace({\"workdir\":\"...\",\"paths\":[...]}), and push all finished edits/diffs back to the local machine in 1 batch via bridge.push_workspace({\"workdir\":\"...\",\"files\":[...],\"verifyCommand\":\"git status -s\"}).",
-        "3. MCP FOR MEMORY, DEVICES & CI: Output fenced JSON @@MCP-CALL@@ {\"id\":\"c1\",\"server\":\"...\",\"tool\":\"...\",\"arguments\":{}} @@END-MCP-CALL@@ blocks (then STOP immediately with ZERO trailing characters and wait for @@MCP-RESULT@@) for central memory (claude-mem / Hindsight), Windows/Linux/Android device execution & UI testing (CUA / browse / agent-device / CI), git commits/pushes with exact author identity, and live services.",
-        "4. On multi-step work, call bridge.report_progress({\"summary\":\"...\"}) in parallel with @@MCP-CALL@@ at substantive transitions. Never repeat empty filler.",
+        "[Gemini Bridge Core Protocol — True Out-of-Band Sandbox Hybrid (v3.19)]",
+        "You run inside Google AI Studio Build (/app/applet) with full native file & shell tools (run_command, view_file, replace_file_content, multi_replace_file_content, write_to_file) AND an out-of-band workspace/MCP tunnel (/tmp/wsync.cjs). Per-file MCP read/edit tools on log-dev/marble-dev are MECHANICALLY DISABLED to save 90%+ prompt quota:",
+        `1. MOUNT REPO ON DISK (0 CHAT TOKENS): In your VERY FIRST native Build \`run_command\` call, mount the target repo onto /app/applet/ws/<repo>/ via:\n   ${setupLine}`,
+        "2. 100% NATIVE CODING & TESTING (0 EXTRA PROMPT ROUNDS): Do ALL file browsing, grep/rg searches, multi-file edits, diff reviews, and Python/Node simulation tests natively inside /app/applet/ws/<repo>/ using your native Build tools within a SINGLE turn. For remote screenshots/logs, run `node /tmp/wsync.cjs pull-file \"<remotePath>\" /tmp/inspect.png` and inspect `/tmp/inspect.png` directly with native `view_file`.",
+        "3. ATOMIC DIFF SYNC BACK: Push ONLY modified/added/deleted files back to the local machine via native `run_command`:\n   `node /tmp/wsync.cjs push --verify \"git status -s && git diff --stat\"`",
+        "4. IN-TURN MCP & PROGRESS (0 EXTRA PROMPT ROUNDS): Invoke central memory (executor), ADB/CI/git/Pi/OMP commands (`log-dev` / `marble-dev` `run_command`), and live Bridge UI progress updates (`node /tmp/wsync.cjs progress \"1 concise sentence\"`) directly from native `run_command` via `node /tmp/wsync.cjs mcp <server> <tool> '<jsonArgs>'` (or `--args-file /tmp/a.json`) so an entire engineering loop finishes inside 1-2 turns! Only emit fenced `@@MCP-CALL@@` if you specifically need an external chat-turn callback.",
         "[/Gemini Bridge Core Protocol]",
       ].join("\n")
     : [
@@ -278,6 +288,8 @@ export function computeToolsSignature(filteredServers, systemInstructions = "") 
 export function buildCompactToolsBootstrap(filteredServers, systemInstructions = "", isUpdate = false, options = {}) {
   const allowNativeMcp = Boolean(options.allowNativeMcp);
   const sandboxHybrid = Boolean(options.sandboxHybrid);
+  const wsyncUrl = String(options.wsyncUrl || "").trim();
+  const workdirHint = String(options.workdirHint || "D:\\Workspace\\<repo>").trim();
   const disabledNativeNames = Array.isArray(options.disabledNativeNames) ? options.disabledNativeNames : [];
   const blocks = [];
   const cleanSys = String(systemInstructions || "").trim();
@@ -291,14 +303,23 @@ export function buildCompactToolsBootstrap(filteredServers, systemInstructions =
     );
   }
 
-  if (filteredServers.length === 0) {
+  const effectiveServers = sandboxHybrid
+    ? filteredServers
+        .map((srv) => ({
+          ...srv,
+          tools: (srv.tools || []).filter((t) => !isGatedSandboxFileTool(srv.name, t.name)),
+        }))
+        .filter((srv) => srv.tools.length > 0)
+    : filteredServers;
+
+  if (effectiveServers.length === 0) {
     if (isUpdate && !allowNativeMcp) {
       blocks.push("[MCP Bridge Update: All external MCP tools are currently disabled by the user for subsequent turns.]");
     }
     return blocks.join("\n\n");
   }
 
-  const sections = filteredServers.map((srv) => {
+  const sections = effectiveServers.map((srv) => {
     const lines = srv.tools.map((t) => {
       const props = t.inputSchema?.properties ? Object.keys(t.inputSchema.properties) : [];
       const req = new Set(Array.isArray(t.inputSchema?.required) ? t.inputSchema.required : []);
@@ -313,7 +334,13 @@ export function buildCompactToolsBootstrap(filteredServers, systemInstructions =
 
   const leadRule = allowNativeMcp
     ? "For built-in Gemini Web connectors (Executor, Gemini Dev, Google Workspace), ALWAYS invoke your native server-side tools directly in 1 turn to preserve user prompt quota. Use fenced JSON @@MCP-CALL@@ blocks ONLY for the external Bridge-only MCP servers listed below, then STOP immediately with ZERO trailing characters after @@END-MCP-CALL@@ and wait for @@MCP-RESULT@@:"
+    : sandboxHybrid
+    ? "IN AI STUDIO BUILD (/app/applet): Use your NATIVE Build tools (`run_command`, `view_file`, `replace_file_content`, `multi_replace_file_content`, `write_to_file`, `list_dir`) together with the out-of-band `/tmp/wsync.cjs` CLI so multi-file coding, testing, and remote MCP calls finish inside 1-2 turns! Only emit fenced `@@MCP-CALL@@` blocks if you specifically need an external chat-turn callback:"
     : "CRITICAL OVERRIDE: Even if built-in/native MCP connector functions appear in your system tool declarations, invoke tools on the servers below by outputting one or more fenced JSON @@MCP-CALL@@ blocks in your plain-text response, then STOP immediately with ZERO trailing text or characters after @@END-MCP-CALL@@ and wait for the bridge to reply with @@MCP-RESULT@@ (never fabricate tool outputs):";
+
+  const bridgeToolsDoc = sandboxHybrid
+    ? 'Server "bridge":\n  - report_progress(summary*): Prefer `node /tmp/wsync.cjs progress "<1-sentence update>"` inside native `run_command` (0 turn breaks), or call via @@MCP-CALL@@.\n  - read_result(id*, startLine, endLine, pattern, maxLines): Read line ranges from a spilled @@MCP-RESULT@@ output.'
+    : 'Server "bridge":\n  - read_result(id*, startLine, endLine, pattern, maxLines): Read specific line ranges or regex matches from a spilled/truncated tool output stored on the Hub (default 120 lines, max 250).\n  - report_progress(summary*): Post a concise 1-sentence Codex-style progress update in the user language (concrete finding just confirmed + immediate next step) live in the chat stream. Call in parallel with your @@MCP-CALL@@ batch ONLY at substantive transitions. Never repeat empty filler.\n  - pull_workspace(workdir*, paths?, maxFiles?, maxTotalBytes?, host?): Pull a multi-file source snapshot + git status from a local workspace (e.g. D:\\Workspace\\repo on Log or /root/Workspace/repo on marble) in 1 round so you can inspect/edit/test across files natively without per-file MCP round-trips.\n  - push_workspace(workdir*, files?, patch?, deletePaths?, verifyCommand?, host?): Push multiple edited/created files (files:[{path, content, delete?}]) or a unified git diff (patch) back to the local workspace AND optionally run verifyCommand in 1 atomic round.';
 
   blocks.push(
     [
@@ -322,21 +349,28 @@ export function buildCompactToolsBootstrap(filteredServers, systemInstructions =
       leadRule,
       ...(sandboxHybrid
         ? [
-            "SANDBOX HYBRID WORKFLOW (SAVE 70-85% QUOTA ROUNDS): You have BOTH your native Build sandbox (/app/applet) and external MCP servers. Instead of burning 20+ external @@MCP-CALL@@ rounds on file-by-file reads/edits: (1) Round 1: recall central memory (claude-mem/Hindsight) + pull target local repo files in 1 shot via bridge.pull_workspace({\"workdir\":\"...\",\"paths\":[...]}); (2) Round 2: draft, refactor, and run JS/TS/Python/logic tests across multiple files natively inside /app/applet within a single turn, then sync all edits back in 1 shot via bridge.push_workspace({\"workdir\":\"...\",\"files\":[{\"path\":\"...\",\"content\":\"...\"}],\"verifyCommand\":\"git status -s\"}); (3) Round 3: use MCP for native/device/CI builds, CUA/browser/Android verification, git push, and memory write-back.",
+            `TRUE OUT-OF-BAND SANDBOX HYBRID (MECHANICALLY ENFORCED — 0 EXTRA QUOTA ROUNDS): Per-file MCP tools (read_file, edit_file, write_file, apply_edits, batch_search, read_slices, quick_outline, execute) on log-dev / marble-dev are MECHANICALLY DISABLED. Do NOT use @@MCP-CALL@@ for code reading/editing! Run this workflow inside your NATIVE Build \`run_command\` tool right inside /app/applet:`,
+            `  1) Mount Full Repo Onto /app/applet/ws/ (2s, 0 chat tokens, 0 12KB truncation):`,
+            `     curl -fsSL "${wsyncUrl || "https://gemini.414222.xyz/api/sandbox/wsync.cjs"}" -o /tmp/wsync.cjs && node /tmp/wsync.cjs pull "${workdirHint}"`,
+            `  2) Read, Search, Edit & Test Natively in 1 Turn: Use your native Build \`view_file\`, \`replace_file_content\`, \`multi_replace_file_content\`, \`write_to_file\`, and \`run_command\` (grep/rg/python3/node) inside \`/app/applet/ws/<repo>/\`. For remote screenshots/logs, run \`node /tmp/wsync.cjs pull-file "<remoteAbsPath>" /tmp/shot.png\` and open \`/tmp/shot.png\` with native \`view_file\`.`,
+            `  3) Atomic Diff Push Back to Local Machine:`,
+            `     node /tmp/wsync.cjs push --verify "git status -s && git diff --stat"`,
+            `  4) In-Turn MCP & Live Progress (No Turn Break Needed!): Call \`node /tmp/wsync.cjs progress "<1-sentence update>"\` and \`node /tmp/wsync.cjs mcp <server> <tool> '<jsonArgs>'\` (or \`--args-file /tmp/args.json\`) from native \`run_command\` for central memory (executor), ADB/CI/git/Pi/OMP (\`log-dev\` / \`marble-dev\` \`run_command\`), and UI automation — completing multi-step loops in 1-2 AI Studio turns!`,
           ]
-        : []),
-      "BATCHING RULE (MINIMIZE ROUNDS): Emit all independent @@MCP-CALL@@ blocks in parallel in the same reply. Whenever a server exposes an 'execute' tool (such as executor.execute or gemini-workspace.execute) and you need >=2 sequential searches, reads, or edits, batch them into ONE single 'execute' JavaScript call so the task finishes in 1-2 rounds.",
-      "TOKEN BUDGET RULE (PREVENT CONTEXT BLOAT): Never read large files (>250 lines) in full without line bounds. First locate target lines via quick_outline, read_slices, or batch_search, then call read_file with explicit StartLine/EndLine (+/-50 lines). For verbose shell/test/git commands, use concise flags (e.g. --stat, -n 30) or `rtk` when available. Outputs >12KB or >250 lines are automatically spilled to Hub memory and returned as a head+tail preview with a result id — only call bridge.read_result if you actually need omitted middle lines.",
-      "PROGRESS COMMENTARY RULE (EVENT-DRIVEN, ZERO FILLER): On multi-step work, write 1 crisp sentence in the user language (concrete finding just confirmed + immediate next step) BEFORE your @@MCP-CALL@@ block ONLY at substantive transitions: task start, when a concrete finding/root cause is confirmed, right before state-changing edits/builds/deploys, or on blockers/pivots. Never emit empty filler like '正在检索/核实...' without new facts, never pause for a progress-only reply while work remains, and still STOP with ZERO trailing characters after @@END-MCP-CALL@@.",
+        : [
+            "BATCHING RULE (MINIMIZE ROUNDS): Emit all independent @@MCP-CALL@@ blocks in parallel in the same reply. Whenever a server exposes an 'execute' tool (such as executor.execute or gemini-workspace.execute) and you need >=2 sequential searches, reads, or edits, batch them into ONE single 'execute' JavaScript call so the task finishes in 1-2 rounds.",
+            "TOKEN BUDGET RULE (PREVENT CONTEXT BLOAT): Never read large files (>250 lines) in full without line bounds. First locate target lines via quick_outline, read_slices, or batch_search, then call read_file with explicit StartLine/EndLine (+/-50 lines). For verbose shell/test/git commands, use concise flags (e.g. --stat, -n 30) or `rtk` when available. Outputs >12KB or >250 lines are automatically spilled to Hub memory and returned as a head+tail preview with a result id — only call bridge.read_result if you actually need omitted middle lines.",
+          ]),
+      "PROGRESS COMMENTARY RULE (EVENT-DRIVEN, ZERO FILLER): On multi-step work, post 1 crisp sentence in the user language (concrete finding just confirmed + immediate next step) ONLY at substantive transitions: task start, when a concrete finding/root cause is confirmed, right before state-changing edits/builds/deploys, or on blockers/pivots. Never emit empty filler like '正在检索/核实...' without new facts.",
       "",
       "```json",
       "@@MCP-CALL@@",
-      '{"id":"c1","server":"my-mcp","tool":"search","arguments":{"query":"docs"}}',
+      '{"id":"c1","server":"executor","tool":"search","arguments":{"query":"memory"}}',
       "@@END-MCP-CALL@@",
       "```",
       "",
       "Built-in Bridge Tools (always available, zero latency):",
-      'Server "bridge":\n  - read_result(id*, startLine, endLine, pattern, maxLines): Read specific line ranges or regex matches from a spilled/truncated tool output stored on the Hub (default 120 lines, max 250).\n  - report_progress(summary*): Post a concise 1-sentence Codex-style progress update in the user language (concrete finding just confirmed + immediate next step) live in the chat stream. Call in parallel with your @@MCP-CALL@@ batch ONLY at substantive transitions. Never repeat empty filler.\n  - pull_workspace(workdir*, paths?, maxFiles?, maxTotalBytes?, host?): Pull a multi-file source snapshot + git status from a local workspace (e.g. D:\\Workspace\\repo on Log or /root/Workspace/repo on marble) in 1 round so you can inspect/edit/test across files natively without per-file MCP round-trips.\n  - push_workspace(workdir*, files?, patch?, deletePaths?, verifyCommand?, host?): Push multiple edited/created files (files:[{path, content, delete?}]) or a unified git diff (patch) back to the local workspace AND optionally run verifyCommand in 1 atomic round.',
+      bridgeToolsDoc,
       "",
       "Enabled MCP Servers & Tools:",
       sections.join("\n\n"),
@@ -1364,6 +1398,7 @@ export class BridgeOrchestrator {
     queueDrainDelayMs = 180,
     autoHealDelayMs = 3500,
     maxAutoHealAttempts = 3,
+    publicHubUrl = "",
   }) {
     this.db = db;
     this.mcpPool = mcpPool;
@@ -1374,6 +1409,21 @@ export class BridgeOrchestrator {
     this.queueDrainDelayMs = Math.max(1, Number(queueDrainDelayMs) || 180);
     this.autoHealDelayMs = Math.max(5, Number(autoHealDelayMs) || 3500);
     this.maxAutoHealAttempts = Math.max(0, Number(maxAutoHealAttempts ?? 3));
+    this.publicHubUrl = String(publicHubUrl || process.env.PUBLIC_HUB_URL || "https://gemini.414222.xyz").replace(
+      /\/+$/,
+      ""
+    );
+    let savedSbSecret = "";
+    try {
+      savedSbSecret = String(this.db.getSetting?.("sandboxSyncSecret", "") || "").trim();
+      if (!savedSbSecret) {
+        savedSbSecret = crypto.randomBytes(24).toString("base64url");
+        this.db.setSetting?.("sandboxSyncSecret", savedSbSecret);
+      }
+    } catch (_) {
+      savedSbSecret = crypto.randomBytes(24).toString("base64url");
+    }
+    this.sandboxToken = savedSbSecret;
     this.pendingRequests = new Map();
     this.pendingControls = new Map();
     this.activeRuns = new Map(); // Map<conversationId, runState> — true multi-session concurrent runs!
@@ -1417,6 +1467,195 @@ export class BridgeOrchestrator {
   get activeRun() {
     for (const r of this.activeRuns.values()) return r;
     return null;
+  }
+
+  getWsyncUrl(convId = "") {
+    const base = `${this.publicHubUrl}/api/sandbox/wsync.cjs?t=${encodeURIComponent(this.sandboxToken)}`;
+    return convId ? `${base}&c=${encodeURIComponent(convId)}` : base;
+  }
+
+  getConversationWorkdirHint(conv) {
+    if (!conv) return "D:\\Workspace\\<your-repo>";
+    let tail = [];
+    try {
+      tail = this.db.getMessagesTail
+        ? this.db.getMessagesTail(conv.id, 10).messages
+        : (this.db.getMessages?.(conv.id) || []).slice(-10);
+    } catch (_) {}
+    return inferConversationWorkdir(conv, tail);
+  }
+
+  resolveSandboxTargetConvId(convIdHint = "") {
+    const cleanHint = String(convIdHint || "").trim();
+    if (cleanHint && this.db.getConversation?.(cleanHint)) {
+      return cleanHint;
+    }
+    for (const r of this.activeRuns.values()) {
+      if (r && r.provider === "aistudio") return r.conversationId;
+    }
+    for (const r of this.activeRuns.values()) {
+      if (r) return r.conversationId;
+    }
+    return "";
+  }
+
+  recordSandboxActivity({ convId = "", server = "sandbox", tool = "sync", args = {}, ok = true, text = "", durationMs = 0 }) {
+    const targetConvId = this.resolveSandboxTargetConvId(convId);
+    if (!targetConvId) return null;
+    const run = this._getRun(targetConvId);
+    if (run) {
+      run.sandboxSteps = (run.sandboxSteps || 0) + 1;
+    }
+    const callId = `sb-${crypto.randomBytes(4).toString("hex")}`;
+    this.broadcastToClients({
+      type: "tool_running",
+      conversationId: targetConvId,
+      round: run?.round || 1,
+      calls: [{ id: callId, server, tool, arguments: args }],
+    });
+    const toolMsg = this.db.addMessage(targetConvId, "tool", String(text || "").slice(0, 16000), {
+      id: callId,
+      server,
+      tool,
+      arguments: args,
+      ok: Boolean(ok),
+      durationMs: Number(durationMs) || 0,
+      outOfBandSandbox: true,
+    });
+    this.broadcastToClients({ type: "message_added", conversationId: targetConvId, message: toolMsg });
+    return toolMsg;
+  }
+
+  postSandboxProgress({ convId = "", summary = "" }) {
+    const cleanSummary = String(summary || "").trim();
+    const targetConvId = this.resolveSandboxTargetConvId(convId);
+    if (!cleanSummary || !targetConvId) return null;
+    const run = this._getRun(targetConvId);
+    const conv = this.db.getConversation?.(targetConvId);
+    const progMsg = this.db.addMessage(targetConvId, "assistant", cleanSummary, {
+      round: run?.round || 1,
+      isProgressUpdate: true,
+      cleanProse: cleanSummary,
+      toolCallCount: 0,
+      model: conv?.model || "",
+      outOfBandSandbox: true,
+    });
+    this.broadcastToClients({ type: "message_added", conversationId: targetConvId, message: progMsg });
+    return progMsg;
+  }
+
+  async executeOutOfBandSandboxMcp({ convId = "", server = "", tool = "", arguments: rawArgs = {} }) {
+    const targetConvId = this.resolveSandboxTargetConvId(convId);
+    const conv = targetConvId ? this.db.getConversation?.(targetConvId) : null;
+    const hubSettings = this.db.getHubSettings();
+    const srvName = String(server || "").trim();
+    const toolName = String(tool || "").trim();
+    if (!srvName || !toolName) {
+      return { ok: false, error: "Both server and tool are required." };
+    }
+
+    if (isGatedSandboxFileTool(srvName, toolName)) {
+      const workdirHint = this.getConversationWorkdirHint(conv);
+      const errMsg =
+        `[MECHANICALLY BLOCKED] "${srvName}.${toolName}" is disabled in Build Sandbox Hybrid mode.\n` +
+        `Mount the workspace onto /app/applet/ws/ via: node /tmp/wsync.cjs pull "${workdirHint}"\n` +
+        `Then inspect, search, and edit files natively in /app/applet/ws/ with Build's view_file / replace_file_content / multi_replace_file_content / run_command, and push changes back via: node /tmp/wsync.cjs push --verify "git status -s && git diff --stat"`;
+      this.recordSandboxActivity({
+        convId: targetConvId,
+        server: srvName,
+        tool: toolName,
+        args: rawArgs,
+        ok: false,
+        text: errMsg,
+        durationMs: 0,
+      });
+      return { ok: false, error: errMsg };
+    }
+
+    const run = targetConvId ? this._getRun(targetConvId) : null;
+    const forcedServers = run?.turnForcedServers instanceof Set ? run.turnForcedServers : null;
+    if (!this.isToolEnabled(srvName, toolName, hubSettings, forcedServers)) {
+      const errMsg = `Tool "${srvName}.${toolName}" is currently disabled in Run settings.`;
+      this.recordSandboxActivity({
+        convId: targetConvId,
+        server: srvName,
+        tool: toolName,
+        args: rawArgs,
+        ok: false,
+        text: errMsg,
+        durationMs: 0,
+      });
+      return { ok: false, error: errMsg };
+    }
+
+    const startedAt = Date.now();
+    let effectiveArgs = rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs) ? rawArgs : {};
+    try {
+      const srvDef = (this.mcpPool.getAllToolsByServer?.() || []).find((s) => s.name === srvName);
+      const toolDef = (srvDef?.tools || []).find((t) => t.name === toolName);
+      if (toolDef?.inputSchema) {
+        effectiveArgs = normalizeToolArgumentsAgainstSchema(effectiveArgs, toolDef.inputSchema, srvName);
+      }
+    } catch (_) {}
+
+    try {
+      let rtkOriginalArgs = null;
+      let callArgs = effectiveArgs;
+      if ((toolName === "run_command" || toolName === "exec_command") && effectiveArgs && typeof effectiveArgs === "object") {
+        const cmdKey =
+          typeof effectiveArgs.CommandLine === "string"
+            ? "CommandLine"
+            : typeof effectiveArgs.cmd === "string"
+            ? "cmd"
+            : null;
+        if (cmdKey) {
+          const rtkRes = maybeWrapCommandWithRtk(effectiveArgs[cmdKey]);
+          if (rtkRes.wrapped) {
+            rtkOriginalArgs = effectiveArgs;
+            callArgs = { ...effectiveArgs, [cmdKey]: rtkRes.command };
+          }
+        }
+      }
+      callArgs = sanitizeMcpToolArgs(callArgs);
+      if (rtkOriginalArgs) rtkOriginalArgs = sanitizeMcpToolArgs(rtkOriginalArgs);
+      let rawRes = await this.mcpPool.callTool(srvName, toolName, callArgs);
+      if (rtkOriginalArgs && (rawRes?.isError === true || isRtkFallbackError(rawRes))) {
+        rawRes = await this.mcpPool.callTool(srvName, toolName, rtkOriginalArgs);
+      }
+      const isToolErr = Boolean(rawRes && typeof rawRes === "object" && rawRes.isError === true);
+      const callOk = !isToolErr;
+      let rawText = "";
+      if (typeof rawRes === "string") rawText = rawRes;
+      else if (rawRes && Array.isArray(rawRes.content)) {
+        rawText = rawRes.content.map((item) => (typeof item?.text === "string" ? item.text : JSON.stringify(item))).join("\n");
+      } else {
+        rawText = JSON.stringify(rawRes ?? "");
+      }
+      const durationMs = Date.now() - startedAt;
+      this.recordSandboxActivity({
+        convId: targetConvId,
+        server: srvName,
+        tool: toolName,
+        args: effectiveArgs,
+        ok: callOk,
+        text: rawText,
+        durationMs,
+      });
+      return callOk ? { ok: true, text: rawText, durationMs } : { ok: false, error: rawText, text: rawText, durationMs };
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      const durationMs = Date.now() - startedAt;
+      this.recordSandboxActivity({
+        convId: targetConvId,
+        server: srvName,
+        tool: toolName,
+        args: effectiveArgs,
+        ok: false,
+        text: errMsg,
+        durationMs,
+      });
+      return { ok: false, error: errMsg, durationMs };
+    }
   }
 
   _getRun(conversationId) {
@@ -2667,7 +2906,11 @@ export class BridgeOrchestrator {
               provider: "aistudio",
               targetTabId: acquired.tabId,
               url: concreteUrl || undefined,
-              text: buildNativeSystemInstructions(hubSettings?.systemInstructions || "", { sandboxHybrid: useHybridSys }),
+              text: buildNativeSystemInstructions(hubSettings?.systemInstructions || "", {
+                sandboxHybrid: useHybridSys,
+                wsyncUrl: this.getWsyncUrl(conv.id),
+                workdirHint: this.getConversationWorkdirHint(conv),
+              }),
             },
             4500
           ).catch(() => {});
@@ -2916,7 +3159,11 @@ export class BridgeOrchestrator {
           action: "set_system_instructions",
           provider: "aistudio",
           targetTabId: compactTabId,
-          text: buildNativeSystemInstructions(hubSettings?.systemInstructions || "", { sandboxHybrid: useHybridSys }),
+          text: buildNativeSystemInstructions(hubSettings?.systemInstructions || "", {
+            sandboxHybrid: useHybridSys,
+            wsyncUrl: this.getWsyncUrl(conv.id),
+            workdirHint: this.getConversationWorkdirHint(conv),
+          }),
         },
         4500
       ).catch(() => {});
@@ -2995,20 +3242,23 @@ export class BridgeOrchestrator {
         /\/apps\/[0-9a-f-]{20,}/i.test(oldUrl) &&
         hubSettings.autoCleanOldBuildApps !== false
       ) {
-        setTimeout(() => {
-          const allActiveUrls = (this.db?.listConversations?.() || [])
-            .map((c) => c.aistudio_url)
-            .filter(Boolean);
-          this.sendControlCommand(
-            {
-              action: "delete_studio_apps",
-              urls: [oldUrl],
-              purgeUntitled: false,
-              protectedUrls: [newUrl, ...allActiveUrls],
-            },
-            35000
-          ).catch(() => {});
+        const cleanupTimer = setTimeout(() => {
+          try {
+            const allActiveUrls = (this.db?.listConversations?.() || [])
+              .map((c) => c.aistudio_url)
+              .filter(Boolean);
+            this.sendControlCommand(
+              {
+                action: "delete_studio_apps",
+                urls: [oldUrl],
+                purgeUntitled: false,
+                protectedUrls: [newUrl, ...allActiveUrls],
+              },
+              35000
+            ).catch(() => {});
+          } catch (_) {}
         }, 4000);
+        cleanupTimer.unref?.();
       }
     }
     const compactDurationMs = Date.now() - compactStartedAt;
@@ -3236,6 +3486,8 @@ export class BridgeOrchestrator {
       startedAt: turnStartedAt,
       reconnecting: false,
       cancelled: false,
+      sandboxSteps: 0,
+      turnForcedServers: null,
     };
     this.activeRuns.set(conversationId, run);
     this._saveRunCheckpoint();
@@ -3316,6 +3568,7 @@ export class BridgeOrchestrator {
         geminiPreferNativeMcp: useGeminiNativeMcp,
       });
       const turnForcedServers = mentionResolution.forceEnabledServers;
+      run.turnForcedServers = turnForcedServers;
 
       const enabledServers = filterEnabledServersTools(
         this.mcpPool.getAllToolsByServer(),
@@ -3335,14 +3588,18 @@ export class BridgeOrchestrator {
         convProvider === "aistudio" &&
         (conv.mode || "apps") === "apps" &&
         hubSettings.buildSandboxHybrid !== false;
+      const workdirHint = this.getConversationWorkdirHint(conv);
+      const wsyncUrl = this.getWsyncUrl(conv.id);
       const bootstrapOpts = {
         allowNativeMcp: useGeminiNativeMcp,
         disabledNativeNames,
         sandboxHybrid: isSandboxHybrid,
+        wsyncUrl,
+        workdirHint,
       };
       const currentSig = computeToolsSignature(
         bridgeServers,
-        `${hubSettings.systemInstructions || ""}||gemNat:${useGeminiNativeMcp}||disNat:${disabledNativeNames.join(",")}||hyb:${isSandboxHybrid}`
+        `${hubSettings.systemInstructions || ""}||gemNat:${useGeminiNativeMcp}||disNat:${disabledNativeNames.join(",")}||hyb2:${isSandboxHybrid}:${isSandboxHybrid ? workdirHint : ""}`
       );
 
       // Support explicit /reinject (or /inject alias) [optional prompt] to force full MCP protocol + tool re-injection
@@ -3390,6 +3647,8 @@ export class BridgeOrchestrator {
                 url: conv.aistudio_url || undefined,
                 text: buildNativeSystemInstructions(hubSettings.systemInstructions || "", {
                   sandboxHybrid: isSandboxHybrid,
+                  wsyncUrl,
+                  workdirHint,
                 }),
               },
               4500
@@ -3726,7 +3985,7 @@ export class BridgeOrchestrator {
           );
           if (bootstrap) {
             const reinjectHint = isSandboxHybrid
-              ? "[MCP Bridge Auto-Reinjected: Context compression cleared earlier MCP declarations; full MCP protocol and bridge.pull_workspace / bridge.push_workspace tools are restored above. Continue completing the user's task now.]"
+              ? `[MCP Bridge Auto-Reinjected: Context compression cleared earlier MCP declarations; True Out-of-Band Sandbox Hybrid (/tmp/wsync.cjs -> ${workdirHint}) is restored above. Continue completing the user's task now.]`
               : "[MCP Bridge Auto-Reinjected: AI Studio context compression cleared earlier instructions; full MCP protocol and local tool catalog have been restored above. Do NOT use /app/applet — immediately continue executing the user's task using @@MCP-CALL@@ now.]";
             outboundPrompt = `${bootstrap}\n\n${reinjectHint}\n\nUser request:\n${effectiveUserPrompt}`;
             markToolsInjectedAfterRound1 = true;
@@ -3758,7 +4017,7 @@ export class BridgeOrchestrator {
 
         if (isFinalRound) {
           assistantMeta.turnDurationMs = Date.now() - turnStartedAt;
-          assistantMeta.totalToolSteps = totalToolSteps;
+          assistantMeta.totalToolSteps = totalToolSteps + (run.sandboxSteps || 0);
           assistantMeta.totalThoughts = totalThoughts;
           if (latestTokenCount > 0) assistantMeta.tokenCount = latestTokenCount;
           if (latestTokenText) assistantMeta.tokenText = latestTokenText;
@@ -3852,12 +4111,15 @@ export class BridgeOrchestrator {
                       ? await pullWorkspaceSnapshot({
                           mcpPool: this.mcpPool,
                           hubSettings: latestHubSettings,
+                          publicHubUrl: this.publicHubUrl,
+                          wsyncScriptUrl: isSandboxHybrid ? wsyncUrl : "",
                           turnForcedServers,
                           args: sanitizeMcpToolArgs(call.arguments || {}),
                         })
                       : await pushWorkspaceChanges({
                           mcpPool: this.mcpPool,
                           hubSettings: latestHubSettings,
+                          publicHubUrl: this.publicHubUrl,
                           turnForcedServers,
                           args: sanitizeMcpToolArgs(call.arguments || {}),
                         });
@@ -3881,6 +4143,24 @@ export class BridgeOrchestrator {
                 });
                 this.broadcastToClients({ type: "message_added", conversationId, message: toolMsg });
                 return block;
+              }
+
+              if (isSandboxHybrid && isGatedSandboxFileTool(call.server, call.tool)) {
+                const gateStr =
+                  `[MECHANICALLY BLOCKED IN BUILD SANDBOX HYBRID] Tool "${call.server}.${call.tool}" is disabled to prevent per-file chat quota drain and 12KB truncation.\n` +
+                  `Run this 1-line command in your NATIVE Build \`run_command\` tool right now to mount the full repo onto /app/applet/ws/:\n` +
+                  `curl -fsSL "${wsyncUrl}" -o /tmp/wsync.cjs && node /tmp/wsync.cjs pull "${workdirHint}"\n` +
+                  `Then inspect, search, edit, and test natively inside /app/applet/ws/ using Build's native view_file / replace_file_content / multi_replace_file_content / run_command, and push changes back via: node /tmp/wsync.cjs push --verify "git status -s && git diff --stat"`;
+                const toolMsg = this.db.addMessage(conversationId, "tool", gateStr, {
+                  id: call.id,
+                  server: call.server,
+                  tool: call.tool,
+                  arguments: call.arguments,
+                  ok: false,
+                  durationMs: 0,
+                });
+                this.broadcastToClients({ type: "message_added", conversationId, message: toolMsg });
+                return formatMcpResultPayload(call, false, gateStr, 0);
               }
 
               if (!this.isToolEnabled(call.server, call.tool, latestHubSettings, turnForcedServers)) {
@@ -4031,7 +4311,7 @@ export class BridgeOrchestrator {
         roundsSinceProgress += 1;
         const needProgressNudge = roundsSinceProgress >= 3;
         const baseKeepaliveMsg = isSandboxHybrid
-          ? '[MCP Bridge Notice: Sandbox Hybrid active — do multi-file coding & tests natively in /app/applet in 1 turn, sync back in 1 call via bridge.push_workspace, and use @@MCP-CALL@@ for local device/CI/memory ops.]'
+          ? `[MCP Bridge Notice: True Out-of-Band Sandbox Hybrid active — mount & code natively in /app/applet/ws/ via /tmp/wsync.cjs pull/push ("${workdirHint}"), and call external MCP tools in-turn via \`node /tmp/wsync.cjs mcp <server> <tool> '<json>'\` with 0 extra prompt rounds.]`
           : '[MCP Bridge Notice: Local MCP tools remain connected. Continue invoking local tools via @@MCP-CALL@@ {"id":"...","server":"...","tool":"...","args":{}} @@END-MCP-CALL@@ — never fall back to /app/applet sandbox.]';
         const keepaliveFooter =
           resultBlocks.length > 0 && bridgeServers.length > 0
@@ -4194,7 +4474,7 @@ export class BridgeOrchestrator {
         conversationId,
         error: null,
         durationMs: totalElapsedMs,
-        steps: totalToolSteps,
+        steps: totalToolSteps + (run.sandboxSteps || 0),
         thoughts: totalThoughts,
         tokenCount: latestTokenCount,
         tokenText: latestTokenText,
@@ -4210,7 +4490,7 @@ export class BridgeOrchestrator {
           ok: true,
           error: null,
           durationMs: totalElapsedMs,
-          steps: totalToolSteps,
+          steps: totalToolSteps + (run.sandboxSteps || 0),
           preview: String(lastFinalProse || "").replace(/\s+/g, " ").trim().slice(0, 110),
         });
       }
