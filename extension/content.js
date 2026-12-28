@@ -2371,12 +2371,15 @@
     }).length;
   }
 
-  function detectStudioErrorBannerText() {
+  function detectStudioErrorBannerText(runRef = null) {
+    const preAlerts = runRef?.preExistingAlerts || null;
+    const preChatChildren = runRef?.preExistingChatChildren || null;
     const nodes = document.querySelectorAll(
       "mat-snack-bar-container, simple-snack-bar, .mat-mdc-snack-bar-label, [role='alert'], mat-dialog-container"
     );
     for (const el of nodes) {
       if (!isVisible(el)) continue;
+      if (preAlerts && el.tagName?.toLowerCase() !== "mat-dialog-container" && preAlerts.has(el)) continue;
       if (el.closest(".bubble, [data-turn-role]")) continue;
       const txt = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
       if (!txt) continue;
@@ -2389,13 +2392,16 @@
         return txt.slice(0, 280);
       }
     }
-    // Inspect the tail of AI Studio Build chat where Quota limits / Link an API key errors render inline (strip .bubble.user first!)
+    // Inspect ONLY newly inserted children in AI Studio Build chat (never re-trigger on historical error cards from yesterday/prior turns!)
     try {
       const chat = document.querySelector("ms-code-assistant-chat");
       if (chat) {
         const tc = chat.querySelector(".turn-container") || chat;
-        const tailEls = Array.from(tc.children).slice(-3).reverse();
-        for (const el of tailEls) {
+        const rawChildren = Array.from(tc.children);
+        const candidateEls = preChatChildren
+          ? rawChildren.filter((el) => !preChatChildren.has(el)).reverse()
+          : rawChildren.slice(-1);
+        for (const el of candidateEls) {
           if (!isVisible(el)) continue;
           const clone = el.cloneNode(true);
           clone.querySelectorAll?.(".bubble.user, [data-turn-role='user'], .user-bubble")?.forEach((n) => n.remove());
@@ -2405,7 +2411,6 @@
             /(?:Link an API key to continue[\s\S]{0,220}|You[’']ve reached your [^.!?\n]{0,160}limit[^.!?\n]{0,160}(?:\(resets in [^)]+\))?|Quota limits exceeded[^.!?\n]{0,180})/i
           );
           if (m) return m[0].replace(/\s+/g, " ").trim().slice(0, 280);
-          // Only check the very last model turn/card so an older recovered quota warning further up is never re-triggered
           break;
         }
       }
@@ -2413,9 +2418,9 @@
     return "";
   }
 
-  function diagnoseExactStudioBlocker(mode, elapsedMs, userTurnAccepted) {
+  function diagnoseExactStudioBlocker(mode, elapsedMs, userTurnAccepted, runRef = null) {
     const curModel = detectCurrentModel(mode) || "当前模型";
-    const banner = detectStudioErrorBannerText();
+    const banner = detectStudioErrorBannerText(runRef);
     if (banner) {
       if (/reached your .* limit|quota|rate[- ]?limit|resets in/i.test(banner)) {
         return `Google AI Ultra 配额已达上限（${curModel}）：${banner}`;
@@ -9385,6 +9390,16 @@
       baselineTurns = new WeakSet(initialTurns);
       baselineCount = initialTurns.length;
       baselineUserCount = getUserTurnCount(initialMode);
+      try {
+        const preChatEl = document.querySelector("ms-code-assistant-chat");
+        const preTc = preChatEl ? preChatEl.querySelector(".turn-container") || preChatEl : null;
+        runState.preExistingChatChildren = new WeakSet(preTc ? Array.from(preTc.children) : []);
+        runState.preExistingAlerts = new WeakSet(
+          Array.from(
+            document.querySelectorAll("mat-snack-bar-container, simple-snack-bar, .mat-mdc-snack-bar-label, [role='alert']")
+          )
+        );
+      } catch (_) {}
 
       const runOpenedAt = Date.now();
       document.documentElement?.removeAttribute("data-bridge-rpc-error");
@@ -9826,7 +9841,7 @@
       }
 
       if (!runState.sawActivity && elapsed >= 2500) {
-        const bannerErr = detectStudioErrorBannerText();
+        const bannerErr = detectStudioErrorBannerText(runState);
         if (bannerErr) {
           clearInterval(runState.timer);
           if (activeRun === runState) activeRun = null;
@@ -9872,7 +9887,7 @@
       if (!runState.sawActivity && elapsed > preGenTimeoutMs) {
         clearInterval(runState.timer);
         if (activeRun === runState) activeRun = null;
-        const exactReason = diagnoseExactStudioBlocker(mode, elapsed, Boolean(runState.userTurnAccepted));
+        const exactReason = diagnoseExactStudioBlocker(mode, elapsed, Boolean(runState.userTurnAccepted), runState);
         const errPayload = {
           type: "turn_error",
           requestId,

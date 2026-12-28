@@ -2131,6 +2131,9 @@ async function handleControlCommand(msg) {
 
       const readyState = await navigateTabAndWaitReady(targetUrl, prov, 42000, chosenTabId);
       const finalTabId = readyState?.tabId || chosenTabId;
+      if (finalTabId && tabStates.has(finalTabId)) {
+        tabStates.get(finalTabId).lastUsedAt = Date.now();
+      }
       sendToHub({
         type: "control_result",
         requestId,
@@ -2141,6 +2144,23 @@ async function handleControlCommand(msg) {
         ready: Boolean(readyState?.ready),
         state: buildStatusPayload("bridge_status"),
       });
+      return;
+    }
+
+    if (action === "release_worker_tab") {
+      const targetTabId = typeof msg.tabId === "number" ? msg.tabId : null;
+      const prov = msg.provider === "gemini" ? "gemini" : "aistudio";
+      let closed = false;
+      if (targetTabId && !activeTurnsByTab.has(targetTabId) && settings.pinnedTabId !== targetTabId) {
+        const provMatches = prov === "gemini" ? GEMINI_MATCHES : [STUDIO_MATCH];
+        const openTabs = await chrome.tabs.query({ url: provMatches }).catch(() => []);
+        if (openTabs.length > 1 && dedicatedTabIds[prov] !== targetTabId) {
+          tabStates.delete(targetTabId);
+          await chrome.tabs.remove(targetTabId).catch(() => {});
+          closed = true;
+        }
+      }
+      sendToHub({ type: "control_result", requestId, ok: true, closed });
       return;
     }
 
@@ -3247,10 +3267,45 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   }
 });
 
+async function pruneExtraIdleWorkerTabs(idleMaxMs = 90000) {
+  const now = Date.now();
+  for (const prov of ["aistudio", "gemini"]) {
+    const provMatches = prov === "gemini" ? GEMINI_MATCHES : [STUDIO_MATCH];
+    const tabs = await chrome.tabs.query({ url: provMatches }).catch(() => []);
+    if (tabs.length <= 1) continue;
+
+    // Pick 1 primary warm tab to preserve (dedicatedTabIds[prov], active tab, or most recently used)
+    let keepTabId = dedicatedTabIds[prov] && tabs.some((t) => t.id === dedicatedTabIds[prov]) ? dedicatedTabIds[prov] : null;
+    if (!keepTabId) {
+      const sorted = [...tabs]
+        .filter((t) => typeof t.id === "number")
+        .sort((a, b) => {
+          const sa = tabStates.get(a.id);
+          const sb = tabStates.get(b.id);
+          return ((sb?.lastUsedAt || sb?.updatedAt || 0) - (sa?.lastUsedAt || sa?.updatedAt || 0));
+        });
+      keepTabId = sorted[0]?.id || null;
+    }
+
+    for (const tab of tabs) {
+      const tid = tab.id;
+      if (!tid || tid === keepTabId || tab.pinned || tid === settings.pinnedTabId) continue;
+      if (activeTurnsByTab.has(tid)) continue;
+      const st = tabStates.get(tid);
+      if (st?.busy) continue;
+      const lastTouch = Math.max(st?.lastUsedAt || 0, st?.updatedAt || 0);
+      if (lastTouch > 0 && now - lastTouch < idleMaxMs) continue;
+      tabStates.delete(tid);
+      await chrome.tabs.remove(tid).catch(() => {});
+    }
+  }
+}
+
 chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 0.4 });
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === KEEPALIVE_ALARM) {
     connectHub();
+    pruneExtraIdleWorkerTabs(90000).catch(() => {});
   }
 });
 

@@ -1857,6 +1857,17 @@ export class BridgeOrchestrator {
     return Array.from(this.activeRuns.values()).map((r) => this._serializeRun(r)).filter(Boolean);
   }
 
+  releaseConversationTab(conversationId, provider = "aistudio") {
+    const tabId = this.conversationTabIds.get(conversationId);
+    this.conversationTabIds.delete(conversationId);
+    if (typeof tabId !== "number") return;
+    const stillShared = Array.from(this.conversationTabIds.values()).includes(tabId);
+    const stillRunning = Array.from(this.activeRuns.values()).some((r) => r.targetTabId === tabId);
+    if (!stillShared && !stillRunning && this.getExtensionState()?.connected) {
+      this.sendControlCommand({ action: "release_worker_tab", tabId, provider }, 4000).catch(() => {});
+    }
+  }
+
   _syncRunStateToExtension() {
     try {
       this.sendToExtension?.({
