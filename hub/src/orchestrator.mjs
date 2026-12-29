@@ -1969,6 +1969,7 @@ export class BridgeOrchestrator {
     const allRuns = Array.from(this.activeRuns.values()).map((r) => ({
       conversationId: r.conversationId,
       provider: r.provider || "aistudio",
+      model: r.model || "",
       targetTabId: r.targetTabId || null,
       requestId: r.requestId || null,
       round: r.round || 1,
@@ -1979,6 +1980,7 @@ export class BridgeOrchestrator {
     this.db.setActiveRunCheckpoint({
       conversationId: primaryRun.conversationId,
       provider: primaryRun.provider || "aistudio",
+      model: primaryRun.model || "",
       targetTabId: primaryRun.targetTabId || null,
       requestId: primaryRun.requestId || null,
       round: primaryRun.round || 1,
@@ -2200,6 +2202,7 @@ export class BridgeOrchestrator {
     return {
       conversationId: run.conversationId,
       provider: run.provider || "aistudio",
+      model: conv?.model || run.model || "",
       targetTabId: typeof run.targetTabId === "number" ? run.targetTabId : null,
       aistudioUrl: conv?.aistudio_url || "",
       requestId: run.requestId,
@@ -2666,13 +2669,34 @@ export class BridgeOrchestrator {
       return;
     }
     const convProvider = cp.provider === "gemini" ? "gemini" : "aistudio";
+    if (cp.phase === "compacting") {
+      this.activeRuns.delete(conversationId);
+      this._saveRunCheckpoint();
+      try {
+        await this.compactConversation(conversationId, {
+          autoTriggered: false,
+          ...(typeof cp.targetTabId === "number" ? { targetTabId: cp.targetTabId } : {}),
+        });
+      } catch (_) {}
+      return;
+    }
     try {
       let adoptedRes = null;
       if (cp.requestId) {
         adoptedRes = await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => {
+            this.pendingRequests.delete(cp.requestId);
+            reject(new Error("Timed out reconciling interrupted run after Hub restart. Please resend."));
+          }, 18000);
           const entry = {
-            resolve,
-            reject,
+            resolve: (val) => {
+              clearTimeout(timer);
+              resolve(val);
+            },
+            reject: (err) => {
+              clearTimeout(timer);
+              reject(err);
+            },
             conversationId,
             provider: convProvider,
             targetTabId: cp.targetTabId || null,
@@ -3384,7 +3408,8 @@ export class BridgeOrchestrator {
 
     const ext = this.getExtensionState();
     const provState = ext?.providers?.[convProvider] || (ext?.provider === convProvider ? ext : null);
-    const preservedModel = String(provState?.model || conv.model || "").trim();
+    // Always prioritize the conversation's own selected model (e.g. user switched to Gemini Carbon before clicking Compact!)
+    const preservedModel = String(conv.model || provState?.model || "").trim();
     const preservedSubMode = String(provState?.subMode || "").trim();
     const desiredMode =
       convProvider === "gemini"
@@ -3406,6 +3431,7 @@ export class BridgeOrchestrator {
       .filter((r) => r && r.conversationId !== conversationId && typeof r.targetTabId === "number")
       .map((r) => r.targetTabId);
     let acquiredForCompact = false;
+    let acquiredTabModel = "";
     try {
       const acq = await this.sendControlCommand(
         {
@@ -3420,7 +3446,13 @@ export class BridgeOrchestrator {
       );
       if (acq && acq.ok && typeof acq.tabId === "number") {
         compactTabId = acq.tabId;
+        acquiredTabModel = String(acq.model || "").trim();
         this.conversationTabIds.set(conversationId, compactTabId);
+        if (compactRun) {
+          compactRun.targetTabId = compactTabId;
+          compactRun.model = preservedModel;
+        }
+        this._saveRunCheckpoint();
         acquiredForCompact = true;
       }
     } catch (_) {}
@@ -3439,7 +3471,10 @@ export class BridgeOrchestrator {
 
     const extAfter = this.getExtensionState();
     const provAfter = extAfter?.providers?.[convProvider] || extAfter;
-    if (preservedModel && (!provAfter?.model || provAfter.model !== preservedModel)) {
+    if (
+      preservedModel &&
+      (!acquiredForCompact || !acquiredTabModel || acquiredTabModel.toLowerCase() !== preservedModel.toLowerCase())
+    ) {
       await this.sendControlCommand(
         {
           action: "select_model",
@@ -3448,7 +3483,7 @@ export class BridgeOrchestrator {
           model: preservedModel,
           ...(typeof compactTabId === "number" ? { targetTabId: compactTabId } : {}),
         },
-        12000
+        14000
       ).catch(() => {});
     }
     if (preservedSubMode && provAfter?.subMode && provAfter.subMode !== preservedSubMode) {
@@ -3630,6 +3665,7 @@ export class BridgeOrchestrator {
     const run = {
       conversationId,
       provider: convProvider,
+      model: String(conv.model || "").trim(),
       targetTabId: options.targetTabId || null,
       requestId: null,
       round: 1,
@@ -3645,6 +3681,7 @@ export class BridgeOrchestrator {
       type: "run_started",
       conversationId,
       provider: convProvider,
+      model: run.model,
       startedAt,
       maxToolRounds: 1,
       phase: "compacting",
@@ -3667,8 +3704,23 @@ export class BridgeOrchestrator {
       return res;
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
+      const wasCancelled = Boolean(run.cancelled);
       this.activeRuns.delete(conversationId);
       this._saveRunCheckpoint();
+      if (!wasCancelled) {
+        const freshConv = this.db.getConversation?.(conversationId) || conv;
+        this.recordQuotaResetFromText(errMsg, convProvider, freshConv?.model || "", { allowEstimatedDaily: true });
+        const errAssistantMsg = this.db.addMessage(
+          conversationId,
+          "assistant",
+          `⚠️ **Context compaction failed**: ${errMsg}`,
+          {
+            isError: true,
+            model: freshConv?.model || "",
+          }
+        );
+        this.broadcastToClients({ type: "message_added", conversationId, message: errAssistantMsg });
+      }
       this.broadcastToClients({ type: "run_finished", conversationId, error: errMsg });
       this._drainNextQueuedRun(conversationId);
       throw err;

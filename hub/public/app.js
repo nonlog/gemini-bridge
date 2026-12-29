@@ -417,14 +417,21 @@
     const dtStr = new Date(quotaResetState.resetAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     const modelTag = quotaResetState.model ? `${quotaResetState.model} ` : "";
     const estSuffix = quotaResetState.estimated ? "（PT 00:00）" : "";
+    const activeSelectedModel = String(getActiveModel() || "").trim().toLowerCase();
+    const lockedModel = String(quotaResetState.model || "").trim().toLowerCase();
+    const switchedToOtherModel = Boolean(lockedModel && activeSelectedModel && activeSelectedModel !== lockedModel);
     toolbarQuotaBadge.hidden = false;
     toolbarQuotaBadge.textContent = `⏳ ${cdStr}`;
     toolbarQuotaBadge.title = `${modelTag}今日额度已达上限，预计 ${dtStr}${estSuffix} 重置（点击关闭提示）`;
     if (quotaCooldownBanner && quotaCooldownText) {
-      quotaCooldownBanner.hidden = false;
-      quotaCooldownText.textContent = quotaResetState.estimated
-        ? `${modelTag}今日额度已达上限 · 预计 ${dtStr}${estSuffix} 重置（剩余约 ${cdStr}）`
-        : `${modelTag}今日 Ultra 额度冷却中 · 剩余 ${cdStr}（预计 ${dtStr} 重置）`;
+      if (switchedToOtherModel) {
+        quotaCooldownBanner.hidden = true;
+      } else {
+        quotaCooldownBanner.hidden = false;
+        quotaCooldownText.textContent = quotaResetState.estimated
+          ? `${modelTag}今日额度已达上限 · 预计 ${dtStr}${estSuffix} 重置（剩余约 ${cdStr}）`
+          : `${modelTag}今日 Ultra 额度冷却中 · 剩余 ${cdStr}（预计 ${dtStr} 重置）`;
+      }
     }
     updateBrowserTabTitle();
     if (!quotaCountdownTimer) {
@@ -1955,7 +1962,13 @@
         const prev = currentModel;
         if (conv) conv.model = m;
         else extensionState.model = m;
+        if (activeRun && activeRun.conversationId === currentConvId) {
+          activeRun.model = m;
+          const liveAuthor = chatFeed?.querySelector('.turn-block[data-is-live="1"] .claude-reply-author');
+          if (liveAuthor) liveAuthor.textContent = String(m).replace(/\s*\((?:Preview|Experimental)\)\s*$/i, "");
+        }
         renderStudioChromeAndSettings();
+        renderQuotaCountdown();
         await invokeRemoteControl(
           "model",
           { action: "select_model", provider: prov, targetMode, model: m, ...(currentConvId ? { conversationId: currentConvId } : {}) },
@@ -3796,7 +3809,10 @@
     let nSteps = 0;
     let nThoughts = 0;
     let computedDurationMs = 0;
-    let turnModel = extensionState.model || "Gemini 4 Neon";
+    let turnModel =
+      (isLiveTurn ? activeRun?.model || getActiveModel() : getActiveModel()) ||
+      extensionState.model ||
+      "Gemini Neon";
     let errorBannerMsg = "";
 
     const flushStepGroup = () => {
@@ -6237,7 +6253,13 @@
     const prev = currentModel;
     if (conv) conv.model = targetModel;
     else extensionState.model = targetModel;
+    if (activeRun && activeRun.conversationId === currentConvId) {
+      activeRun.model = targetModel;
+      const liveAuthor = chatFeed?.querySelector('.turn-block[data-is-live="1"] .claude-reply-author');
+      if (liveAuthor) liveAuthor.textContent = String(targetModel).replace(/\s*\((?:Preview|Experimental)\)\s*$/i, "");
+    }
     renderStudioChromeAndSettings();
+    renderQuotaCountdown();
     await invokeRemoteControl(
       "model",
       {
