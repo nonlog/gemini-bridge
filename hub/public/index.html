@@ -35,21 +35,34 @@
       } catch (_) {}
     })();
   </script>
-  <link rel="icon" href="/icon-192.png?v=3.20.2" sizes="192x192" type="image/png" />
-  <link rel="icon" href="/icon.svg?v=3.20.2" type="image/svg+xml" />
-  <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=3.20.2" />
+  <link rel="icon" href="/icon-192.png?v=3.20.3" sizes="192x192" type="image/png" />
+  <link rel="icon" href="/icon.svg?v=3.20.3" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=3.20.3" />
   <link rel="manifest" href="/manifest.webmanifest?v=3.20.2" />
   <title>Gemini Bridge</title>
-  <link rel="stylesheet" href="/styles.css?v=3.20.2" />
+  <link rel="stylesheet" href="/styles.css?v=3.20.3" />
 </head>
 <body>
-  <!-- Shared Gemini Brand Gradient SVG Defs -->
+  <!-- Shared Official 4-Color Google Gemini Brand Gradient SVG Defs -->
   <svg width="0" height="0" style="position:absolute;pointer-events:none" aria-hidden="true">
     <defs>
       <linearGradient id="geminiBrandGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-        <stop offset="0%" stop-color="#4285f4" />
-        <stop offset="52%" stop-color="#9b72cb" />
-        <stop offset="100%" stop-color="#d96570" />
+        <stop offset="0%" stop-color="#3186FF" />
+        <stop offset="38%" stop-color="#08B962" />
+        <stop offset="72%" stop-color="#FABC12" />
+        <stop offset="100%" stop-color="#F94543" />
+      </linearGradient>
+      <linearGradient id="geminiGradGreen" gradientUnits="userSpaceOnUse" x1="7" y1="15.5" x2="11" y2="12">
+        <stop stop-color="#08B962" />
+        <stop offset="1" stop-color="#08B962" stop-opacity="0" />
+      </linearGradient>
+      <linearGradient id="geminiGradRed" gradientUnits="userSpaceOnUse" x1="8" y1="5.5" x2="11.5" y2="11">
+        <stop stop-color="#F94543" />
+        <stop offset="1" stop-color="#F94543" stop-opacity="0" />
+      </linearGradient>
+      <linearGradient id="geminiGradYellow" gradientUnits="userSpaceOnUse" x1="3.5" y1="13.5" x2="17.5" y2="12">
+        <stop stop-color="#FABC12" />
+        <stop offset="0.46" stop-color="#FABC12" stop-opacity="0" />
       </linearGradient>
     </defs>
   </svg>
@@ -853,6 +866,6 @@
   </div>
 
   <div id="studioToast" class="studio-toast"></div>
-  <script type="module" src="/app.js?v=3.20.2"></script>
+  <script type="module" src="/app.js?v=3.20.3"></script>
 </body>
 </html>
