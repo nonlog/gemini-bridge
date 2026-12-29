@@ -8258,6 +8258,7 @@
         });
         userInput.addEventListener("compositionend", onUserEdit);
         userInput.addEventListener("paste", (ev) => {
+          if (!ev.isTrusted || isProgrammaticSubmit) return;
           const dt = ev.clipboardData;
           if (!dt) return;
           const files = [];

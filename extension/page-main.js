@@ -444,7 +444,14 @@
       let targetInput = null;
       for (const sel of inputSelectors) {
         for (const el of document.querySelectorAll(sel)) {
-          if (el.hidden || el.closest(".monaco-editor") || el.id === "__bridge_files_payload") continue;
+          if (
+            el.hidden ||
+            el.closest(".monaco-editor") ||
+            el.id === "__bridge_files_payload" ||
+            el.id === "gb-bridge-user-input"
+          ) {
+            continue;
+          }
           const r = el.getBoundingClientRect?.();
           if (r && (r.width === 0 || r.height === 0)) continue;
           targetInput = el;
