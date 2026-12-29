@@ -9,6 +9,12 @@
   const CHEVRON_SVG = `<span class="tw-chevron"><svg viewBox="0 0 24 24"><path d="M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"/></svg></span>`;
   const CARET_DOWN_SVG = `<svg class="chip-caret" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5z"/></svg>`;
   const SPARKLE_SVG = `<svg class="ui-svg sm muted" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2C12.38 7.32 16.68 11.62 22 12C16.68 12.38 12.38 16.68 12 22C11.62 16.68 7.32 12.38 2 12C7.32 11.62 11.62 7.32 12 2Z"/></svg>`;
+  const GEMINI_COLOR_SPARK_SVG = `<svg class="gemini-color-spark" viewBox="0 0 24 24" aria-hidden="true"><path fill="url(#geminiBrandGrad)" d="M12 1.8C12.42 7.45 16.55 11.58 22.2 12C16.55 12.42 12.42 16.55 12 22.2C11.58 16.55 7.45 12.42 1.8 12C7.45 11.58 11.58 7.45 12 1.8Z"/></svg>`;
+  const THOUGHT_ICON_SVG = `<span class="claude-thought-icon" aria-hidden="true"><svg viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg></span>`;
+  const COPY_ICON_SVG = `<svg viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
+  const VOICE_MIC_OUTLINE_SVG = `<svg class="voice-btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0"/><line x1="12" y1="17.5" x2="12" y2="21"/><line x1="9" y1="21" x2="15" y2="21"/></svg>`;
+  const VOICE_DONE_SVG = `<svg class="voice-btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="5 12.5 10 17.5 19 7.5"/></svg>`;
+  const VOICE_WAVE_SVG = `<svg class="voice-btn-svg voice-wave-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true"><line class="vw-b1" x1="7" y1="9" x2="7" y2="15"/><line class="vw-b2" x1="12" y1="5" x2="12" y2="19"/><line class="vw-b3" x1="17" y1="9" x2="17" y2="15"/></svg>`;
   const WIDGETS_SVG = `<svg class="ui-svg sm muted" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 13v8h8v-8h-8zM3 21h8v-8H3v8zM3 3v8h8V3H3zm13.66-1.31L11 7.34 16.66 13l5.66-5.66-5.66-5.65z"/></svg>`;
   const WIFI_OFF_SVG = `<svg class="ui-svg sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M23.64 7c-.45-.34-4.93-4-11.64-4-1.5 0-2.89.19-4.15.48L18.18 13.8 23.64 7zm-6.6 8.22L3.27 1.44 2 2.72l2.05 2.06C1.91 5.76.59 6.82.36 7l11.63 14.49.01.01.01-.01 3.9-4.86 3.32 3.32 1.27-1.27-3.46-3.46z"/></svg>`;
   const WARN_SVG = `<svg class="ui-svg sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z"/></svg>`;
@@ -478,9 +484,6 @@
   const uiStyleSegGroup = document.getElementById("uiStyleSegGroup");
   const uiStyleSub = document.getElementById("uiStyleSub");
   const voiceMicBtn = document.getElementById("voiceMicBtn");
-  const voiceMicSvg = document.getElementById("voiceMicSvg");
-  const voiceDoneSvg = document.getElementById("voiceDoneSvg");
-  const voiceSpinRing = document.getElementById("voiceSpinRing");
   const voiceRecBar = document.getElementById("voiceRecBar");
   const voiceRecTimer = document.getElementById("voiceRecTimer");
   const voiceRecMeter = document.getElementById("voiceRecMeter");
@@ -857,15 +860,15 @@
     const resolvedDark =
       currentThemePref === "dark" ||
       (currentThemePref === "auto" && (sysDark || cssDark));
-    const paletteDark = currentUiStyle === "studio" ? "#131314" : "#262624";
-    const paletteLight = currentUiStyle === "studio" ? "#ffffff" : "#faf9f5";
+    const paletteDark = "#131314";
+    const paletteLight = "#ffffff";
     const targetHex = resolvedDark ? paletteDark : paletteLight;
     document.documentElement.style.colorScheme = resolvedDark ? "dark" : "light";
     document.documentElement.setAttribute("data-ui-style", currentUiStyle);
 
     const darkTagColor = currentThemePref === "light" ? paletteLight : paletteDark;
     const lightTagColor = currentThemePref === "dark" ? paletteDark : paletteLight;
-    const nudgeColor = resolvedDark ? "#1f1f1e" : "#fefdfb";
+    const nudgeColor = resolvedDark ? "#141416" : "#fefeff";
     if (forceNotify) {
       if (metaThemeColorDark) metaThemeColorDark.setAttribute("content", nudgeColor);
       if (metaThemeColorLight) metaThemeColorLight.setAttribute("content", nudgeColor);
@@ -894,8 +897,8 @@
     if (uiStyleSub) {
       uiStyleSub.textContent =
         currentUiStyle === "claude"
-          ? "Claude Web / Desktop · warm paper & serif"
-          : "Google AI Studio · Material neutral sans";
+          ? "Claude · interleaved thoughts, tool cards & bubbles"
+          : "Compact · folded single-line worklog tree";
     }
     uiStyleSegGroup?.querySelectorAll("[data-ui-style-opt]").forEach((btn) => {
       btn.classList.toggle("active", btn.getAttribute("data-ui-style-opt") === currentUiStyle);
@@ -905,13 +908,16 @@
   function applyUiStyle(nextStyle, persistToHub = false) {
     currentUiStyle = nextStyle === "studio" ? "studio" : "claude";
     localStorage.setItem(UI_STYLE_STORAGE_KEY, currentUiStyle);
-    syncThemeMetaAndControls(true);
+    syncThemeMetaAndControls(false);
+    if (typeof chatColumn !== "undefined" && chatColumn && (currentMessages.length > 0 || activeRun)) {
+      renderMessages();
+    }
     if (persistToHub) {
       saveHubSettingsPatch(
         { uiStyle: currentUiStyle },
         currentUiStyle === "claude"
-          ? "Style: Claude Web / Desktop"
-          : "Style: Google AI Studio"
+          ? "Reply format: Claude"
+          : "Reply format: Compact tree"
       );
     }
   }
@@ -2280,7 +2286,7 @@
 
     const chips = [
       `<button type="button" class="filter-chip ${openPopoverKind === "model" ? "active-chip" : ""}" data-popover-trigger="model" title="Select model (${escapeHtml(model)})">
-        ${SPARKLE_SVG}
+        ${GEMINI_COLOR_SPARK_SVG}
         <span>${escapeHtml(displayModel)}</span>
         ${CARET_DOWN_SVG}
       </button>`,
@@ -3161,8 +3167,6 @@
     return turns;
   }
 
-  const CLAUDE_SPARK_SVG = `<svg class="claude-spark-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="2.5" x2="12" y2="21.5"/><line x1="2.5" y1="12" x2="21.5" y2="12"/><line x1="5.3" y1="5.3" x2="18.7" y2="18.7"/><line x1="18.7" y1="5.3" x2="5.3" y2="18.7"/><line x1="12" y1="12" x2="16.5" y2="3.8"/><line x1="12" y1="12" x2="20.2" y2="7.5"/><line x1="12" y1="12" x2="20.2" y2="16.5"/><line x1="12" y1="12" x2="16.5" y2="20.2"/><line x1="12" y1="12" x2="7.5" y2="20.2"/><line x1="12" y1="12" x2="3.8" y2="16.5"/><line x1="12" y1="12" x2="3.8" y2="7.5"/><line x1="12" y1="12" x2="7.5" y2="3.8"/></svg>`;
-
   function cleanThoughtBodyText(raw) {
     const t = String(raw || "").trim();
     if (!t) return "";
@@ -3174,6 +3178,68 @@
       return "";
     }
     return t;
+  }
+
+  function renderClaudeThoughtCardHtml({ key, text, durationMs, isLive }) {
+    const cleanText = cleanThoughtBodyText(text);
+    const hasBody = cleanText.length > 0;
+    if (!hasBody && !isLive) {
+      if (durationMs && durationMs >= 1000) {
+        return `
+          <div class="claude-thought-card collapsed" data-role="claude.thinking">
+            <div class="claude-thought-head is-static">
+              ${THOUGHT_ICON_SVG}
+              <span class="claude-thought-label">Thought for ${escapeHtml(fmtWorkDuration(durationMs))}</span>
+            </div>
+          </div>
+        `;
+      }
+      return "";
+    }
+
+    const defaultOpen = hasBody && (isLive ? true : hubSettings.foldFinishedWork === false);
+    const isOpen = hasBody && (uiExpandState.has(key) ? uiExpandState.get(key) : defaultOpen);
+    const collapsedCls = isOpen ? "" : "collapsed";
+
+    let labelHtml = "";
+    if (isLive) {
+      labelHtml = `<span class="claude-thought-label tw-shimmer">Thinking…</span>`;
+    } else if (durationMs && durationMs >= 500) {
+      labelHtml = `<span class="claude-thought-label">Thought for ${escapeHtml(fmtWorkDuration(durationMs))}</span>`;
+    } else {
+      labelHtml = `<span class="claude-thought-label">Thought process</span>`;
+    }
+
+    if (!hasBody) {
+      return `
+        <div class="claude-thought-card collapsed" data-role="claude.thinking">
+          <div class="claude-thought-head is-static">
+            ${THOUGHT_ICON_SVG}
+            ${labelHtml}
+          </div>
+        </div>
+      `;
+    }
+
+    const preview = thoughtPreview(cleanText, isLive ? 68 : 82);
+    const previewHtml = preview ? `<span class="claude-thought-preview">${escapeHtml(preview)}</span>` : "";
+    if (!isOpen) {
+      lazyBodyRenderers.set(key, () => renderMarkdown(cleanText));
+    }
+
+    return `
+      <div class="claude-thought-card ${collapsedCls}" data-role="claude.thinking" data-expand-key="${escapeHtml(key)}">
+        <button type="button" class="claude-thought-head" data-toggle-expand="${escapeHtml(key)}">
+          ${THOUGHT_ICON_SVG}
+          ${labelHtml}
+          ${previewHtml}
+          ${CHEVRON_SVG}
+        </button>
+        <div class="claude-thought-body prose" data-lazy-key="${escapeHtml(key)}"${isOpen ? ' data-hydrated="1"' : ""}>${
+          isOpen ? renderMarkdown(cleanText) : ""
+        }</div>
+      </div>
+    `;
   }
 
   function renderThoughtNodeHtml({ key, text, durationMs, isLive }) {
@@ -3447,6 +3513,139 @@
     `;
   }
 
+  function buildSingleStepInspectorHtml(step) {
+    const argsJson = JSON.stringify(step.arguments || {}, null, 2);
+    const outText = step.running ? "Waiting for MCP server response…" : unwrapToolOutput(step.output || "");
+    const copyId = !step.running ? registerCopyPayload(outText) : "";
+    return `
+      <div>
+        <div class="tool-inspector-head">
+          <span class="tool-inspector-label">Request · ${escapeHtml(`${step.server || "mcp"}.${step.tool || "call"}`)}</span>
+        </div>
+        <pre>${escapeHtml(argsJson)}</pre>
+      </div>
+      <div>
+        <div class="tool-inspector-head">
+          <span class="tool-inspector-label">Response</span>
+          ${!step.running ? `<button type="button" class="copy-chip-btn" data-copy-id="${copyId}">Copy</button>` : ""}
+        </div>
+        <pre>${escapeHtml(outText)}</pre>
+      </div>
+    `;
+  }
+
+  function renderClaudeToolGroupHtml(steps, turnKey, groupIdx) {
+    const groupKey = `claude-steps:${steps[0]?.key || `${turnKey}-${groupIdx}`}`;
+    const isOpen = uiExpandState.get(groupKey) === true;
+    const collapsedCls = isOpen ? "" : "collapsed";
+
+    let nShell = 0;
+    let nSearch = 0;
+    let nRead = 0;
+    let nEdit = 0;
+    let nOther = 0;
+    let tookMs = 0;
+    let hasRunning = false;
+    let hasError = false;
+    let activeCat = "other";
+
+    for (const s of steps) {
+      tookMs += Number(s.durationMs || 0);
+      const cat = classifyToolStep(s);
+      if (cat === "shell") nShell++;
+      else if (cat === "search") nSearch++;
+      else if (cat === "read") nRead++;
+      else if (cat === "edit") nEdit++;
+      else nOther++;
+      if (s.running) {
+        hasRunning = true;
+        activeCat = cat;
+      }
+      if (s.ok === false) hasError = true;
+    }
+
+    const nTools = steps.length;
+    let iconName = "plug";
+    let title = "";
+    let targetPreview = "";
+
+    if (nTools === 1) {
+      const s = steps[0];
+      const cat = classifyToolStep(s);
+      iconName = cat === "shell" ? "bash" : cat === "other" ? "plug" : cat;
+      if (s.server === "bridge" && (s.tool === "pull_workspace" || s.tool === "push_workspace")) {
+        title = s.tool === "pull_workspace" ? "Sandbox pull" : "Sandbox push";
+      } else {
+        title = `${s.server || "mcp"}.${s.tool || "call"}`;
+      }
+      targetPreview = extractKeyArgSummary(s.server, s.tool, s.arguments);
+    } else {
+      if (hasRunning) {
+        iconName = activeCat === "shell" ? "bash" : activeCat === "other" ? "plug" : activeCat;
+        title = `Running ${plural(nTools, "tool")}…`;
+      } else if (nRead > 0 && !nShell && !nSearch && !nEdit && !nOther) {
+        iconName = "read";
+        title = `Read ${plural(nRead, "file")}`;
+      } else if (nEdit > 0 && !nShell && !nSearch && !nRead && !nOther) {
+        iconName = "edit";
+        title = `Edited ${plural(nEdit, "file")}`;
+      } else if (nSearch > 0 && !nShell && !nRead && !nEdit && !nOther) {
+        iconName = "search";
+        title = `Ran ${plural(nSearch, "search")}`;
+      } else if (nShell > 0 && !nSearch && !nRead && !nEdit && !nOther) {
+        iconName = "bash";
+        title = `Ran ${plural(nShell, "command")}`;
+      } else {
+        iconName = nShell > 0 ? "bash" : nEdit > 0 ? "edit" : nSearch > 0 ? "search" : "plug";
+        title = `Used ${plural(nTools, "tool")}`;
+      }
+      const previewStep = steps.find((s) => s.running) || steps[0];
+      targetPreview = previewStep
+        ? extractKeyArgSummary(previewStep.server, previewStep.tool, previewStep.arguments)
+        : "";
+    }
+
+    let statusHtml = "";
+    if (hasRunning) {
+      statusHtml = `<span class="claude-tool-dot" aria-hidden="true"></span>`;
+    } else if (hasError) {
+      statusHtml = `<span class="tw-step-status err">✕</span>`;
+    } else {
+      statusHtml = `<span class="tw-step-status ok">✓</span>`;
+    }
+
+    const durText = hasRunning ? "running…" : tookMs > 0 ? fmtExactDuration(tookMs) : "";
+    const stepsSnapshot = [...steps];
+    const renderBody = () =>
+      stepsSnapshot.length === 1
+        ? buildSingleStepInspectorHtml(stepsSnapshot[0])
+        : stepsSnapshot.map(renderStepItemHtml).join("");
+
+    if (!isOpen) {
+      lazyBodyRenderers.set(groupKey, renderBody);
+    }
+
+    return `
+      <div class="claude-tool-card ${collapsedCls}" data-role="claude.tool-card" data-expand-key="${escapeHtml(groupKey)}">
+        <button type="button" class="claude-tool-head" data-toggle-expand="${escapeHtml(groupKey)}">
+          <span class="claude-tool-left">
+            <span class="claude-tool-cat">${STEP_CAT_SVGS[iconName] || STEP_CAT_SVGS.plug}</span>
+            <span class="claude-tool-title">${escapeHtml(title)}</span>
+            ${targetPreview ? `<span class="claude-tool-target">${escapeHtml(targetPreview)}</span>` : ""}
+          </span>
+          <span class="claude-tool-right">
+            ${durText ? `<span>${escapeHtml(durText)}</span>` : ""}
+            ${statusHtml}
+            ${CHEVRON_SVG}
+          </span>
+        </button>
+        <div class="claude-tool-body" data-lazy-key="${escapeHtml(groupKey)}"${isOpen ? ' data-hydrated="1"' : ""}>
+          ${isOpen ? renderBody() : ""}
+        </div>
+      </div>
+    `;
+  }
+
   function renderTurnHtml(turn, turnIdx, isLiveTurn, _prevTurnTs) {
     if (turn.isCompactionTurn && turn.compactMsg) {
       const cm = turn.compactMsg;
@@ -3518,14 +3717,8 @@
         /(^|[\s([{，。！？、；：])@([A-Za-z][A-Za-z0-9_-]*(?:\/[A-Za-z0-9_-]+)*)/g,
         '$1<span class="user-mention-pill">@$2</span>'
       );
-      const acctInitial = escapeHtml(
-        String(extensionState?.accountName || extensionState?.accountEmail || "U")
-          .trim()
-          .charAt(0)
-          .toUpperCase() || "U"
-      );
       const bubbleHtml = userText.trim()
-        ? `<div class="turn-user-bubble"><span class="claude-user-avatar claude-only-el" aria-hidden="true">${acctInitial}</span><span class="turn-user-text">${formattedUserHtml}</span></div>`
+        ? `<div class="turn-user-bubble"><span class="turn-user-text">${formattedUserHtml}</span></div>`
         : "";
       blockInner.push(`
         <div class="turn-user">
@@ -3704,7 +3897,129 @@
     turn.nThoughts = nThoughts;
     turn.isLive = isLiveTurn;
 
+    const finalMdText = isLiveTurn
+      ? liveFinalStreamingMd
+      : finalAssistantMsg
+      ? stripMcpCallFences(finalAssistantMsg.content || finalAssistantMsg.meta?.cleanProse || "")
+      : "";
+
     const modelNodes = [];
+    const isClaudeReplyFormat = currentUiStyle === "claude";
+
+    if (isClaudeReplyFormat) {
+      const hasAnyAssistantContent =
+        workEntries.length > 0 || Boolean(finalMdText) || isLiveTurn || Boolean(errorBannerMsg);
+
+      if (hasAnyAssistantContent) {
+        const cleanModelBadge = escapeHtml(
+          String(turnModel || "Gemini").replace(/\s*\((?:Preview|Experimental)\)\s*$/i, "")
+        );
+        modelNodes.push(`
+          <div class="claude-reply-head">
+            ${GEMINI_COLOR_SPARK_SVG}
+            <span class="claude-reply-author">${cleanModelBadge || "Gemini"}</span>
+          </div>
+        `);
+
+        for (const e of workEntries) {
+          if (e.kind === "thought") {
+            const thHtml = renderClaudeThoughtCardHtml(e);
+            if (thHtml) modelNodes.push(thHtml);
+          } else if (e.kind === "commentary") {
+            modelNodes.push(`<div class="claude-interleaved-prose prose">${renderMarkdown(e.text)}</div>`);
+          } else if (e.kind === "steps") {
+            modelNodes.push(renderClaudeToolGroupHtml(e.steps, turn.key, e.groupIdx));
+          }
+        }
+
+        if (finalMdText) {
+          modelNodes.push(`<div class="turn-final-prose prose">${renderMarkdown(finalMdText)}</div>`);
+        }
+
+        if (isLiveTurn) {
+          const startedAt = activeRun?.startedAt || turn.userMsg?.created_at || Date.now();
+          const elapsedStr = fmtWorkDuration(Date.now() - startedAt);
+          const statusLabel = livePhaseSuffix
+            ? livePhaseSuffix
+            : liveFinalStreamingMd
+            ? "Generating response…"
+            : activeRun?.phase === "compacting"
+            ? "Compacting context…"
+            : "Thinking…";
+          modelNodes.push(`
+            <div class="claude-live-status" data-role="agent.claude-live">
+              <span class="claude-live-dot" aria-hidden="true"></span>
+              <span class="tw-shimmer">${escapeHtml(statusLabel)}</span>
+              <span class="claude-live-sep">·</span>
+              <span class="tw-live-timer" data-live-started-at="${startedAt}">${escapeHtml(elapsedStr)}</span>
+            </div>
+          `);
+        }
+      }
+
+      if (errorBannerMsg) {
+        modelNodes.push(`
+          <div class="turn-error-card" data-role="omp.error">
+            <span>✕ ${escapeHtml(errorBannerMsg)}</span>
+            ${
+              turn.userMsg
+                ? `<button type="button" class="alert-action-btn" data-retry-prompt="${encodeURIComponent(
+                    turn.userMsg.content
+                  )}">Retry</button>`
+                : ""
+            }
+          </div>
+        `);
+      }
+
+      if (!isLiveTurn && (finalAssistantMsg || nSteps > 0)) {
+        const durMs =
+          finalAssistantMsg?.meta?.turnDurationMs ||
+          computedDurationMs ||
+          (finalAssistantMsg
+            ? Math.max(
+                0,
+                (finalAssistantMsg.created_at || 0) - (turn.userMsg?.created_at || finalAssistantMsg.created_at || 0)
+              )
+            : 0);
+        const tokCount = finalAssistantMsg?.meta?.tokenCount || 0;
+        const usageParts = [];
+        if (durMs > 0) usageParts.push(fmtExactDuration(durMs));
+        if (tokCount > 0) usageParts.push(`${compactCount(tokCount)} tok`);
+        else if (nSteps > 0) usageParts.push(plural(nSteps, "step"));
+        let usageLine = usageParts.length > 0 ? usageParts.join(" · ") : "";
+        if (finalAssistantMsg?.meta?.synthesizedAfterMaxRounds) {
+          usageLine += `${usageLine ? " · " : ""}synthesized at ${finalAssistantMsg.meta.maxToolRounds || 50}-round limit`;
+        }
+        const lastCommentary = [...workEntries].reverse().find((x) => x.kind === "commentary")?.text || "";
+        const copyableReplyText = finalMdText || lastCommentary;
+        const replyCopyId = copyableReplyText ? registerCopyPayload(copyableReplyText) : "";
+
+        if (replyCopyId || usageLine) {
+          modelNodes.push(`
+            <div class="claude-turn-actions" data-role="omp.turn.usage" title="${escapeHtml(
+              finalAssistantMsg?.meta?.tokenText || turnModel
+            )}">
+              <div>
+                ${
+                  replyCopyId
+                    ? `<button type="button" class="claude-copy-btn" data-copy-id="${replyCopyId}" title="Copy response">${COPY_ICON_SVG}<span class="copy-btn-label">Copy</span></button>`
+                    : ""
+                }
+              </div>
+              ${usageLine ? `<span class="turn-usage-stats">${escapeHtml(usageLine)}</span>` : ""}
+            </div>
+          `);
+        }
+      }
+
+      if (modelNodes.length > 0) {
+        blockInner.push(`<div class="turn-model claude-turn-model">${modelNodes.join("")}</div>`);
+      }
+      parts.push(`<article class="turn-block" data-turn-idx="${turnIdx}">${blockInner.join("")}</article>`);
+      return parts.join("");
+    }
+
     const hasWorkTree = workEntries.length > 0 || isLiveTurn;
 
     if (hasWorkTree) {
@@ -3728,7 +4043,7 @@
           })
           .join("");
 
-      if (!isOpen) {
+      if (!isOpen && workEntries.length > 0) {
         lazyBodyRenderers.set(workKey, renderWorkBodyHtml);
       }
 
@@ -3764,28 +4079,15 @@
           <button type="button" class="tw-head" data-toggle-expand="${escapeHtml(workKey)}">
             ${headInner}
           </button>
-          <div class="tw-body" data-lazy-key="${escapeHtml(workKey)}"${isOpen ? ' data-hydrated="1"' : ""}>
-            ${isOpen ? renderWorkBodyHtml() : ""}
-          </div>
+          <div class="tw-body" data-lazy-key="${escapeHtml(workKey)}"${isOpen ? ' data-hydrated="1"' : ""}>${
+            isOpen && workEntries.length > 0 ? renderWorkBodyHtml() : ""
+          }</div>
         </div>
       `);
     }
 
-    const finalMdText = isLiveTurn
-      ? liveFinalStreamingMd
-      : finalAssistantMsg
-      ? stripMcpCallFences(finalAssistantMsg.content || finalAssistantMsg.meta?.cleanProse || "")
-      : "";
-
     if (finalMdText) {
-      const cleanModelBadge = escapeHtml(String(turnModel || "").replace(/\s*\((?:Preview|Experimental)\)\s*$/i, ""));
-      modelNodes.push(`
-        <div class="claude-reply-head claude-only-el">
-          ${CLAUDE_SPARK_SVG}
-          <span class="claude-reply-author">${cleanModelBadge || "Assistant"}</span>
-        </div>
-        <div class="turn-final-prose prose">${renderMarkdown(finalMdText)}</div>
-      `);
+      modelNodes.push(`<div class="turn-final-prose prose">${renderMarkdown(finalMdText)}</div>`);
     }
 
     if (errorBannerMsg) {
@@ -4348,11 +4650,20 @@
         raw = decodeURIComponent(copyBtn.getAttribute("data-copy-encoded") || "");
       }
       navigator.clipboard?.writeText(raw).then(() => {
-        const prev = copyBtn.textContent;
-        copyBtn.textContent = "Copied";
-        setTimeout(() => {
-          copyBtn.textContent = prev;
-        }, 1300);
+        const labelEl = copyBtn.querySelector(".copy-btn-label");
+        if (labelEl) {
+          const prev = labelEl.textContent;
+          labelEl.textContent = "Copied";
+          setTimeout(() => {
+            labelEl.textContent = prev;
+          }, 1300);
+        } else {
+          const prev = copyBtn.textContent;
+          copyBtn.textContent = "Copied";
+          setTimeout(() => {
+            copyBtn.textContent = prev;
+          }, 1300);
+        }
       });
     }
   });
@@ -4597,9 +4908,11 @@
     voiceMicBtn.classList.toggle("is-recording", isRec);
     voiceMicBtn.classList.toggle("is-transcribing", isBusy);
     if (voiceRecBar) voiceRecBar.hidden = !isRec;
-    if (voiceMicSvg) voiceMicSvg.hidden = isRec || isBusy;
-    if (voiceDoneSvg) voiceDoneSvg.hidden = !isRec;
-    if (voiceSpinRing) voiceSpinRing.hidden = !isBusy;
+    const targetSvg = isRec ? VOICE_DONE_SVG : isBusy ? VOICE_WAVE_SVG : VOICE_MIC_OUTLINE_SVG;
+    if (voiceMicBtn.dataset.voiceIconState !== state) {
+      voiceMicBtn.innerHTML = targetSvg;
+      voiceMicBtn.dataset.voiceIconState = state;
+    }
     voiceMicBtn.title = isRec
       ? "Finish & transcribe (Alt+M)"
       : isBusy
@@ -5938,7 +6251,7 @@
   swFoldFinishedWork.addEventListener("click", () => {
     const next = swFoldFinishedWork.getAttribute("aria-checked") !== "true";
     for (const k of Array.from(uiExpandState.keys())) {
-      if (k.startsWith("work:")) uiExpandState.delete(k);
+      if (k.startsWith("work:") || k.startsWith("thought:")) uiExpandState.delete(k);
     }
     saveHubSettingsPatch(
       { foldFinishedWork: next },
