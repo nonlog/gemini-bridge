@@ -32,7 +32,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HUB_ROOT = path.resolve(__dirname, "..");
 const PUBLIC_DIR = path.join(HUB_ROOT, "public");
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(HUB_ROOT, "data"));
-export const HUB_VERSION = "3.20.7";
+export const HUB_VERSION = "3.20.8";
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -1553,6 +1553,10 @@ export async function createHubServer(options = {}) {
         "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
         "CDN-Cache-Control": "no-store",
       };
+      if (relPath === "index.html") {
+        headers["Accept-CH"] = "Sec-CH-Prefers-Color-Scheme";
+        headers["Vary"] = "Sec-CH-Prefers-Color-Scheme";
+      }
       if (relPath === "sw.js") {
         headers["Service-Worker-Allowed"] = "/";
       }
