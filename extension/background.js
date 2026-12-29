@@ -2082,8 +2082,32 @@ async function handleControlCommand(msg) {
         }
       }
 
+      const provMatches = prov === "gemini" ? GEMINI_MATCHES : [STUDIO_MATCH];
+      const tabs = await chrome.tabs.query({ url: provMatches }).catch(() => []);
+      const targetKey = canonicalSessionKeyBg(targetUrl);
+
       let chosenTabId = null;
-      if (typeof preferredTabId === "number" && !excluded.has(preferredTabId)) {
+      // STRICT 1-TAB-PER-CONCRETE-SESSION INVARIANT:
+      // Never open a second duplicate Chrome tab to an already-open concrete AI Studio / Gemini session URL!
+      if (targetKey) {
+        const exactMatches = tabs.filter((t) => t.id && canonicalSessionKeyBg(t.url || "") === targetKey);
+        if (exactMatches.length > 0) {
+          const prefExact =
+            typeof preferredTabId === "number" ? exactMatches.find((t) => t.id === preferredTabId) : null;
+          const nonExcludedExact = exactMatches.find((t) => !excluded.has(t.id));
+          const winner = prefExact || nonExcludedExact || exactMatches[0];
+          chosenTabId = winner.id;
+          // Close any extra split-brain duplicate tabs pointing to the exact same concrete session
+          for (const dup of exactMatches) {
+            if (dup.id && dup.id !== chosenTabId && !activeTurnsByTab.has(dup.id)) {
+              tabStates.delete(dup.id);
+              await chrome.tabs.remove(dup.id).catch(() => {});
+            }
+          }
+        }
+      }
+
+      if (!chosenTabId && typeof preferredTabId === "number" && !excluded.has(preferredTabId)) {
         try {
           const pref = await chrome.tabs.get(preferredTabId);
           if (pref && pref.id && detectProviderFromUrl(pref.url || "") === prov) {
@@ -2093,21 +2117,10 @@ async function handleControlCommand(msg) {
       }
 
       if (!chosenTabId) {
-        const provMatches = prov === "gemini" ? GEMINI_MATCHES : [STUDIO_MATCH];
-        const tabs = await chrome.tabs.query({ url: provMatches }).catch(() => []);
-        const targetKey = canonicalSessionKeyBg(targetUrl);
-        if (targetKey) {
-          const exact = tabs.find(
-            (t) => t.id && !excluded.has(t.id) && canonicalSessionKeyBg(t.url || "") === targetKey
-          );
-          if (exact?.id) chosenTabId = exact.id;
-        }
-        if (!chosenTabId) {
-          const dedId = dedicatedTabIds[prov];
-          const ded = dedId && !excluded.has(dedId) ? tabs.find((t) => t.id === dedId) : null;
-          const idle = ded || tabs.find((t) => t.id && !excluded.has(t.id));
-          if (idle?.id) chosenTabId = idle.id;
-        }
+        const dedId = dedicatedTabIds[prov];
+        const ded = dedId && !excluded.has(dedId) ? tabs.find((t) => t.id === dedId) : null;
+        const idle = ded || tabs.find((t) => t.id && !excluded.has(t.id));
+        if (idle?.id) chosenTabId = idle.id;
       }
 
       if (!chosenTabId) {

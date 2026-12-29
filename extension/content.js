@@ -9771,6 +9771,7 @@
         };
 
         let abortQuotaReason = "";
+        let abortBusyUnsent = false;
         const attemptSubmitOnce = async (targetInput) => {
           const curMode = detectMode();
           if (isNativePageGenerating(curMode)) {
@@ -9820,11 +9821,21 @@
           return true;
         };
 
-        await attemptSubmitOnce(input);
+        let didActuallySubmit = await attemptSubmitOnce(input);
+        if (!didActuallySubmit && !abortQuotaReason && !runState.cancelled) {
+          const settledIdle = await waitUntilIdleBeforeSend(5000);
+          if (settledIdle && !runState.cancelled) {
+            const retryBox = findComposerInput(detectMode()) || input;
+            didActuallySubmit = await attemptSubmitOnce(retryBox);
+          }
+        }
+        if (!didActuallySubmit && !abortQuotaReason) {
+          abortBusyUnsent = true;
+        }
 
         const confirmWindowMs = startedOnAppsLanding ? 15000 : 2800;
         const maxRetries = startedOnAppsLanding ? 2 : 3;
-        for (let retryIdx = 0; !abortQuotaReason && retryIdx < maxRetries; retryIdx++) {
+        for (let retryIdx = 0; !abortQuotaReason && !abortBusyUnsent && retryIdx < maxRetries; retryIdx++) {
           const confirmStart = Date.now();
           let confirmed = false;
           while (Date.now() - confirmStart < confirmWindowMs) {
@@ -9839,7 +9850,7 @@
               break;
             }
             const curMode = detectMode();
-            if (hasStopControl(curMode)) {
+            if (didActuallySubmit && hasStopControl(curMode)) {
               confirmed = true;
               runState.userTurnAccepted = true;
               runState.sawStopControl = true;
@@ -9885,7 +9896,7 @@
               retryInput.focus();
             }
             await sleep(160);
-            await attemptSubmitOnce(retryInput);
+            didActuallySubmit = (await attemptSubmitOnce(retryInput)) || didActuallySubmit;
           } else {
             break;
           }
@@ -9904,6 +9915,23 @@
           syncBridgeIsolatedComposer();
           scheduleDomMasking();
         }, 150);
+      }
+
+      if (abortBusyUnsent) {
+        if (activeRun === runState) activeRun = null;
+        const errText = "AI Studio 当前会话仍在后台执行上一轮生成，本条消息未送出（避免被静默吞掉）。请使用 Steer 插入指令，或先点击 Stop 停止后再发送。";
+        showBridgeToast("⚠️ " + errText, "err");
+        setOptimisticNativeUserDraft("");
+        const errPayload = {
+          type: "turn_error",
+          requestId,
+          error: errText,
+        };
+        rememberCompletedTurn(requestId, errPayload);
+        updateFloatingBar();
+        chrome.runtime.sendMessage(errPayload);
+        pushStatusToBackground();
+        return;
       }
 
       if (abortQuotaReason) {
@@ -10053,7 +10081,7 @@
         return;
       }
 
-      if (stopBtn || latestNewTurn) {
+      if ((stopBtn && (adoptInPlace || startedOnAppsLanding || runState.userTurnAccepted)) || latestNewTurn) {
         runState.sawActivity = true;
       }
 
