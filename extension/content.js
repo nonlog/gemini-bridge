@@ -2330,6 +2330,27 @@
       return true;
     }
 
+    // Delegate contenteditable DIV inputs (e.g. AI Studio Build ms-autocomplete-textarea)
+    // to MAIN-world page-main.js so execCommand/paste/InputEvent fire inside Angular's NgZone.
+    try {
+      const root = document.documentElement;
+      root.removeAttribute("data-bridge-studio-prompt-ack");
+      root.setAttribute(
+        "data-bridge-studio-prompt-payload",
+        JSON.stringify({ text: normalized, preserveFocus })
+      );
+      window.dispatchEvent(new CustomEvent("__bridge_set_studio_prompt"));
+      const ack = root.getAttribute("data-bridge-studio-prompt-ack") || "";
+      root.removeAttribute("data-bridge-studio-prompt-ack");
+      window.__lastStudioPromptAck = ack || "no-listener";
+      if (!Array.isArray(window.__studioPromptAckLog)) window.__studioPromptAckLog = [];
+      window.__studioPromptAckLog.push({ inLen: normalized.length, ack: ack || "no-listener", ts: Date.now() });
+      if (window.__studioPromptAckLog.length > 8) window.__studioPromptAckLog.shift();
+      if (ack.startsWith("ok:")) {
+        return true;
+      }
+    } catch (_) {}
+
     input.focus();
     let ok = false;
     try {
@@ -2536,6 +2557,32 @@
     return "";
   }
 
+  function getSendButtonDisabledReason(btn) {
+    if (!btn) return "";
+    try {
+      const descIds = String(btn.getAttribute("aria-describedby") || "")
+        .split(/\s+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      for (const id of descIds) {
+        const el = document.getElementById(id);
+        const txt = String(el?.textContent || "").replace(/\s+/g, " ").trim();
+        if (txt) return txt;
+      }
+      for (const attr of ["mattooltip", "title", "data-tooltip"]) {
+        const txt = String(btn.getAttribute(attr) || "").replace(/\s+/g, " ").trim();
+        if (txt) return txt;
+      }
+    } catch (_) {}
+    return "";
+  }
+
+  function isQuotaDisabledReason(reason) {
+    return /\b(daily\s+quota|quota\s+limit|rate\s+limit|usage\s+limit|limit\s+reached|out\s+of\s+quota|quota\s+exceeded)\b|今日额度|每日配额|额度已用完|配额已用完/i.test(
+      String(reason || "")
+    );
+  }
+
   function diagnoseExactStudioBlocker(mode, elapsedMs, userTurnAccepted, runRef = null) {
     const curModel = detectCurrentModel(mode) || "当前模型";
     const banner = detectStudioErrorBannerText(runRef);
@@ -2560,11 +2607,16 @@
     const inp = findComposerInput(mode);
     const draftLen = inp ? readInputDraft(inp).trim().length : -1;
     const btn = findSendButton(mode);
+    const btnDisabledReason = btn && !isButtonEnabled(btn) ? getSendButtonDisabledReason(btn) : "";
     const btnState = !btn ? "未找到发送按钮" : isButtonEnabled(btn) ? "发送按钮可用" : "发送按钮处于禁用状态";
     const sec = Math.round(elapsedMs / 1000);
     if (!userTurnAccepted) {
+      if (btn && !isButtonEnabled(btn) && isQuotaDisabledReason(btnDisabledReason)) {
+        return `AI Studio 今日额度已用完（模型=${curModel}，原提示："${btnDisabledReason}"）。请等待额度重置，或切换其他模型/账号。`;
+      }
       if (draftLen > 0 && btn && !isButtonEnabled(btn)) {
-        return `消息未能送出（${sec}s）：AI Studio ${btnState}（模型=${curModel}，可能处于额度锁定或缺少 API Key，输入框仍有 ${draftLen} 字未发出）。`;
+        const reasonHint = btnDisabledReason ? `原提示="${btnDisabledReason}"` : "可能处于额度锁定或缺少 API Key";
+        return `消息未能送出（${sec}s）：AI Studio ${btnState}（模型=${curModel}，${reasonHint}，输入框仍有 ${draftLen} 字未发出）。`;
       }
       if (draftLen > 0) {
         return `消息未能送出（${sec}s）：点击发送后 AI Studio 未接收消息（模型=${curModel}，${btnState}，输入框残留 ${draftLen} 字，tabHidden=${document.hidden}）。`;
@@ -9718,6 +9770,7 @@
           }
         };
 
+        let abortQuotaReason = "";
         const attemptSubmitOnce = async (targetInput) => {
           const curMode = detectMode();
           if (isNativePageGenerating(curMode)) {
@@ -9748,6 +9801,13 @@
               clicked = true;
               break;
             }
+            if (btn && !isButtonEnabled(btn)) {
+              const disabledReason = getSendButtonDisabledReason(btn);
+              if (isQuotaDisabledReason(disabledReason)) {
+                abortQuotaReason = disabledReason;
+                return false;
+              }
+            }
             await sleep(140);
           }
           if (!clicked) {
@@ -9764,7 +9824,7 @@
 
         const confirmWindowMs = startedOnAppsLanding ? 15000 : 2800;
         const maxRetries = startedOnAppsLanding ? 2 : 3;
-        for (let retryIdx = 0; retryIdx < maxRetries; retryIdx++) {
+        for (let retryIdx = 0; !abortQuotaReason && retryIdx < maxRetries; retryIdx++) {
           const confirmStart = Date.now();
           let confirmed = false;
           while (Date.now() - confirmStart < confirmWindowMs) {
@@ -9802,6 +9862,7 @@
           }
           if (
             abortRpcErr ||
+            abortQuotaReason ||
             confirmed ||
             runState.cancelled ||
             (startedOnAppsLanding ? APPS_CONCRETE_RE.test(location.pathname) : location.pathname !== startPathname)
@@ -9843,6 +9904,25 @@
           syncBridgeIsolatedComposer();
           scheduleDomMasking();
         }, 150);
+      }
+
+      if (abortQuotaReason) {
+        if (activeRun === runState) activeRun = null;
+        const curMode = detectMode();
+        const curModel = detectCurrentModel(curMode) || "当前模型";
+        const errText = `AI Studio 今日额度已用完（模型=${curModel}，原提示："${abortQuotaReason}"）。请等待额度重置，或切换其他模型/账号。`;
+        showBridgeToast("⚠️ " + errText, "err");
+        setOptimisticNativeUserDraft("");
+        const errPayload = {
+          type: "turn_error",
+          requestId,
+          error: errText,
+        };
+        rememberCompletedTurn(requestId, errPayload);
+        updateFloatingBar();
+        chrome.runtime.sendMessage(errPayload);
+        pushStatusToBackground();
+        return;
       }
 
       if (abortRpcErr) {
@@ -10895,6 +10975,29 @@
           userTurnCount: getUserTurnCount(mode),
           stopDetected: Boolean(hasStopControl(mode)),
           sendDetected: Boolean(findSendButton(mode)),
+          composerDiag: {
+            inputTag: input ? input.tagName : "",
+            inputId: input ? input.id || "" : "",
+            inputDisabled: Boolean(input && (input.disabled || input.readOnly)),
+            draftLen: input ? readInputDraft(input).length : -1,
+            draftHead: input ? readInputDraft(input).slice(0, 80) : "",
+            boxText: box ? (box.innerText || box.textContent || "").replace(/\s+/g, " ").trim().slice(0, 260) : "",
+            lastFilesAck: String(window.__lastBridgeFilesAck || ""),
+            lastStudioPromptAck: String(window.__lastStudioPromptAck || ""),
+            studioPromptAckLog: Array.isArray(window.__studioPromptAckLog) ? window.__studioPromptAckLog.slice(-6) : [],
+            mainVersion: String(document.documentElement?.getAttribute("data-bridge-main-version") || ""),
+            sendDisabledReason: getSendButtonDisabledReason(findSendButton(mode)),
+            latestRpcError: latestRpcError || null,
+            bannerErr: detectStudioErrorBannerText(),
+            alerts: Array.from(document.querySelectorAll("[role='alert'], mat-snack-bar-container, .error-message, .quota-banner, .limit-banner"))
+              .map((e) => (e.textContent || "").replace(/\s+/g, " ").trim().slice(0, 180))
+              .filter(Boolean)
+              .slice(0, 5),
+            spinners: Array.from((box || document.querySelector("ms-code-assistant-chat") || document).querySelectorAll("mat-spinner, mat-progress-spinner, [role='progressbar'], .spinner, .loading"))
+              .filter((e) => isVisible(e))
+              .map((e) => `${e.tagName}.${String(e.className || "").slice(0, 40)}`)
+              .slice(0, 5),
+          },
           recentCompleted: Array.from(recentCompletedTurns.entries()).slice(-4),
           tcChildren,
           tailExtracted: tailExtracted.map((x) => ({

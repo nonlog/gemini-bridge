@@ -6,8 +6,11 @@
 //    when the AI Studio or Gemini Web tab is occluded or in the background.
 
 (() => {
-  if (window.__aistudioBridgeMainVersion === "3.13.10") return;
-  window.__aistudioBridgeMainVersion = "3.13.10";
+  if (window.__aistudioBridgeMainVersion === "3.20.11") return;
+  window.__aistudioBridgeMainVersion = "3.20.11";
+  try {
+    document.documentElement?.setAttribute("data-bridge-main-version", "3.20.11");
+  } catch (_) {}
 
   if (!window.__bridgeRpcObserverHooked) {
     window.__bridgeRpcObserverHooked = true;
@@ -379,9 +382,11 @@
     return new File([bytes], String(att.name || "attachment"), { type: mime, lastModified: Date.now() });
   }
 
-  if (!window.__bridgeAttachFilesV351Hooked) {
-    window.__bridgeAttachFilesV351Hooked = true;
-    window.addEventListener("__bridge_attach_files_v351", () => {
+  if (window.__bridgeAttachFilesV351Handler) {
+    window.removeEventListener("__bridge_attach_files_v351", window.__bridgeAttachFilesV351Handler);
+  }
+  window.__bridgeAttachFilesV351Hooked = true;
+  window.__bridgeAttachFilesV351Handler = () => {
       const root = document.documentElement;
       const carrier = document.getElementById("__bridge_files_payload");
       const rawJson = carrier && "value" in carrier ? carrier.value : "";
@@ -477,6 +482,25 @@
       };
       const beforePreviews = countMediaPreviews();
 
+      // Remove stale duplicate attachment chips with matching filenames left over from an earlier failed submit
+      if (composerZone) {
+        try {
+          const incomingNames = new Set(files.map((f) => String(f?.name || "").trim().toLowerCase()).filter(Boolean));
+          if (incomingNames.size > 0) {
+            for (const rmBtn of Array.from(composerZone.querySelectorAll("button.remove-file-button, button[aria-label='Remove file']"))) {
+              const chip = rmBtn.closest("[class*='chip' i], [class*='file' i], [class*='attachment' i], div") || rmBtn.parentElement;
+              const chipText = String(chip?.textContent || "").toLowerCase();
+              for (const fname of incomingNames) {
+                if (chipText.includes(fname)) {
+                  rmBtn.click();
+                  break;
+                }
+              }
+            }
+          }
+        } catch (_) {}
+      }
+
       const methodsTried = [];
       let attached = false;
 
@@ -540,8 +564,8 @@
         "data-bridge-files-ack",
         `ok:${files.length}:${methodsTried.join("+") || "none"}:tag=${targetInput?.tagName || "NONE"}`
       );
-    });
-  }
+    };
+  window.addEventListener("__bridge_attach_files_v351", window.__bridgeAttachFilesV351Handler);
 
   if (!window.__bridgeGeminiPromptHooked) {
     window.__bridgeGeminiPromptHooked = true;
@@ -684,4 +708,212 @@
       root.setAttribute("data-bridge-prompt-ack", `ok:${finalLen}`);
     });
   }
+
+  if (window.__bridgeStudioPromptHandler) {
+    window.removeEventListener("__bridge_set_studio_prompt", window.__bridgeStudioPromptHandler);
+  }
+  window.__bridgeStudioPromptHooked = true;
+  window.__bridgeStudioPromptHandler = () => {
+      const root = document.documentElement;
+      const rawPayload = root.getAttribute("data-bridge-studio-prompt-payload") || "";
+      root.removeAttribute("data-bridge-studio-prompt-payload");
+      let text = "";
+      let preserveFocus = false;
+      try {
+        const parsed = JSON.parse(rawPayload);
+        text = String(parsed?.text ?? "").replace(/\r\n/g, "\n");
+        preserveFocus = Boolean(parsed?.preserveFocus);
+      } catch (_) {
+        text = String(rawPayload || "").replace(/\r\n/g, "\n");
+      }
+
+      const prevActive = preserveFocus ? document.activeElement : null;
+      const selectors = [
+        'ms-code-assistant-chat ms-autocomplete-textarea [role="textbox"][contenteditable]',
+        'ms-code-assistant-chat [role="textbox"][contenteditable]',
+        "ms-code-assistant-chat .input-container textarea",
+        "ms-code-assistant-chat textarea",
+        'ms-applet-generator-form ms-autocomplete-textarea [role="textbox"][contenteditable]',
+        "ms-applet-generator-form .prompt-textarea[contenteditable]",
+        'ms-applet-generator-form [role="textbox"][contenteditable]',
+        "ms-applet-generator-form textarea",
+        'ms-autocomplete-textarea [role="textbox"][contenteditable]',
+        'ms-prompt-box [contenteditable="true"]',
+        'ms-prompt-box [role="textbox"]',
+        "ms-prompt-box textarea",
+        'ms-prompt-input-wrapper [contenteditable="true"]',
+        "ms-prompt-input-wrapper textarea",
+      ];
+
+      let input = null;
+      for (const sel of selectors) {
+        for (const el of document.querySelectorAll(sel)) {
+          if (
+            el.hidden ||
+            el.closest(".monaco-editor") ||
+            el.id === "__bridge_files_payload" ||
+            el.id === "gb-bridge-user-input"
+          ) {
+            continue;
+          }
+          const r = el.getBoundingClientRect?.();
+          if (r && (r.width === 0 || r.height === 0)) continue;
+          input = el;
+          break;
+        }
+        if (input) break;
+      }
+
+      if (!input) {
+        root.setAttribute("data-bridge-studio-prompt-ack", "no-input");
+        return;
+      }
+
+      if (input.tagName === "TEXTAREA" || input.tagName === "INPUT") {
+        const proto = input.tagName === "INPUT" ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+        if (setter) setter.call(input, text);
+        else input.value = text;
+        input.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "insertText", data: text || null }));
+        input.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+        root.setAttribute("data-bridge-studio-prompt-ack", `ok:${text.length}:method=value`);
+        return;
+      }
+
+      const readDraft = () => (input.innerText || input.textContent || "").replace(/\u00a0/g, " ").trim();
+      const selectAll = () => {
+        try {
+          input.focus?.();
+          const sel = window.getSelection?.();
+          if (sel) {
+            const range = document.createRange();
+            range.selectNodeContents(input);
+            sel.removeAllRanges();
+            sel.addRange(range);
+          }
+        } catch (_) {}
+      };
+
+      const methods = [];
+      selectAll();
+
+      if (!text) {
+        try {
+          input.dispatchEvent(
+            new InputEvent("beforeinput", {
+              bubbles: true,
+              cancelable: true,
+              composed: true,
+              inputType: "deleteContentBackward",
+              data: null,
+            })
+          );
+        } catch (_) {}
+        try {
+          if (document.execCommand?.("delete", false, null)) methods.push("exec-del");
+        } catch (_) {}
+        if (readDraft().length > 0) {
+          input.textContent = "";
+          methods.push("dom-clear");
+        }
+        try {
+          input.dispatchEvent(
+            new InputEvent("input", {
+              bubbles: true,
+              composed: true,
+              inputType: "deleteContentBackward",
+              data: null,
+            })
+          );
+        } catch (_) {
+          input.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+        }
+        input.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+      } else {
+        // 1. Try MAIN-world execCommand("insertText") first (fires native beforeinput + input inside Angular NgZone!)
+        let inserted = false;
+        try {
+          if (document.execCommand?.("insertText", false, text)) {
+            if (readDraft().length > 0) {
+              inserted = true;
+              methods.push("exec-insert");
+            }
+          }
+        } catch (_) {}
+
+        // 2. Fallback: MAIN-world synthetic DataTransfer paste
+        if (!inserted) {
+          try {
+            selectAll();
+            if (typeof DataTransfer === "function" && typeof ClipboardEvent === "function") {
+              const dt = new DataTransfer();
+              dt.setData("text/plain", text);
+              try {
+                input.dispatchEvent(
+                  new InputEvent("beforeinput", {
+                    bubbles: true,
+                    cancelable: true,
+                    composed: true,
+                    inputType: "insertFromPaste",
+                    dataTransfer: dt,
+                    data: text,
+                  })
+                );
+              } catch (_) {}
+              input.dispatchEvent(
+                new ClipboardEvent("paste", {
+                  bubbles: true,
+                  cancelable: true,
+                  composed: true,
+                  clipboardData: dt,
+                })
+              );
+              if (readDraft().length > 0) {
+                inserted = true;
+                methods.push("paste");
+              }
+            }
+          } catch (_) {}
+        }
+
+        // 3. Fallback: direct textContent + MAIN-world beforeinput/input/change/keyup
+        if (!inserted) {
+          input.textContent = text;
+          methods.push("dom-text");
+        }
+
+        try {
+          input.dispatchEvent(
+            new InputEvent("input", {
+              bubbles: true,
+              composed: true,
+              inputType: "insertText",
+              data: text,
+            })
+          );
+        } catch (_) {
+          input.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+        }
+        input.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+        try {
+          input.dispatchEvent(new KeyboardEvent("keyup", { key: " ", code: "Space", bubbles: true, composed: true }));
+        } catch (_) {}
+      }
+
+      if (preserveFocus && prevActive && prevActive !== input && typeof prevActive.focus === "function") {
+        try {
+          prevActive.focus();
+        } catch (_) {}
+      }
+
+      const box = input.closest?.("ms-code-assistant-chat, ms-prompt-box, ms-applet-generator-form, form") || document;
+      const sendBtn = box.querySelector?.('button.send-button, button[aria-label="Send"]');
+      const sendDisabled = sendBtn ? Boolean(sendBtn.disabled || sendBtn.getAttribute("aria-disabled") === "true") : null;
+      const finalLen = readDraft().length;
+      root.setAttribute(
+        "data-bridge-studio-prompt-ack",
+        `ok:${finalLen}:method=${methods.join("+") || "none"}:sendDisabled=${sendDisabled}`
+      );
+    };
+  window.addEventListener("__bridge_set_studio_prompt", window.__bridgeStudioPromptHandler);
 })();

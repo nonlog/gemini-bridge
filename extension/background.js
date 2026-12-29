@@ -2164,6 +2164,20 @@ async function handleControlCommand(msg) {
       return;
     }
 
+    if (action === "reload_tab") {
+      const targetId = Number(msg.tabId || msg.targetTabId || 0);
+      if (!targetId) throw new Error("Missing tabId");
+      await chrome.tabs.reload(targetId);
+      sendToHub({
+        type: "control_result",
+        requestId,
+        ok: true,
+        tabId: targetId,
+        state: buildStatusPayload("bridge_status"),
+      });
+      return;
+    }
+
     if (action === "navigate_url") {
       const rawUrl = String(msg.url || "");
       const urlProv = detectProviderFromUrl(rawUrl);
