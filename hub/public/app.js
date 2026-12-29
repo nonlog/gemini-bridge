@@ -5854,6 +5854,7 @@
           <div class="pending-queue-item" data-q-id="${escapeHtml(item.id)}">
             <span class="pending-queue-badge ${item.mode === "steer" ? "steer" : "queue"}">${item.mode === "steer" ? "Steer" : "Queued"}</span>
             <span class="pending-queue-text" title="${escapeHtml(label)}">${escapeHtml(label)}</span>
+            <button type="button" class="pending-queue-now" data-interrupt-queue="${escapeHtml(item.id)}" title="Stop current generation immediately and send this now">Run now</button>
             <button type="button" class="pending-queue-edit" data-edit-queue="${escapeHtml(item.id)}" title="Pull back into input to edit">Edit</button>
             <button type="button" class="pending-queue-del" data-del-queue="${escapeHtml(item.id)}" title="Cancel">✕</button>
           </div>
@@ -5865,6 +5866,22 @@
   pendingQueueStrip?.addEventListener("click", async (ev) => {
     const el = ev.target instanceof Element ? ev.target : null;
     if (!el) return;
+    const interruptBtn = el.closest("[data-interrupt-queue]");
+    if (interruptBtn) {
+      const intId = interruptBtn.getAttribute("data-interrupt-queue");
+      if (!intId) return;
+      interruptBtn.disabled = true;
+      try {
+        const res = await api(`/api/queue/${encodeURIComponent(intId)}/interrupt`, { method: "POST" });
+        if (res.queue) pendingQueueState = res.queue;
+        showToast("Interrupting current step and sending your message now…", 2400);
+        renderStudioChromeAndSettings();
+      } catch (err) {
+        interruptBtn.disabled = false;
+        showToast(err.message || "Failed to interrupt run", 2600);
+      }
+      return;
+    }
     const editBtn = el.closest("[data-edit-queue]");
     const delBtn = el.closest("[data-del-queue]");
     const targetId = editBtn?.getAttribute("data-edit-queue") || delBtn?.getAttribute("data-del-queue");

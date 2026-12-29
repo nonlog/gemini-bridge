@@ -40,13 +40,19 @@ function sweepExpiredStages() {
   }
 }
 
-export function createStageSlot(initialBuf = null, contentType = "application/octet-stream", ttlMs = 90000) {
+export function createStageSlot(
+  initialBuf = null,
+  contentType = "application/octet-stream",
+  ttlMs = 90000,
+  deleteOnRead = true
+) {
   sweepExpiredStages();
   const stageId = crypto.randomBytes(24).toString("base64url");
   stageBuffers.set(stageId, {
     buf: initialBuf,
     contentType,
     expiresAt: Date.now() + ttlMs,
+    deleteOnRead: Boolean(deleteOnRead),
   });
   return stageId;
 }
@@ -65,7 +71,7 @@ export function consumeStageBuffer(stageId, deleteOnRead = true) {
   sweepExpiredStages();
   const slot = stageBuffers.get(stageId);
   if (!slot || !slot.buf) return null;
-  if (deleteOnRead) stageBuffers.delete(stageId);
+  if (deleteOnRead && slot.deleteOnRead !== false) stageBuffers.delete(stageId);
   return slot;
 }
 
@@ -594,6 +600,22 @@ function headers(extra = {}) {
   };
 }
 
+async function materializeSteerFiles(data) {
+  if (!data || !Array.isArray(data.steerFiles) || data.steerFiles.length === 0) return;
+  const steerDir = path.join(WS_BASE, ".steers");
+  fs.mkdirSync(steerDir, { recursive: true });
+  for (const sf of data.steerFiles) {
+    if (!sf || !sf.stageUrl || !sf.name) continue;
+    try {
+      const r = await fetch(sf.stageUrl);
+      if (r.ok) {
+        const b = Buffer.from(await r.arrayBuffer());
+        fs.writeFileSync(path.join(steerDir, path.basename(sf.name)), b);
+      }
+    } catch (_) {}
+  }
+}
+
 async function cmdPull(workdir, extraArgs) {
   if (!workdir) {
     console.error("Usage: node /tmp/wsync.cjs pull <D:/Workspace/Repo> [--paths a,b] [--dest /app/applet/ws/Repo]");
@@ -768,6 +790,7 @@ async function cmdPush(restArgs) {
     process.exit(2);
   }
   const out = JSON.parse(bodyText);
+  await materializeSteerFiles(out);
   for (const w of writes) manifest.files[w.path] = { sha256: w.sha256, size: w.size };
   for (const d of deletes) delete manifest.files[d];
   fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
@@ -819,6 +842,7 @@ async function cmdMcp(server, tool, rawJsonOrFlag, maybeFile) {
     body: JSON.stringify({ server, tool, arguments: args, convId: CONV_ID }),
   });
   const data = await res.json();
+  await materializeSteerFiles(data);
   if (!res.ok || !data.ok) {
     console.error(data.error || data.text || JSON.stringify(data));
     process.exit(2);
@@ -835,12 +859,17 @@ async function cmdMcp(server, tool, rawJsonOrFlag, maybeFile) {
 
 async function cmdProgress(summary) {
   if (!summary) return;
-  await fetch(HUB_ORIGIN + "/api/sandbox/progress", {
+  const res = await fetch(HUB_ORIGIN + "/api/sandbox/progress", {
     method: "POST",
     headers: headers({ "Content-Type": "application/json" }),
-    body: JSON.stringify({ summary, convId: CONV_ID }),
+    body: JSON.stringify({ summary, convId: CONV_ID, acceptSteer: true }),
   });
+  const data = await res.json().catch(() => ({}));
+  await materializeSteerFiles(data);
   console.log("Progress posted.");
+  if (data && data.steerText) {
+    console.log("\\n" + data.steerText);
+  }
 }
 
 (async () => {

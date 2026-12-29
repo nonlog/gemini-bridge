@@ -2637,6 +2637,26 @@ button, input, select, textarea {
   white-space: nowrap;
 }
 
+.pending-queue-now {
+  appearance: none;
+  border: 1px solid var(--border-card);
+  background: var(--surface-card);
+  color: var(--accent-solid);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+  flex-shrink: 0;
+  white-space: nowrap;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.pending-queue-now:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent-solid);
+}
+
 .pending-queue-edit,
 .pending-queue-del {
   appearance: none;

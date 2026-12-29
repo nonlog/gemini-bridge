@@ -32,7 +32,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HUB_ROOT = path.resolve(__dirname, "..");
 const PUBLIC_DIR = path.join(HUB_ROOT, "public");
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(HUB_ROOT, "data"));
-export const HUB_VERSION = "3.20.3";
+export const HUB_VERSION = "3.20.4";
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -408,6 +408,8 @@ export async function createHubServer(options = {}) {
     broadcastToClients,
     getExtensionState: () => extensionState,
     reconnectGraceMs,
+    dataDir,
+    uploadsDir,
   });
 
   function getBridgeStatePayload() {
@@ -669,6 +671,14 @@ export async function createHubServer(options = {}) {
             text: `Synced to ${body?.workdir} via ${out.serverName}\nWritten: ${(out.written || []).join(", ") || "(none)"}\nDeleted: ${(out.deleted || []).join(", ") || "(none)"}\n${out.verifyOutput || ""}`.trim(),
             durationMs: Date.now() - startedAt,
           });
+          const steered = orchestrator.consumePendingSteersForSandbox(convId, publicOrigin);
+          if (steered) {
+            out.verifyOutput = out.verifyOutput
+              ? `${out.verifyOutput}\n\n${steered.steerNoticeText}`
+              : steered.steerNoticeText;
+            out.steerText = steered.steerNoticeText;
+            out.steerFiles = steered.steerFiles;
+          }
           return sendJson(res, out.ok ? 200 : 422, out);
         }
 
@@ -719,11 +729,18 @@ export async function createHubServer(options = {}) {
 
         if (pathname === "/api/sandbox/progress" && req.method === "POST") {
           const body = await readJsonBody(req);
+          const convId = orchestrator.resolveSandboxTargetConvId(body?.convId || convHeader);
           orchestrator.postSandboxProgress({
-            convId: body?.convId || convHeader,
+            convId,
             summary: body?.summary || "",
           });
-          return sendJson(res, 200, { ok: true });
+          const steered = body?.acceptSteer
+            ? orchestrator.consumePendingSteersForSandbox(convId, publicOrigin)
+            : null;
+          return sendJson(res, 200, {
+            ok: true,
+            ...(steered ? { steerText: steered.steerNoticeText, steerFiles: steered.steerFiles } : {}),
+          });
         }
 
         return sendJson(res, 404, { ok: false, error: "Unknown sandbox endpoint" });
@@ -1427,6 +1444,22 @@ export async function createHubServer(options = {}) {
             })
             .catch(() => {});
           return sendJson(res, 202, { ok: true });
+        }
+
+        const queueInterruptMatch = pathname.match(/^\/api\/queue\/([A-Za-z0-9._-]+)\/interrupt$/);
+        if (queueInterruptMatch && req.method === "POST") {
+          const itemId = decodeURIComponent(queueInterruptMatch[1]);
+          const resInt = orchestrator.interruptWithPendingItem(itemId);
+          if (!resInt) {
+            return sendJson(res, 404, { ok: false, error: "Pending item not found" });
+          }
+          broadcastBridgeState();
+          return sendJson(res, 200, {
+            ok: true,
+            interrupted: true,
+            itemId,
+            queue: orchestrator.getQueueSnapshot(),
+          });
         }
 
         const queueDeleteMatch = pathname.match(/^\/api\/queue\/([A-Za-z0-9._-]+)$/);

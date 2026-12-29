@@ -5,6 +5,8 @@
 // - Filters active MCP servers & tools per Run Settings + mid-chat signature delta updates
 // - Streams Thought trace + Prose, tracks turn duration & AI Studio token count, truncates >12KB outputs
 import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import {
   DEFAULT_GEMINI_MAX_TOOL_ROUNDS,
   DEFAULT_MAX_TOOL_ROUNDS,
@@ -17,6 +19,7 @@ import {
   pushWorkspaceChanges,
   isGatedSandboxFileTool,
   inferConversationWorkdir,
+  createStageSlot,
 } from "./sandbox-sync.mjs";
 import { generateSmartTitle, isPlaceholderOrDumpTitle, isCompactionOrTrivialPrompt } from "./auto-title.mjs";
 
@@ -1399,6 +1402,8 @@ export class BridgeOrchestrator {
     autoHealDelayMs = 3500,
     maxAutoHealAttempts = 3,
     publicHubUrl = "",
+    dataDir = "",
+    uploadsDir = "",
   }) {
     this.db = db;
     this.mcpPool = mcpPool;
@@ -1413,6 +1418,8 @@ export class BridgeOrchestrator {
       /\/+$/,
       ""
     );
+    this.dataDir = dataDir ? path.resolve(dataDir) : "";
+    this.uploadsDir = uploadsDir ? path.resolve(uploadsDir) : this.dataDir ? path.join(this.dataDir, "uploads") : "";
     let savedSbSecret = "";
     try {
       savedSbSecret = String(this.db.getSetting?.("sandboxSyncSecret", "") || "").trim();
@@ -1432,33 +1439,83 @@ export class BridgeOrchestrator {
     this.pendingSteers = []; // Array<{ id, conversationId, text, attachments, attachmentMetas, createdAt }>
     this.pendingQueue = [];  // Array<{ id, conversationId, text, attachments, attachmentMetas, createdAt }>
     this.restoredCheckpoint = null;
+    this.restoredCheckpoints = [];
     this.resumeInProgress = false;
     this.disconnectGraceTimer = null;
     this.disconnectedSince = 0;
     this.quotaReset = this._restorePersistedQuotaReset();
 
-    // Load persisted activeRun checkpoint if Hub restarted mid-generation
+    // Load persisted activeRun checkpoint(s) if Hub restarted mid-generation
     try {
       const cp = this.db.getActiveRunCheckpoint?.();
-      if (cp && cp.conversationId && Date.now() - (cp.updatedAt || cp.startedAt || 0) < 25 * 60 * 1000) {
-        this.restoredCheckpoint = cp;
-        if (Array.isArray(cp.pendingSteers)) this.pendingSteers = cp.pendingSteers;
-        if (Array.isArray(cp.pendingQueue)) this.pendingQueue = cp.pendingQueue;
-        this.activeRuns.set(cp.conversationId, {
-          conversationId: cp.conversationId,
-          provider: cp.provider || "aistudio",
-          targetTabId: cp.targetTabId || null,
-          requestId: cp.requestId || null,
-          round: cp.round || 1,
-          maxToolRounds: cp.maxToolRounds || DEFAULT_MAX_TOOL_ROUNDS,
-          phase: cp.phase || "streaming",
-          startedAt: cp.startedAt || Date.now(),
-          reconnecting: true,
-          cancelled: false,
-          resumingFromCheckpoint: true,
-        });
+      if (cp && Date.now() - (cp.updatedAt || cp.startedAt || 0) < 25 * 60 * 1000) {
+        if (Array.isArray(cp.pendingSteers)) this.pendingSteers = cp.pendingSteers.map((x) => this._hydrateItemAttachmentsFromDisk(x));
+        if (Array.isArray(cp.pendingQueue)) this.pendingQueue = cp.pendingQueue.map((x) => this._hydrateItemAttachmentsFromDisk(x));
+        const runEntries =
+          Array.isArray(cp.activeRuns) && cp.activeRuns.length > 0
+            ? cp.activeRuns
+            : cp.conversationId && cp.phase !== "idle"
+            ? [cp]
+            : [];
+        for (const r of runEntries) {
+          if (!r || !r.conversationId) continue;
+          this.restoredCheckpoints.push(r);
+          this.activeRuns.set(r.conversationId, {
+            conversationId: r.conversationId,
+            provider: r.provider || "aistudio",
+            targetTabId: r.targetTabId || null,
+            requestId: r.requestId || null,
+            round: r.round || 1,
+            maxToolRounds: r.maxToolRounds || DEFAULT_MAX_TOOL_ROUNDS,
+            phase: r.phase || "streaming",
+            startedAt: r.startedAt || Date.now(),
+            reconnecting: true,
+            cancelled: false,
+            resumingFromCheckpoint: true,
+          });
+        }
+        this.restoredCheckpoint = this.restoredCheckpoints[0] || null;
       } else if (cp) {
         this.db.setActiveRunCheckpoint?.(null);
+      }
+
+      // Optional pre-restart multi-run handoff file (bridges v3.20.0 single-run SIGTERM -> v3.20.4 multi-run)
+      if (this.dataDir) {
+        const handoffPath = path.join(this.dataDir, "pre-restart-runs.json");
+        if (fs.existsSync(handoffPath)) {
+          const ho = JSON.parse(fs.readFileSync(handoffPath, "utf8"));
+          try { fs.rmSync(handoffPath, { force: true }); } catch (_) {}
+          if (ho && Date.now() - Number(ho.savedAt || 0) < 90000) {
+            for (const r of ho.activeRuns || []) {
+              if (!r?.conversationId || this.activeRuns.has(r.conversationId)) continue;
+              this.restoredCheckpoints.push(r);
+              this.activeRuns.set(r.conversationId, {
+                conversationId: r.conversationId,
+                provider: r.provider || "aistudio",
+                targetTabId: r.targetTabId || null,
+                requestId: r.requestId || null,
+                round: r.round || 1,
+                maxToolRounds: r.maxToolRounds || DEFAULT_MAX_TOOL_ROUNDS,
+                phase: r.phase || "streaming",
+                startedAt: r.startedAt || Date.now(),
+                reconnecting: true,
+                cancelled: false,
+                resumingFromCheckpoint: true,
+              });
+            }
+            for (const st of ho.steers || []) {
+              if (st?.id && !this.pendingSteers.some((x) => x.id === st.id)) {
+                this.pendingSteers.push(this._hydrateItemAttachmentsFromDisk(st));
+              }
+            }
+            for (const qu of ho.queued || []) {
+              if (qu?.id && !this.pendingQueue.some((x) => x.id === qu.id)) {
+                this.pendingQueue.push(this._hydrateItemAttachmentsFromDisk(qu));
+              }
+            }
+            this.restoredCheckpoint = this.restoredCheckpoints[0] || this.restoredCheckpoint;
+          }
+        }
       }
     } catch (_) {}
   }
@@ -1497,6 +1554,137 @@ export class BridgeOrchestrator {
       if (r) return r.conversationId;
     }
     return "";
+  }
+
+  _readAttachmentBuffer(attOrMeta) {
+    if (!attOrMeta) return null;
+    if (typeof attOrMeta.dataUrl === "string" && attOrMeta.dataUrl.startsWith("data:")) {
+      const m = attOrMeta.dataUrl.match(/^data:([^;,]+)?(?:;base64)?,([\s\S]+)$/);
+      if (m) {
+        return {
+          buf: Buffer.from(m[2].replace(/\s+/g, ""), "base64"),
+          mimeType: String(attOrMeta.mimeType || m[1] || "application/octet-stream").trim(),
+          name: String(attOrMeta.name || "attachment"),
+        };
+      }
+    }
+    if (this.uploadsDir && typeof attOrMeta.url === "string" && attOrMeta.url.startsWith("/api/uploads/")) {
+      const safeName = path.basename(attOrMeta.url.split("?")[0]);
+      const fullPath = path.resolve(this.uploadsDir, safeName);
+      if (fullPath.startsWith(this.uploadsDir) && fs.existsSync(fullPath)) {
+        try {
+          const buf = fs.readFileSync(fullPath);
+          return {
+            buf,
+            mimeType: String(attOrMeta.mimeType || "application/octet-stream").trim(),
+            name: String(attOrMeta.name || safeName),
+          };
+        } catch (_) {}
+      }
+    }
+    return null;
+  }
+
+  _hydrateItemAttachmentsFromDisk(item) {
+    if (!item || typeof item !== "object") return item;
+    const metas = Array.isArray(item.attachmentMetas) ? item.attachmentMetas : [];
+    const existing = Array.isArray(item.attachments) ? item.attachments : [];
+    if (existing.length > 0 || metas.length === 0) return item;
+    const hydrated = [];
+    for (const meta of metas) {
+      const loaded = this._readAttachmentBuffer(meta);
+      if (loaded && loaded.buf) {
+        hydrated.push({
+          name: loaded.name,
+          mimeType: loaded.mimeType,
+          size: loaded.buf.length,
+          dataUrl: `data:${loaded.mimeType};base64,${loaded.buf.toString("base64")}`,
+        });
+      }
+    }
+    return { ...item, attachments: hydrated };
+  }
+
+  consumePendingSteersForSandbox(convId = "", publicOrigin = "") {
+    const targetConvId = this.resolveSandboxTargetConvId(convId);
+    if (!targetConvId || this.pendingSteers.length === 0) return null;
+    const steersForHere = [];
+    this.pendingSteers = this.pendingSteers.filter((s) => {
+      if (s && s.conversationId === targetConvId) {
+        steersForHere.push(s);
+        return false;
+      }
+      return true;
+    });
+    if (steersForHere.length === 0) return null;
+
+    this._saveRunCheckpoint();
+    this.broadcastQueueUpdate();
+
+    const origin = String(publicOrigin || this.publicHubUrl || "https://gemini.414222.xyz").replace(/\/+$/, "");
+    const steerFiles = [];
+    const blocks = [];
+    let fileCounter = 0;
+
+    for (const stItem of steersForHere) {
+      const steerUserMsg = this.db.addMessage(targetConvId, "user", stItem.text || "", {
+        source: "bridge-steer",
+        steeredMidRun: true,
+        ...(Array.isArray(stItem.attachmentMetas) && stItem.attachmentMetas.length > 0
+          ? { attachments: stItem.attachmentMetas }
+          : {}),
+      });
+      this.broadcastToClients({ type: "message_added", conversationId: targetConvId, message: steerUserMsg });
+
+      const sources =
+        Array.isArray(stItem.attachmentMetas) && stItem.attachmentMetas.length > 0
+          ? stItem.attachmentMetas
+          : Array.isArray(stItem.attachments)
+          ? stItem.attachments
+          : [];
+      const fileLines = [];
+      for (const src of sources) {
+        const loaded = this._readAttachmentBuffer(src);
+        if (!loaded || !loaded.buf) continue;
+        fileCounter += 1;
+        const safeBase = loaded.name.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 72) || `steer_${fileCounter}.bin`;
+        const stagedName = `${fileCounter}-${safeBase}`;
+        const stageId = createStageSlot(loaded.buf, loaded.mimeType, 30 * 60 * 1000, false);
+        const stageUrl = `${origin}/api/sandbox/stage/${stageId}`;
+        steerFiles.push({
+          name: stagedName,
+          mimeType: loaded.mimeType,
+          size: loaded.buf.length,
+          stageUrl,
+        });
+        fileLines.push(
+          `  - ${stagedName} (${loaded.mimeType}, ${Math.max(1, Math.round(loaded.buf.length / 1024))} KB):\n` +
+            `    Download into your sandbox & inspect right now:\n` +
+            `    mkdir -p /app/applet/ws/.steers && curl -fsSL "${stageUrl}" -o "/app/applet/ws/.steers/${stagedName}"\n` +
+            `    Then call your native \`view_file\` tool on \`ws/.steers/${stagedName}\`!`
+        );
+      }
+
+      blocks.push(
+        [
+          stItem.text ? `User message:\n${stItem.text}` : "User sent attached file(s):",
+          ...(fileLines.length > 0 ? [`Attached file(s):\n${fileLines.join("\n")}`] : []),
+        ].join("\n")
+      );
+    }
+
+    const steerNoticeText = [
+      "================================================================",
+      "[URGENT USER MID-RUN STEER / NEW INSTRUCTION — READ IMMEDIATELY]",
+      "The user just sent a live mid-run steer while you were working:",
+      "",
+      blocks.join("\n\n---\n\n"),
+      "",
+      "ACTION REQUIRED: Stop any obsolete checks that conflict with this steer, inspect any attached steer file(s), and incorporate the user's new instruction immediately in this turn!",
+      "================================================================",
+    ].join("\n");
+
+    return { steerNoticeText, steerFiles };
   }
 
   recordSandboxActivity({ convId = "", server = "sandbox", tool = "sync", args = {}, ok = true, text = "", durationMs = 0 }) {
@@ -1641,7 +1829,22 @@ export class BridgeOrchestrator {
         text: rawText,
         durationMs,
       });
-      return callOk ? { ok: true, text: rawText, durationMs } : { ok: false, error: rawText, text: rawText, durationMs };
+      const steered = this.consumePendingSteersForSandbox(targetConvId);
+      const outTextWithSteer = steered ? `${rawText}\n\n${steered.steerNoticeText}` : rawText;
+      return callOk
+        ? {
+            ok: true,
+            text: outTextWithSteer,
+            durationMs,
+            ...(steered ? { steerText: steered.steerNoticeText, steerFiles: steered.steerFiles } : {}),
+          }
+        : {
+            ok: false,
+            error: outTextWithSteer,
+            text: outTextWithSteer,
+            durationMs,
+            ...(steered ? { steerText: steered.steerNoticeText, steerFiles: steered.steerFiles } : {}),
+          };
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
       const durationMs = Date.now() - startedAt;
@@ -1654,7 +1857,14 @@ export class BridgeOrchestrator {
         text: errMsg,
         durationMs,
       });
-      return { ok: false, error: errMsg, durationMs };
+      const steered = this.consumePendingSteersForSandbox(targetConvId);
+      const errWithSteer = steered ? `${errMsg}\n\n${steered.steerNoticeText}` : errMsg;
+      return {
+        ok: false,
+        error: errWithSteer,
+        durationMs,
+        ...(steered ? { steerText: steered.steerNoticeText, steerFiles: steered.steerFiles } : {}),
+      };
     }
   }
 
@@ -1723,6 +1933,16 @@ export class BridgeOrchestrator {
       this._syncRunStateToExtension();
       return;
     }
+    const allRuns = Array.from(this.activeRuns.values()).map((r) => ({
+      conversationId: r.conversationId,
+      provider: r.provider || "aistudio",
+      targetTabId: r.targetTabId || null,
+      requestId: r.requestId || null,
+      round: r.round || 1,
+      maxToolRounds: r.maxToolRounds || DEFAULT_MAX_TOOL_ROUNDS,
+      phase: r.phase || "thinking",
+      startedAt: r.startedAt || Date.now(),
+    }));
     this.db.setActiveRunCheckpoint({
       conversationId: primaryRun.conversationId,
       provider: primaryRun.provider || "aistudio",
@@ -1733,6 +1953,7 @@ export class BridgeOrchestrator {
       phase: primaryRun.phase || "thinking",
       startedAt: primaryRun.startedAt || Date.now(),
       updatedAt: Date.now(),
+      activeRuns: allRuns,
       pendingSteers: this._stripLargeDataUrlsForCheckpoint(this.pendingSteers),
       pendingQueue: this._stripLargeDataUrlsForCheckpoint(this.pendingQueue),
       ...extra,
@@ -1861,11 +2082,33 @@ export class BridgeOrchestrator {
       }
     }
     if (!target) return null;
+    target = this._hydrateItemAttachmentsFromDisk(target);
+
+    // Preserve any sibling pending steers for this same conversation by merging them into this interrupted turn!
+    const siblingSteers = [];
+    this.pendingSteers = this.pendingSteers.filter((s) => {
+      if (s && s.conversationId === target.conversationId) {
+        siblingSteers.push(this._hydrateItemAttachmentsFromDisk(s));
+        return false;
+      }
+      return true;
+    });
+    if (siblingSteers.length > 0) {
+      const texts = [target.text, ...siblingSteers.map((s) => s.text)].filter(Boolean);
+      target.text = texts.join("\n\n");
+      target.attachments = [...(target.attachments || []), ...siblingSteers.flatMap((s) => s.attachments || [])];
+      target.attachmentMetas = [
+        ...(target.attachmentMetas || []),
+        ...siblingSteers.flatMap((s) => s.attachmentMetas || []),
+      ];
+    }
+
     const targetRun = this._getRun(target.conversationId);
     if (!target.targetTabId && targetRun?.targetTabId) {
       target.targetTabId = targetRun.targetTabId;
       target.fromNativeTab = true;
     }
+    target._afterInterrupt = Boolean(targetRun);
     this.pendingQueue.unshift(target);
     if (targetRun) {
       this.cancelActiveRun(target.conversationId);
@@ -1893,7 +2136,10 @@ export class BridgeOrchestrator {
       );
     }
     if (pickIdx === -1) return;
-    const [next] = this.pendingQueue.splice(pickIdx, 1);
+    const [rawNext] = this.pendingQueue.splice(pickIdx, 1);
+    const next = this._hydrateItemAttachmentsFromDisk(rawNext);
+    const drainDelay = next?._afterInterrupt ? Math.max(1100, this.queueDrainDelayMs) : this.queueDrainDelayMs;
+    if (next) delete next._afterInterrupt;
     this._saveRunCheckpoint();
     this.broadcastQueueUpdate();
     if (!next || !next.conversationId) return;
@@ -1912,7 +2158,7 @@ export class BridgeOrchestrator {
           ? { fromNativeTab: true, targetTabId: next.targetTabId }
           : {}),
       }).catch(() => {});
-    }, this.queueDrainDelayMs);
+    }, drainDelay);
   }
 
   _serializeRun(run) {
@@ -2347,15 +2593,25 @@ export class BridgeOrchestrator {
       }
     }
 
-    // If Hub restarted while a turn was in-flight, seamlessly adopt and continue the restored run!
-    const cpRun = this.restoredCheckpoint?.conversationId ? this._getRun(this.restoredCheckpoint.conversationId) : null;
-    if (this.restoredCheckpoint && cpRun?.resumingFromCheckpoint && !this.resumeInProgress) {
-      const cp = this.restoredCheckpoint;
+    // If Hub restarted while one or more turns were in-flight, seamlessly adopt and continue all restored runs!
+    const toResume = (this.restoredCheckpoints && this.restoredCheckpoints.length > 0
+      ? this.restoredCheckpoints
+      : this.restoredCheckpoint
+      ? [this.restoredCheckpoint]
+      : []
+    ).filter((c) => c?.conversationId && this._getRun(c.conversationId)?.resumingFromCheckpoint);
+    if (toResume.length > 0 && !this.resumeInProgress) {
       this.restoredCheckpoint = null;
+      this.restoredCheckpoints = [];
       this.resumeInProgress = true;
-      cpRun.reconnecting = false;
-      cpRun.resumingFromCheckpoint = false;
-      this._resumeFromRestoredCheckpoint(cp).finally(() => {
+      for (const c of toResume) {
+        const r = this._getRun(c.conversationId);
+        if (r) {
+          r.reconnecting = false;
+          r.resumingFromCheckpoint = false;
+        }
+      }
+      Promise.allSettled(toResume.map((c) => this._resumeFromRestoredCheckpoint(c))).finally(() => {
         this.resumeInProgress = false;
       });
       return;
@@ -4266,7 +4522,8 @@ export class BridgeOrchestrator {
         const steerBlocks = [];
         if (steersForHere.length > 0) {
           this.broadcastQueueUpdate();
-          for (const stItem of steersForHere) {
+          for (const rawStItem of steersForHere) {
+            const stItem = this._hydrateItemAttachmentsFromDisk(rawStItem);
             const stText = stItem.text || (stItem.attachments?.length ? "Please inspect the newly attached file(s)." : "");
             const steerUserMsg = this.db.addMessage(conversationId, "user", stItem.text || "", {
               source: "bridge-steer",
