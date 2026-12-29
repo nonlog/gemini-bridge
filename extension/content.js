@@ -133,6 +133,57 @@
   let hubPendingItems = [];
   let hubStatusSynced = false;
   const contentBootedAt = Date.now();
+  let lastKnownHref = location.href;
+  let lastRouteChangedAt = contentBootedAt;
+  function refreshRouteChangeClock() {
+    if (location.href !== lastKnownHref) {
+      lastKnownHref = location.href;
+      lastRouteChangedAt = Date.now();
+    }
+    return lastRouteChangedAt;
+  }
+
+  function isConcreteExistingStudioUrl(mode = detectMode()) {
+    const cleanPath = String(location.pathname || "")
+      .replace(/^\/u\/\d+(?=\/)/, "")
+      .replace(/^\/app(?=\/(?:apps|prompts)\/)/i, "")
+      .replace(/\/+$/, "");
+    if (mode === "apps" || /^\/apps\//i.test(cleanPath)) {
+      const m = cleanPath.match(/^\/apps\/((?:drive\/)?[A-Za-z0-9_.-]+)$/i);
+      if (!m) return false;
+      const sub = m[1].toLowerCase();
+      return (
+        sub !== "gallery" &&
+        sub !== "showcase" &&
+        sub !== "wrapped" &&
+        sub !== "bundled" &&
+        !sub.startsWith("bundled/")
+      );
+    }
+    const pm = cleanPath.match(/^\/prompts\/([A-Za-z0-9_.-]+)$/i);
+    return Boolean(pm && !/^(?:new|new_chat|new-chat)$/i.test(pm[1]));
+  }
+
+  function isConcreteSessionHydrating(mode, modelTurnCount, userTurnCount) {
+    if (activeRun) return false;
+    if (!isConcreteExistingStudioUrl(mode)) return false;
+    if (modelTurnCount > 0 || userTurnCount > 0) return false;
+    const sinceNavMs = Date.now() - Math.max(contentBootedAt, refreshRouteChangeClock());
+    if (mode === "apps") {
+      const chat = document.querySelector("ms-code-assistant-chat");
+      if (!chat) return sinceNavMs < 12000;
+      const loadingIndicator = chat.querySelector(
+        "mat-spinner, mat-progress-spinner, mat-progress-bar, [role='progressbar'], .loading-spinner, .chat-loading"
+      );
+      if (loadingIndicator && isVisible(loadingIndicator)) return sinceNavMs < 15000;
+      return sinceNavMs < 3200;
+    }
+    const chatSpinner = document.querySelector(
+      "ms-playground mat-spinner, ms-playground mat-progress-spinner, ms-playground mat-progress-bar, main mat-spinner, main mat-progress-spinner"
+    );
+    if (chatSpinner && isVisible(chatSpinner)) return sinceNavMs < 12000;
+    return sinceNavMs < 2200;
+  }
   let mcpHandoffGraceUntil = 0;
   let mcpHandoffGraceTimer = null;
   let chatTurnsMutationSeq = 0;
@@ -2359,17 +2410,83 @@
     }
   }
 
-  function getUserTurnCount(mode = detectMode()) {
+  function getNativeUserTurnElements(mode = detectMode()) {
     if (mode === "apps") {
       const chat = document.querySelector("ms-code-assistant-chat");
-      if (!chat) return 0;
-      const userBubbles = chat.querySelectorAll(".bubble.user, [data-turn-role='User' i], [data-turn-role='user' i]");
-      return userBubbles.length;
+      if (!chat) return [];
+      return Array.from(
+        chat.querySelectorAll(".bubble.user, [data-turn-role='User' i], [data-turn-role='user' i]")
+      ).filter((el) => !el.closest("#gb-bridge-chat-stage"));
     }
     return Array.from(document.querySelectorAll("[data-turn-role]")).filter((el) => {
+      if (el.closest("#gb-bridge-chat-stage")) return false;
       const role = (el.getAttribute("data-turn-role") || "").toLowerCase();
       return role === "user";
-    }).length;
+    });
+  }
+
+  function getUserTurnCount(mode = detectMode()) {
+    return getNativeUserTurnElements(mode).length;
+  }
+
+  function getLastUserTurnElement(mode = detectMode()) {
+    const list = getNativeUserTurnElements(mode);
+    return list.length > 0 ? list[list.length - 1] : null;
+  }
+
+  function getLastUserTurnRawText(mode = detectMode()) {
+    const lastEl = getLastUserTurnElement(mode);
+    if (!lastEl) return "";
+    try {
+      const extracted = extractStudioUserTurnText(lastEl);
+      const raw = (lastEl.textContent || "").replace(/\s+/g, " ").trim();
+      return extracted ? `${extracted}\n${raw}` : raw;
+    } catch (_) {
+      return (lastEl.textContent || "").replace(/\s+/g, " ").trim();
+    }
+  }
+
+  function doesDomUserTurnMatchOutbound(
+    mode,
+    outboundText,
+    baselineUserEl,
+    baselineCount = 0,
+    baselineUserCount = 0
+  ) {
+    const list = getNativeUserTurnElements(mode);
+    const curEl = list.length > 0 ? list[list.length - 1] : null;
+    if (!curEl || curEl === baselineUserEl) return false;
+    if (baselineCount === 0 && baselineUserCount === 0 && list.length >= 2 && isConcreteExistingStudioUrl(mode)) {
+      const modelTurnsNow = getModelTurnElements(mode);
+      if (modelTurnsNow.length >= 1) {
+        const lastExtracted = extractModelTurn(modelTurnsNow[modelTurnsNow.length - 1], true);
+        if (lastExtracted.hasCompletedAppsDuration) return false;
+      }
+    }
+    const trimmedOut = String(outboundText || "").trim();
+    if (!trimmedOut) return true;
+    const domCombined = getLastUserTurnRawText(mode);
+    if (!domCombined) return false;
+
+    const normSpace = (s) => String(s || "").replace(/\s+/g, " ").trim();
+    const stripAlnumCjk = (s) => String(s || "").replace(/[^\p{L}\p{N}]+/gu, "").toLowerCase();
+
+    const domNorm = normSpace(domCombined);
+    const domStrip = stripAlnumCjk(domCombined);
+    if (/@@MCP-RESULT@@/i.test(trimmedOut)) {
+      return /@@MCP-RESULT@@|mcpresult/i.test(domCombined) || domStrip.includes("mcpresult");
+    }
+
+    const reqMatch = trimmedOut.match(/User request:\s*([\s\S]+)$/i);
+    const corePrompt = reqMatch ? reqMatch[1].trim() : trimmedOut;
+    const coreStrip = stripAlnumCjk(corePrompt);
+    if (coreStrip.length > 0) {
+      const headProbe = coreStrip.slice(0, 42);
+      const tailProbe = coreStrip.slice(-42);
+      return domStrip.includes(headProbe) || domStrip.includes(tailProbe);
+    }
+    const coreNorm = normSpace(corePrompt);
+    return coreNorm.length > 0 ? domNorm.includes(coreNorm.slice(0, 42)) : true;
   }
 
   function detectStudioErrorBannerText(runRef = null) {
@@ -9263,6 +9380,8 @@
     const model = detectCurrentModel(mode);
     const subMode = detectSubMode(mode);
     const turns = getModelTurnElements(mode);
+    const userTurnCount = getUserTurnCount(mode);
+    const hydrating = isConcreteSessionHydrating(mode, turns.length, userTurnCount);
     const tok = detectTokenUsage();
     const acct = detectAccountProfile();
 
@@ -9287,8 +9406,10 @@
       tokenCount: tok.tokenCount,
       tokenText: tok.tokenText,
       turnCount: turns.length,
+      userTurnCount,
+      hydrating,
       directIntercept,
-      ready: Boolean(input),
+      ready: Boolean(input && !hydrating),
       busy: Boolean(activeRun || isNativePageGenerating(mode)),
       navNonce: window.__bridgeNavNonce || "",
     };
@@ -9327,6 +9448,36 @@
       await sleep(220);
     }
     return !isNativePageGenerating();
+  }
+
+  async function waitForConcreteHistoryHydration(mode, expectedHasHistory = false) {
+    if (!isConcreteExistingStudioUrl(mode)) return;
+    if (getModelTurnElements(mode).length > 0 || getUserTurnCount(mode) > 0) return;
+    const maxWaitMs = expectedHasHistory ? 10500 : 3400;
+    const waitStart = Date.now();
+    while (Date.now() - waitStart < maxWaitMs) {
+      const mLen = getModelTurnElements(mode).length;
+      const uLen = getUserTurnCount(mode);
+      if (mLen > 0 || uLen > 0) break;
+      if (!expectedHasHistory && !isConcreteSessionHydrating(mode, mLen, uLen)) break;
+      await sleep(180);
+    }
+    let prevSig = `${getModelTurnElements(mode).length}:${getUserTurnCount(mode)}`;
+    if (prevSig !== "0:0") {
+      let stableCount = 0;
+      const settleStart = Date.now();
+      while (Date.now() - settleStart < 2200) {
+        await sleep(180);
+        const nextSig = `${getModelTurnElements(mode).length}:${getUserTurnCount(mode)}`;
+        if (nextSig === prevSig) {
+          stableCount += 1;
+          if (stableCount >= 2) break;
+        } else {
+          prevSig = nextSig;
+          stableCount = 0;
+        }
+      }
+    }
   }
 
 
@@ -9372,7 +9523,7 @@
     }
   }
 
-  async function executePromptTurn(requestId, text, attachments = [], adoptInPlace = false) {
+  async function executePromptTurn(requestId, text, attachments = [], adoptInPlace = false, turnOptions = {}) {
     // Idempotency guard if Hub re-sent submit_prompt during reconnect
     if (activeRun && activeRun.requestId === requestId) return;
     if (recentCompletedTurns.has(requestId)) {
@@ -9397,6 +9548,7 @@
       thoughtStartedAt: 0,
       thoughtEndedAt: 0,
       sawActivity: Boolean(adoptInPlace),
+      sawStopControl: Boolean(adoptInPlace),
       lastStreamText: "",
       lastThoughtText: "",
       lastPhase: adoptInPlace ? "streaming" : "thinking",
@@ -9411,6 +9563,13 @@
     let baselineTurns;
     let baselineCount;
     let baselineUserCount = 0;
+    let baselineLastUserEl = null;
+    let baselineLastModelProse = "";
+    let startedOnAppsLanding = false;
+    const expectedHasHistory = Boolean(turnOptions?.expectedHasHistory);
+    const lastKnownAssistantHead = String(turnOptions?.lastAssistantHead || "")
+      .replace(/\s+/g, " ")
+      .trim();
 
     if (adoptInPlace) {
       // Extension reloaded mid-turn! Adopt the latest existing model turn on the page without re-submitting.
@@ -9420,8 +9579,30 @@
       baselineTurns = new WeakSet(priorTurns);
       baselineCount = priorTurns.length;
       baselineUserCount = getUserTurnCount(curMode);
+      baselineLastUserEl = getLastUserTurnElement(curMode);
       runState.userTurnAccepted = true;
     } else {
+      const preHydrateMode = detectMode();
+      if (isConcreteExistingStudioUrl(preHydrateMode)) {
+        await waitForConcreteHistoryHydration(preHydrateMode, expectedHasHistory);
+        if (runState.cancelled) return;
+      }
+      if (/^(?:继续|continue|resume)$/i.test(String(text || "").trim()) && isNativePageGenerating()) {
+        const curMode = detectMode();
+        const curTurns = getModelTurnElements(curMode);
+        const priorTurns = curTurns.length > 0 ? curTurns.slice(0, -1) : [];
+        baselineTurns = new WeakSet(priorTurns);
+        baselineCount = priorTurns.length;
+        baselineUserCount = getUserTurnCount(curMode);
+        baselineLastUserEl = getLastUserTurnElement(curMode);
+        adoptInPlace = true;
+        runState.sawActivity = true;
+        runState.sawStopControl = true;
+        runState.userTurnAccepted = true;
+      }
+    }
+
+    if (!adoptInPlace) {
       const idle = await waitUntilIdleBeforeSend(15000);
       if (runState.cancelled) return;
       if (!idle) {
@@ -9438,6 +9619,10 @@
       }
 
       const initialMode = detectMode();
+      if (isConcreteExistingStudioUrl(initialMode) && getModelTurnElements(initialMode).length === 0 && getUserTurnCount(initialMode) === 0) {
+        await waitForConcreteHistoryHydration(initialMode, expectedHasHistory);
+        if (runState.cancelled) return;
+      }
       const input = findComposerInput(initialMode);
       if (!input) {
         if (activeRun === runState) activeRun = null;
@@ -9456,6 +9641,10 @@
       baselineTurns = new WeakSet(initialTurns);
       baselineCount = initialTurns.length;
       baselineUserCount = getUserTurnCount(initialMode);
+      baselineLastUserEl = getLastUserTurnElement(initialMode);
+      if (initialTurns.length > 0) {
+        baselineLastModelProse = String(extractModelTurn(initialTurns[initialTurns.length - 1], true).prose || "").trim();
+      }
       try {
         const preChatEl = document.querySelector("ms-code-assistant-chat");
         const preTc = preChatEl ? preChatEl.querySelector(".turn-container") || preChatEl : null;
@@ -9496,7 +9685,17 @@
       isProgrammaticSubmit = true;
       let abortRpcErr = null;
       const startPathname = location.pathname;
-      const startedOnAppsLanding = initialMode === "apps" && !APPS_CONCRETE_RE.test(startPathname);
+      startedOnAppsLanding = initialMode === "apps" && !APPS_CONCRETE_RE.test(startPathname);
+      const absorbLateHydratedHistoryInSubmit = (m) => {
+        const curTurns = getModelTurnElements(m);
+        for (const t of curTurns) baselineTurns.add(t);
+        baselineCount = curTurns.length;
+        baselineUserCount = getUserTurnCount(m);
+        baselineLastUserEl = getLastUserTurnElement(m);
+        if (curTurns.length > 0) {
+          baselineLastModelProse = String(extractModelTurn(curTurns[curTurns.length - 1], true).prose || "").trim();
+        }
+      };
       try {
         if (Array.isArray(attachments) && attachments.length > 0) {
           await attachFilesInMainWorld(attachments);
@@ -9526,10 +9725,11 @@
           if (curMode === "apps") {
             await dismissAppsPromoDialogIfAny();
           }
-          setComposerText(targetInput, text, { preserveFocus: isolatedInputActive });
+          const liveBox = findComposerInput(curMode) || targetInput;
+          setComposerText(liveBox, text, { preserveFocus: isolatedInputActive });
           await sleep(180);
           if (isNativePageGenerating(curMode)) {
-            setComposerText(targetInput, savedUserDraft, { preserveFocus: isolatedInputActive });
+            setComposerText(liveBox, savedUserDraft, { preserveFocus: isolatedInputActive });
             return false;
           }
 
@@ -9538,7 +9738,7 @@
           const submitStart = Date.now();
           while (Date.now() - submitStart < maxSendWaitMs) {
             if (isNativePageGenerating(curMode)) {
-              setComposerText(targetInput, savedUserDraft, { preserveFocus: isolatedInputActive });
+              setComposerText(liveBox, savedUserDraft, { preserveFocus: isolatedInputActive });
               return false;
             }
             const btn = findSendButton(curMode);
@@ -9551,18 +9751,18 @@
           }
           if (!clicked) {
             if (isNativePageGenerating(curMode)) {
-              setComposerText(targetInput, savedUserDraft, { preserveFocus: isolatedInputActive });
+              setComposerText(liveBox, savedUserDraft, { preserveFocus: isolatedInputActive });
               return false;
             }
-            triggerKeyboardSubmit(targetInput, curMode);
+            triggerKeyboardSubmit(liveBox, curMode);
           }
           return true;
         };
 
         await attemptSubmitOnce(input);
 
-        const confirmWindowMs = startedOnAppsLanding ? 15000 : 2600;
-        const maxRetries = startedOnAppsLanding ? 2 : 2;
+        const confirmWindowMs = startedOnAppsLanding ? 15000 : 2800;
+        const maxRetries = startedOnAppsLanding ? 2 : 3;
         for (let retryIdx = 0; retryIdx < maxRetries; retryIdx++) {
           const confirmStart = Date.now();
           let confirmed = false;
@@ -9578,18 +9778,21 @@
               break;
             }
             const curMode = detectMode();
-            if (
-              hasStopControl(curMode) ||
-              getModelTurnElements(curMode).length > baselineCount ||
-              (!startedOnAppsLanding && getUserTurnCount(curMode) > baselineUserCount)
-            ) {
+            if (hasStopControl(curMode)) {
+              confirmed = true;
+              runState.userTurnAccepted = true;
+              runState.sawStopControl = true;
+              break;
+            }
+            if (startedOnAppsLanding && getModelTurnElements(curMode).length > baselineCount) {
               confirmed = true;
               runState.userTurnAccepted = true;
               break;
             }
-            const liveInput = findComposerInput(curMode);
-            const curDraft = liveInput ? readInputDraft(liveInput).trim() : "";
-            if (!startedOnAppsLanding && liveInput && curDraft === "") {
+            if (
+              !startedOnAppsLanding &&
+              doesDomUserTurnMatchOutbound(curMode, text, baselineLastUserEl, baselineCount, baselineUserCount)
+            ) {
               confirmed = true;
               runState.userTurnAccepted = true;
               break;
@@ -9604,12 +9807,22 @@
           ) {
             break;
           }
-          const retryInput = findComposerInput(detectMode());
-          if (retryInput && readInputDraft(retryInput).trim() !== "") {
+          const curMode = detectMode();
+          if (
+            !startedOnAppsLanding &&
+            !hasStopControl(curMode) &&
+            !doesDomUserTurnMatchOutbound(curMode, text, baselineLastUserEl, baselineCount, baselineUserCount) &&
+            (getModelTurnElements(curMode).length > baselineCount || getUserTurnCount(curMode) > baselineUserCount)
+          ) {
+            // Angular finished hydrating historical turns while we were submitting and wiped the pre-hydration composer!
+            absorbLateHydratedHistoryInSubmit(curMode);
+          }
+          const retryInput = findComposerInput(curMode);
+          if (retryInput && !isNativePageGenerating(curMode)) {
             if (!isolatedInputActive) {
               retryInput.focus();
             }
-            await sleep(140);
+            await sleep(160);
             await attemptSubmitOnce(retryInput);
           } else {
             break;
@@ -9683,6 +9896,9 @@
       const elapsed = now - runState.startedAt;
       const mode = detectMode();
       const stopBtn = hasStopControl(mode);
+      if (stopBtn) {
+        runState.sawStopControl = true;
+      }
       const chatIdle = mode === "chat" ? isChatRunButtonIdle() : true;
       const turns = getModelTurnElements(mode);
       const newTurns = turns.filter((el) => !baselineTurns.has(el));
@@ -9693,11 +9909,71 @@
           ? turns[turns.length - 1]
           : null;
 
+      const verifiedUserBubbleNow =
+        adoptInPlace || startedOnAppsLanding
+          ? true
+          : doesDomUserTurnMatchOutbound(mode, text, baselineLastUserEl, baselineCount, baselineUserCount);
+      if (!runState.userTurnAccepted && verifiedUserBubbleNow) {
+        runState.userTurnAccepted = true;
+      }
+
+      const preExtracted = latestNewTurn ? extractModelTurn(latestNewTurn, true) : null;
+      const normPreHead = preExtracted ? String(preExtracted.prose || "").replace(/\s+/g, " ").trim().slice(0, 180) : "";
+      const matchesPriorKnownHead = Boolean(
+        preExtracted &&
+          ((lastKnownAssistantHead.length >= 32 &&
+            normPreHead.startsWith(lastKnownAssistantHead.slice(0, 80))) ||
+            (baselineLastModelProse.length >= 32 &&
+              String(preExtracted.prose || "").trim() === baselineLastModelProse))
+      );
+      const isLateHydratedHistoricalTurn = Boolean(
+        !adoptInPlace &&
+          !startedOnAppsLanding &&
+          latestNewTurn &&
+          !stopBtn &&
+          !runState.sawStopControl &&
+          !verifiedUserBubbleNow &&
+          (Boolean(preExtracted?.hasCompletedAppsDuration) || matchesPriorKnownHead)
+      );
+
+      if (isLateHydratedHistoricalTurn) {
+        for (const t of turns) baselineTurns.add(t);
+        baselineCount = turns.length;
+        baselineUserCount = getUserTurnCount(mode);
+        baselineLastUserEl = getLastUserTurnElement(mode);
+        if (turns.length > 0 && preExtracted?.prose) {
+          baselineLastModelProse = String(preExtracted.prose).trim();
+        }
+        runState.sawActivity = false;
+        runState.userTurnAccepted = false;
+        runState.lastStreamText = "";
+        runState.lastThoughtText = "";
+        if (!isProgrammaticSubmit && (runState.hydrationResubmits || 0) < 2 && text) {
+          const liveInput = findComposerInput(mode);
+          if (liveInput && !isNativePageGenerating(mode)) {
+            runState.hydrationResubmits = (runState.hydrationResubmits || 0) + 1;
+            runState.lastMidWaitRetryAt = now;
+            isProgrammaticSubmit = true;
+            try {
+              setComposerText(liveInput, text);
+              const btn = findSendButton(mode);
+              if (btn && isButtonEnabled(btn)) {
+                btn.click();
+              } else {
+                triggerKeyboardSubmit(liveInput, mode);
+              }
+            } finally {
+              setTimeout(() => {
+                isProgrammaticSubmit = false;
+              }, 150);
+            }
+          }
+        }
+        return;
+      }
+
       if (stopBtn || latestNewTurn) {
         runState.sawActivity = true;
-      }
-      if (!runState.userTurnAccepted && getUserTurnCount(mode) > baselineUserCount) {
-        runState.userTurnAccepted = true;
       }
 
       // Mid-wait auto-recovery if draft is still sitting unsubmitted in a background/occluded tab
@@ -9735,9 +10011,7 @@
         }
       }
 
-      const extracted = latestNewTurn
-        ? extractModelTurn(latestNewTurn, true)
-        : { prose: "", thought: "", stillThinking: false, hasCompletedAppsDuration: false };
+      const extracted = preExtracted || { prose: "", thought: "", stillThinking: false, hasCompletedAppsDuration: false };
 
       if (extracted.thought.length >= (runState.bestThoughtText || "").length) {
         runState.bestThoughtText = extracted.thought;
@@ -10675,7 +10949,10 @@
           else document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, which: 27, bubbles: true }));
         }
       } catch (_) {}
-      executePromptTurn(msg.requestId, msg.text, msg.attachments || [], Boolean(msg.adoptInPlace));
+      executePromptTurn(msg.requestId, msg.text, msg.attachments || [], Boolean(msg.adoptInPlace), {
+        expectedHasHistory: Boolean(msg.expectedHasHistory),
+        lastAssistantHead: String(msg.lastAssistantHead || ""),
+      });
       sendResponse({ ok: true });
       return false;
     }

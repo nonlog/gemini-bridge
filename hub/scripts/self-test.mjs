@@ -1835,7 +1835,7 @@ async function run() {
                 type: "turn_complete",
                 provider: "aistudio",
                 requestId: m.requestId,
-                fullText: "已改用 /tmp/wsync.cjs 同步并在沙盒内完成修复。",
+                fullText: "已改用 /tmp/wsync.cjs 同步并在沙盒内完成修复，全部 30fps 真机回归测试均已通过且无残影闪烁。",
                 url: `${httpsProto}${studioHost}/u/1/apps/hyb-gate-777`,
                 model: "Gemini Flash Latest",
               }));
@@ -1891,6 +1891,70 @@ async function run() {
           "Out-of-band wsync progress calls must post live progress bubbles"
         );
         console.log("[self-test] 16. v3.19.0 Out-of-Band Sandbox Tunnel + Mechanical Tool Gating verified");
+
+        // --- 17. v3.20.6 Concrete-Session Hydration Metadata + Stale Historical Echo Auto-Recovery ---
+        let echoAttemptCount = 0;
+        let sawExpectedHasHistory = false;
+        let sawLastAssistantHead = "";
+        extWs.onmessage = (ev) => {
+          const m = JSON.parse(String(ev.data));
+          if (m.type === "control_command" && scenarioMode === "echo_guard_test") {
+            extWs.send(JSON.stringify({
+              type: "control_result",
+              requestId: m.requestId,
+              ok: true,
+              tabId: 777,
+              state: { ...simState, mode: "apps", ready: true, url: `${httpsProto}${studioHost}/u/1/apps/hyb-gate-777` },
+            }));
+            return;
+          }
+          if (m.type === "submit_prompt" && scenarioMode === "echo_guard_test") {
+            echoAttemptCount += 1;
+            sawExpectedHasHistory = Boolean(m.expectedHasHistory);
+            sawLastAssistantHead = String(m.lastAssistantHead || "");
+            if (echoAttemptCount === 1) {
+              // Simulate pre-v3.20.6 stale historical DOM echo returning the previous turn's exact 40+ char prose in 2.1s
+              extWs.send(JSON.stringify({
+                type: "turn_complete",
+                provider: "aistudio",
+                requestId: m.requestId,
+                durationMs: 2100,
+                fullText: "已改用 /tmp/wsync.cjs 同步并在沙盒内完成修复，全部 30fps 真机回归测试均已通过且无残影闪烁。",
+                url: `${httpsProto}${studioHost}/u/1/apps/hyb-gate-777`,
+                model: "Gemini Flash Latest",
+              }));
+            } else {
+              extWs.send(JSON.stringify({
+                type: "turn_complete",
+                provider: "aistudio",
+                requestId: m.requestId,
+                durationMs: 12400,
+                fullText: "收到你的发版确认问题：当前核心 P0/P1 已修复，建议真机再跑一轮即可发 release。",
+                url: `${httpsProto}${studioHost}/u/1/apps/hyb-gate-777`,
+                model: "Gemini Flash Latest",
+              }));
+            }
+            return;
+          }
+          prevExtHandler16(ev);
+        };
+        scenarioMode = "echo_guard_test";
+        await hub.orchestrator.runUserMessage(hybConvId, "你确定都修复完了吗？可以发 release 了吗？");
+        assert.equal(sawExpectedHasHistory, true, "submit_prompt on existing concrete session must include expectedHasHistory=true");
+        assert.ok(
+          sawLastAssistantHead.startsWith("已改用 /tmp/wsync.cjs 同步并在沙盒内完成修复"),
+          `lastAssistantHead must match real assistant turn (ignoring isProgressUpdate bubbles), got: ${sawLastAssistantHead}`
+        );
+        assert.equal(echoAttemptCount, 2, "Hub Anti-Echo Guard must reject fast stale historical echo and re-dispatch prompt once");
+        const postEchoDetail = await fetch(`${baseHttp}/api/conversations/${hybConvId}`, { headers: authHeaders }).then((r) => r.json());
+        const finalNonProgressAsst = [...postEchoDetail.messages]
+          .reverse()
+          .find((m) => m.role === "assistant" && !m.meta?.isProgressUpdate);
+        assert.ok(
+          String(finalNonProgressAsst?.content || "").includes("收到你的发版确认问题"),
+          "Final recorded assistant reply must be the fresh answer rather than the stale echoed copy"
+        );
+        console.log("[self-test] 17. v3.20.6 Concrete-Session Hydration Metadata + Stale Historical Echo Auto-Recovery verified");
       }
     }
 

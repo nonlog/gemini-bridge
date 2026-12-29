@@ -2542,6 +2542,8 @@ async function handleHubMessage(msg) {
       text: msg.text,
       attachments: Array.isArray(msg.attachments) ? msg.attachments : [],
       provider: prov,
+      expectedHasHistory: Boolean(msg.expectedHasHistory),
+      lastAssistantHead: String(msg.lastAssistantHead || ""),
     };
     startActiveTurnTicker(tabId, msg.requestId, prov, turnPayload);
     let ack = await sendToTabWithAutoInject(
@@ -2552,6 +2554,8 @@ async function handleHubMessage(msg) {
         text: msg.text,
         attachments: Array.isArray(msg.attachments) ? msg.attachments : [],
         adoptInPlace: Boolean(msg.adoptInPlace),
+        expectedHasHistory: Boolean(msg.expectedHasHistory),
+        lastAssistantHead: String(msg.lastAssistantHead || ""),
       },
       prov
     );
@@ -2575,6 +2579,8 @@ async function handleHubMessage(msg) {
                 requestId: msg.requestId,
                 text: msg.text,
                 attachments: Array.isArray(msg.attachments) ? msg.attachments : [],
+                expectedHasHistory: Boolean(msg.expectedHasHistory),
+                lastAssistantHead: String(msg.lastAssistantHead || ""),
               },
               prov
             );

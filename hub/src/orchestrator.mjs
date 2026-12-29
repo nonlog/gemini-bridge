@@ -2820,11 +2820,47 @@ export class BridgeOrchestrator {
       this.pendingRequests.set(requestId, entry);
       const convForExpected = !options?.skipExpectedUrl && conversationId ? this.db.getConversation?.(conversationId) : null;
       const expectedUrl = convForExpected?.aistudio_url && isConcreteAiStudioSessionUrl(convForExpected.aistudio_url) ? convForExpected.aistudio_url : "";
+      let expectedHasHistory = false;
+      let lastAssistantHead = "";
+      if (expectedUrl && conversationId && typeof this.db.getMessages === "function") {
+        try {
+          const msgs = this.db.getMessages(conversationId) || [];
+          let lastCompactIdx = -1;
+          for (let i = msgs.length - 1; i >= 0; i--) {
+            if (msgs[i]?.meta?.isCompactionBoundary) {
+              lastCompactIdx = i;
+              break;
+            }
+          }
+          for (let i = msgs.length - 1; i > lastCompactIdx; i--) {
+            const m = msgs[i];
+            if (
+              m &&
+              m.role === "assistant" &&
+              !m.meta?.isError &&
+              !m.meta?.isProgressUpdate &&
+              String(m.content || "").trim()
+            ) {
+              expectedHasHistory = true;
+              lastAssistantHead = stripMcpCallBlocks(String(m.content || ""))
+                .replace(/\s+/g, " ")
+                .trim()
+                .slice(0, 220);
+              break;
+            }
+          }
+          if (!expectedHasHistory && convForExpected?.tools_injected) {
+            expectedHasHistory = true;
+          }
+        } catch (_) {}
+      }
       const sent = this.sendToExtension({
         type: "submit_prompt",
         provider: entry.provider,
         ...(targetTabId ? { targetTabId } : {}),
         ...(expectedUrl ? { expectedUrl } : {}),
+        ...(expectedHasHistory ? { expectedHasHistory: true } : {}),
+        ...(lastAssistantHead ? { lastAssistantHead } : {}),
         ...(validAtts ? { attachments: validAtts } : {}),
         ...(adoptInPlace ? { adoptInPlace: true } : {}),
         requestId,
@@ -4048,6 +4084,54 @@ export class BridgeOrchestrator {
             round,
             roundStartedAt,
           });
+          // Hub Anti-Echo Guard: if a freshly navigated concrete AI Studio tab returned an exact copy
+          // of the previous assistant message in <8s because historical DOM turns finished hydrating late,
+          // reject the stale echo, wait 2.2s for hydration to settle, and re-send outboundPrompt once!
+          if (round === startingRound && !adoptedCheckpoint && !run.cancelled) {
+            const lastPrevAsst = [...preRunMessages]
+              .reverse()
+              .find(
+                (m) =>
+                  m &&
+                  m.role === "assistant" &&
+                  !m.meta?.isError &&
+                  !m.meta?.isProgressUpdate &&
+                  String(m.content || "").trim()
+              );
+            const prevAsstNorm = lastPrevAsst
+              ? stripMcpCallBlocks(String(lastPrevAsst.content || "")).replace(/\s+/g, " ").trim()
+              : "";
+            const curAsstNorm = stripMcpCallBlocks(String(turnRes?.fullText || "")).replace(/\s+/g, " ").trim();
+            const fastEchoMs = typeof turnRes?.durationMs === "number" ? turnRes.durationMs : Date.now() - roundStartedAt;
+            if (
+              prevAsstNorm.length >= 40 &&
+              curAsstNorm === prevAsstNorm &&
+              fastEchoMs < 8500
+            ) {
+              this.broadcastToClients({
+                type: "stream_chunk",
+                conversationId,
+                requestId: run.requestId || `echo-guard-${round}`,
+                round,
+                phase: "thinking",
+                text: "",
+                thought: "⚡ Detected late-hydrated historical DOM echo; waiting for history settle and re-sending prompt…",
+              });
+              await new Promise((r) => setTimeout(r, 2200));
+              if (!run.cancelled) {
+                turnRes = await this._dispatchPromptWithAutoHeal({
+                  conversationId,
+                  conv,
+                  promptText: outboundPrompt,
+                  provider: convProvider,
+                  targetTabId: explicitTargetTabId,
+                  attachments: attsToSend,
+                  round,
+                  roundStartedAt: Date.now(),
+                });
+              }
+            }
+          }
         }
         const roundDurationMs =
           typeof turnRes.durationMs === "number" && turnRes.durationMs > 0
