@@ -10185,10 +10185,11 @@
       const closedCallSettledInHiddenTab =
         openCallCount > 0 && !hasUnclosedCallBlock && extracted.prose.length > 0 && streamQuietMs >= 12000;
 
+      const definitivelyCompleteNow = appsTurnDefinitivelyDone && !hasUnclosedCallBlock;
       if (
         runState.sawActivity &&
         extracted.prose.length > 0 &&
-        ((!isStillGenerating && quietMs >= requiredQuietMs) || closedCallSettledInHiddenTab)
+        (definitivelyCompleteNow || (!isStillGenerating && quietMs >= requiredQuietMs) || closedCallSettledInHiddenTab)
       ) {
         clearInterval(runState.timer);
         if (activeRun === runState) activeRun = null;
@@ -10377,16 +10378,14 @@
     if (msg.type === "bridge_tick") {
       try {
         flushDueSleeps();
-        if (document.hidden) {
-          window.dispatchEvent(new CustomEvent("__bridge_raf_tick"));
-          tickCounter += 1;
-          if (tickCounter % 2 === 0) {
-            if (detectMode() === "chat") {
-              window.dispatchEvent(new CustomEvent("__bridge_unvirtualize_turns"));
-            }
-            if (activeRun && typeof activeRun.pollStep === "function") {
-              activeRun.pollStep();
-            }
+        window.dispatchEvent(new CustomEvent("__bridge_raf_tick"));
+        tickCounter += 1;
+        if (tickCounter % 2 === 0) {
+          if (detectMode() === "chat") {
+            window.dispatchEvent(new CustomEvent("__bridge_unvirtualize_turns"));
+          }
+          if (activeRun && typeof activeRun.pollStep === "function") {
+            activeRun.pollStep();
           }
         }
       } catch (_) {}
@@ -10424,6 +10423,11 @@
 
     if (msg.type === "reconcile_request") {
       const reqId = msg.requestId;
+      if (activeRun && activeRun.requestId === reqId && typeof activeRun.pollStep === "function") {
+        try {
+          activeRun.pollStep();
+        } catch (_) {}
+      }
       if (recentCompletedTurns.has(reqId)) {
         const cached = recentCompletedTurns.get(reqId);
         chrome.runtime.sendMessage(cached);

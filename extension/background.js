@@ -2455,12 +2455,32 @@ async function handleHubMessage(msg) {
     return;
   }
 
+  if (msg.type === "hub_active_tick") {
+    if (Array.isArray(msg.activeRuns)) {
+      hubActiveRuns = msg.activeRuns.filter((r) => r && typeof r === "object");
+    }
+    for (const r of hubActiveRuns) {
+      if (typeof r.targetTabId === "number") {
+        if (!activeTurnsByTab.has(r.targetTabId)) {
+          startActiveTurnTicker(r.targetTabId, r.requestId || null, r.provider || "aistudio");
+        }
+        Promise.resolve(chrome.tabs.sendMessage(r.targetTabId, { type: "bridge_tick" })).catch(() => {});
+      }
+    }
+    return;
+  }
+
   if (msg.type === "hub_run_state") {
     hubActiveRuns = Array.isArray(msg.activeRuns)
       ? msg.activeRuns.filter((r) => r && typeof r === "object")
       : msg.activeRun && typeof msg.activeRun === "object"
       ? [msg.activeRun]
       : [];
+    for (const r of hubActiveRuns) {
+      if (typeof r.targetTabId === "number" && !activeTurnsByTab.has(r.targetTabId)) {
+        startActiveTurnTicker(r.targetTabId, r.requestId || null, r.provider || "aistudio");
+      }
+    }
     if (msg.queue && typeof msg.queue === "object") {
       hubQueueSnapshot = {
         steers: Array.isArray(msg.queue.steers) ? msg.queue.steers : [],

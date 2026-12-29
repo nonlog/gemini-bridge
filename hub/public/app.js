@@ -3988,6 +3988,10 @@
         }
         livePhaseSuffix = runningTools.map((t) => `${t.server}.${t.tool}`).join(", ");
       } else if (streamPreview) {
+        const rawLiveForTodo = String(streamPreview.text || "").trim();
+        const isBuildTodoOnly =
+          /^1\.\s+[\s\S]{0,900}\b(?:In progress|Not started)\b/i.test(rawLiveForTodo) &&
+          rawLiveForTodo.length <= 600;
         if (streamPreview.thought) {
           flushStepGroup();
           nThoughts += 1;
@@ -3996,7 +4000,7 @@
             key: `thought:live-${turn.key}-${activeRun?.round || 1}`,
             text: streamPreview.thought,
             durationMs: 0,
-            isLive: !streamPreview.text,
+            isLive: !streamPreview.text || isBuildTodoOnly,
           });
         }
 
@@ -4065,8 +4069,22 @@
         if (isLiveTurn) {
           const startedAt = activeRun?.startedAt || turn.userMsg?.created_at || Date.now();
           const elapsedStr = fmtWorkDuration(Date.now() - startedAt);
+          const liveRawTrim = String(liveFinalStreamingMd || "").trim();
+          const isBuildTodoStatus =
+            /^1\.\s+[\s\S]{0,900}\b(?:In progress|Not started)\b/i.test(liveRawTrim) && liveRawTrim.length <= 600;
+          let latestThoughtStep = "";
+          if (isBuildTodoStatus && streamPreview?.thought) {
+            const boldMatches = Array.from(String(streamPreview.thought).matchAll(/\*\*([^*\n]{3,80})\*\*/g));
+            if (boldMatches.length > 0) {
+              latestThoughtStep = boldMatches[boldMatches.length - 1][1].trim();
+            }
+          }
           const statusLabel = livePhaseSuffix
             ? livePhaseSuffix
+            : isBuildTodoStatus
+            ? latestThoughtStep
+              ? `Working: ${latestThoughtStep}…`
+              : "Working through Build steps…"
             : liveFinalStreamingMd
             ? "Generating response…"
             : activeRun?.phase === "compacting"

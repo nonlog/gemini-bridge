@@ -1551,6 +1551,36 @@ export class BridgeOrchestrator {
         }
       }
     } catch (_) {}
+
+    // Persistent 1s active-run heartbeat over /ws/extension:
+    // 1. Resets Chrome MV3 Service Worker's 30s idle termination timer throughout multi-minute Build runs
+    // 2. Self-restores background-tab bridge_tick pulses even after extension reloads
+    // 3. Auto-reconciles any quiet active request every 12s so completed background turns never hang
+    this.activeRunHeartbeatTimer = setInterval(() => {
+      if (this.activeRuns.size === 0) return;
+      const ext = this.getExtensionState?.();
+      if (!ext || !ext.connected) return;
+      const now = Date.now();
+      this.sendToExtension({
+        type: "hub_active_tick",
+        activeRuns: this.getActiveRuns(),
+      });
+      for (const r of this.activeRuns.values()) {
+        if (!r || !r.requestId || r.reconnecting) continue;
+        const lastBeat = Math.max(r.lastStreamAt || 0, r.startedAt || 0);
+        const lastRec = r.lastAutoReconcileAt || 0;
+        if (now - lastBeat >= 12000 && now - lastRec >= 12000) {
+          r.lastAutoReconcileAt = now;
+          this.sendToExtension({
+            type: "reconcile_request",
+            provider: r.provider || "aistudio",
+            ...(typeof r.targetTabId === "number" ? { targetTabId: r.targetTabId } : {}),
+            requestId: r.requestId,
+          });
+        }
+      }
+    }, 1000);
+    this.activeRunHeartbeatTimer.unref?.();
   }
 
   // Compatibility getter for tests/callers inspecting the primary active run
@@ -2467,6 +2497,7 @@ export class BridgeOrchestrator {
     if (!pending) return;
     const run = this._getRunByRequestId(msg.requestId) || this._getRun(pending.conversationId);
     if (run && run.requestId === msg.requestId) {
+      run.lastStreamAt = Date.now();
       if (run.phase !== "compacting" && run.phase !== "synthesizing") {
         run.phase = msg.phase || "streaming";
       }
@@ -2851,6 +2882,8 @@ export class BridgeOrchestrator {
     const run = this._getRun(conversationId);
     if (run) {
       run.requestId = requestId;
+      run.lastStreamAt = Date.now();
+      run.lastAutoReconcileAt = 0;
       run.activeTools = [];
       if (run.phase !== "synthesizing" && run.phase !== "compacting") {
         run.phase = "thinking";
