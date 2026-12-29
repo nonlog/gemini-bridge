@@ -4,39 +4,46 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
   <meta name="color-scheme" content="light dark" />
-  <meta id="metaThemeColorDark" name="theme-color" media="(prefers-color-scheme: dark)" content="#131314" />
-  <meta id="metaThemeColorLight" name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff" />
+  <meta id="metaThemeColorDark" name="theme-color" media="(prefers-color-scheme: dark)" content="#262624" />
+  <meta id="metaThemeColorLight" name="theme-color" media="(prefers-color-scheme: light)" content="#faf9f5" />
   <script>
     (function () {
       try {
         var p = localStorage.getItem("aistudio_bridge_theme") || "auto";
+        var s = localStorage.getItem("aistudio_bridge_ui_style") || "claude";
         var sysDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
         var isDark = p === "dark" || (p !== "light" && sysDark);
         var root = document.documentElement;
+        root.setAttribute("data-ui-style", s === "studio" ? "studio" : "claude");
         if (p === "dark" || p === "light") root.setAttribute("data-theme", p);
         else root.removeAttribute("data-theme");
         root.style.colorScheme = isDark ? "dark" : "light";
+        var darkHex = s === "studio" ? "#131314" : "#262624";
+        var lightHex = s === "studio" ? "#ffffff" : "#faf9f5";
         var dEl = document.getElementById("metaThemeColorDark");
         var lEl = document.getElementById("metaThemeColorLight");
         if (p === "dark") {
-          if (dEl) dEl.setAttribute("content", "#131314");
-          if (lEl) lEl.setAttribute("content", "#131314");
+          if (dEl) dEl.setAttribute("content", darkHex);
+          if (lEl) lEl.setAttribute("content", darkHex);
         } else if (p === "light") {
-          if (dEl) dEl.setAttribute("content", "#ffffff");
-          if (lEl) lEl.setAttribute("content", "#ffffff");
+          if (dEl) dEl.setAttribute("content", lightHex);
+          if (lEl) lEl.setAttribute("content", lightHex);
+        } else {
+          if (dEl) dEl.setAttribute("content", darkHex);
+          if (lEl) lEl.setAttribute("content", lightHex);
         }
       } catch (_) {}
     })();
   </script>
-  <link rel="icon" href="/icon-192.png?v=3.19.0" sizes="192x192" type="image/png" />
-  <link rel="icon" href="/icon.svg?v=3.19.0" type="image/svg+xml" />
-  <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=3.19.0" />
-  <link rel="manifest" href="/manifest.webmanifest?v=3.19.0" />
+  <link rel="icon" href="/icon-192.png?v=3.20.0" sizes="192x192" type="image/png" />
+  <link rel="icon" href="/icon.svg?v=3.20.0" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=3.20.0" />
+  <link rel="manifest" href="/manifest.webmanifest?v=3.20.0" />
   <title>Gemini Bridge</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Google+Sans+Text:wght@400;500&family=Inter:wght@400;500;600&family=Inter+Tight:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=3.19.0" />
+  <link href="https://fonts.googleapis.com/css2?family=Google+Sans+Text:wght@400;500&family=Inter:wght@400;500;600&family=Inter+Tight:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Noto+Serif+SC:wght@400;600&family=Source+Serif+4:ital,opsz,wght@0,8..60,400..600;1,8..60,400&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css?v=3.20.0" />
 </head>
 <body>
   <!-- Shared Gemini Brand Gradient SVG Defs -->
@@ -291,6 +298,23 @@
                     Queue
                   </button>
                 </div>
+                <div id="voiceRecBar" class="voice-rec-bar" hidden>
+                  <span class="voice-rec-dot" aria-hidden="true"></span>
+                  <span id="voiceRecTimer" class="voice-rec-timer">0:00</span>
+                  <span id="voiceRecMeter" class="voice-rec-meter" aria-hidden="true">
+                    <span></span><span></span><span></span><span></span>
+                  </span>
+                  <button id="voiceCancelBtn" class="voice-cancel-btn" type="button" title="Cancel voice input (Esc)" aria-label="Cancel voice input">×</button>
+                </div>
+                <button id="voiceMicBtn" class="voice-mic-btn" type="button" title="Voice input (Alt+M)" aria-label="Voice input">
+                  <svg id="voiceMicSvg" class="ui-svg sm" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.91-3c-.49 0-.9.36-.98.85C16.52 14.2 14.47 16 12 16s-4.52-1.8-4.93-4.15c-.08-.49-.49-.85-.98-.85-.61 0-1.09.54-1 1.14.49 3 2.89 5.35 5.91 5.78V20c0 .55.45 1 1 1s1-.45 1-1v-2.08c3.02-.43 5.42-2.78 5.91-5.78.1-.6-.39-1.14-1-1.14z"/>
+                  </svg>
+                  <svg id="voiceDoneSvg" class="ui-svg sm" viewBox="0 0 24 24" aria-hidden="true" hidden>
+                    <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/>
+                  </svg>
+                  <span id="voiceSpinRing" class="spin-ring xs" hidden></span>
+                </button>
                 <button id="runOrStopBtn" class="run-circle-btn" type="button" title="Send (Enter / Ctrl+Enter)" aria-label="Send">
                   <svg id="runSendSvg" class="run-arrow-svg" viewBox="0 0 24 24" aria-hidden="true">
                     <path d="M4 12l1.41 1.41L11 7.83V20h2V7.83l5.58 5.59L20 12l-8-8-8 8z"/>
@@ -541,6 +565,17 @@
                     <path d="M12 3c-4.97 0-9 4.03-9 9s4.03 9 9 9 9-4.03 9-9c0-.46-.04-.92-.1-1.36-.98 1.37-2.58 2.26-4.4 2.26-2.98 0-5.4-2.42-5.4-5.4 0-1.81.89-3.42 2.26-4.4-.44-.06-.9-.1-1.36-.1z"/>
                   </svg>
                 </button>
+              </div>
+            </div>
+
+            <div class="tool-toggle-row">
+              <div class="tool-toggle-info">
+                <span class="tool-toggle-name">Reply &amp; UI style</span>
+                <span id="uiStyleSub" class="tool-toggle-sub">Claude Web / Desktop · warm paper &amp; serif</span>
+              </div>
+              <div id="uiStyleSegGroup" class="m3-segmented" style="grid-template-columns:repeat(2,minmax(0,1fr));min-width:128px" role="radiogroup" aria-label="Reply and UI style">
+                <button type="button" class="m3-seg-btn active" data-ui-style-opt="claude" title="Claude Web &amp; Desktop style">Claude</button>
+                <button type="button" class="m3-seg-btn" data-ui-style-opt="studio" title="Google AI Studio style">Studio</button>
               </div>
             </div>
 
@@ -822,6 +857,6 @@
   </div>
 
   <div id="studioToast" class="studio-toast"></div>
-  <script type="module" src="/app.js?v=3.19.0"></script>
+  <script type="module" src="/app.js?v=3.20.0"></script>
 </body>
 </html>

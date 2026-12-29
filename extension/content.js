@@ -50,7 +50,7 @@
 
   const STOP_WORD_RE = /(?:^|\s)(stop|cancel|停止|中止)(?=\s|$|ctrl|cmd|⌘|⌃)/i;
   const THOUGHT_HEADER_RE =
-    /^(?:(?:auto_awesome|spark|lightbulb|lightbulb_outline|psychology|tips_and_updates|bolt)\s+)*(thought|thinking|思考)/i;
+    /^(?:[a-z][a-z0-9_]{1,32}\s+)*(?:thought(?:\s+for\s+\d|\s*$|\s+(?:chevron|expand|keyboard_arrow))|thinking(?:\.{0,3}|…)?(?:\s|$)|worked\s+for\s+\d|思考|已思考)/i;
   const APPS_ROUTE_RE = /^\/(?:u\/\d+\/)?(?:app\/)?apps(?:\/|$)/i;
   const APPS_CONCRETE_RE = /^\/(?:u\/\d+\/)?(?:app\/)?apps\/[^/]+/i;
   const BRIDGE_MARKER_RE =
@@ -1970,6 +1970,7 @@
     }
     if (
       hasVisibleSpinner(btn) ||
+      btn.classList.contains("running") ||
       btn.classList.contains("stop-button") ||
       btn.classList.contains("stop-generating")
     ) {
@@ -3174,9 +3175,11 @@
       return true;
     }
 
+    if (el.__gbThoughtHeader || el.__gbThoughtBody || el.__gbThoughtContainer) return true;
+
     if (tag === "MAT-EXPANSION-PANEL" || tag === "DETAILS" || tag === "MS-EXPANDABLE-TURN") {
       if (el.closest("ms-code-block")) return false;
-      const header = el.querySelector("mat-expansion-panel-header, summary, .header, button.header-trigger");
+      const header = el.querySelector("mat-expansion-panel-header, summary, .header, button.header-trigger, button");
       const headerTxt = (header ? header.textContent : "")?.replace(/\s+/g, " ").trim() || "";
       if (THOUGHT_HEADER_RE.test(headerTxt)) return true;
     }
@@ -3318,28 +3321,40 @@
     return inner;
   }
 
-  // Auto-expands collapsed Gemini 4 <ms-agent-activity-steps>, <ms-thought-chunk>, and Build <ms-expandable-turn> panels once so Angular mounts thought body
+  // Auto-expands collapsed Gemini 4 <ms-agent-activity-steps>, <ms-thought-chunk>, Build <ms-expandable-turn>, and generic "Thinking… / Worked for Xs" accordions once so Angular mounts thought body
   function ensureThoughtPanelsExpanded(turnEl) {
-    if (!turnEl) return;
+    if (!turnEl) return false;
     const targets = Array.from(
       turnEl.querySelectorAll(
         'ms-agent-activity-steps button.steps-header[aria-expanded="false"], ms-agent-activity-steps button.tool-summary-row[aria-expanded="false"], ms-thought-chunk mat-expansion-panel-header[aria-expanded="false"]'
       )
     );
     for (const hdr of turnEl.querySelectorAll(
-      'ms-expandable-turn button.header-trigger[aria-expanded="false"], mat-expansion-panel-header[aria-expanded="false"], details:not([open]) > summary'
+      'ms-expandable-turn button.header-trigger, ms-expandable-turn .header, mat-expansion-panel-header, details > summary, button, [role="button"]'
     )) {
-      if (hdr.closest("ms-code-block")) continue;
+      if (hdr.closest("ms-code-block") || hdr.closest("[data-mcp-bridge-mask]")) continue;
       const txt = (hdr.textContent || "").replace(/\s+/g, " ").trim();
-      if (THOUGHT_HEADER_RE.test(txt)) targets.push(hdr);
+      if (!txt || txt.length > 120 || !THOUGHT_HEADER_RE.test(txt)) continue;
+      hdr.__gbThoughtHeader = true;
+      const ariaExp = hdr.getAttribute("aria-expanded");
+      const detailsOpen = hdr.tagName === "SUMMARY" && hdr.parentElement?.hasAttribute("open");
+      const looksCollapsedByIcon = /\b(?:keyboard_arrow_down|chevron_right|expand_more)\s*$/i.test(txt);
+      const isCollapsed =
+        ariaExp === "false" ||
+        (hdr.tagName === "SUMMARY" && !detailsOpen) ||
+        (ariaExp !== "true" && looksCollapsedByIcon);
+      if (isCollapsed) targets.push(hdr);
     }
+    let clickedAny = false;
     for (const btn of targets) {
       if (btn.__bridgeAutoExpanded) continue;
       btn.__bridgeAutoExpanded = true;
       try {
         btn.click();
+        clickedAny = true;
       } catch (_) {}
     }
+    return clickedAny;
   }
 
   function parseDurationPhraseMs(minStr, secStr) {
@@ -3382,7 +3397,7 @@
         }
       }
       const thM = rawTxt.match(
-        /Thought for\s+(?:(\d+)\s*m(?:in(?:ute)?s?)?\s*)?(\d+(?:\.\d+)?)\s*(?:s|sec|seconds?)\b/i
+        /(?:Thought|Worked)\s+for\s+(?:(\d+)\s*m(?:in(?:ute)?s?)?\s*)?(\d+(?:\.\d+)?)\s*(?:s|sec|seconds?)\b/i
       );
       if (thM && !thoughtDurationMs) {
         thoughtDurationMs = parseDurationPhraseMs(thM[1], thM[2]);
@@ -3443,29 +3458,61 @@
       }
     }
 
-    // 3. Build mode <ms-expandable-turn> & expansion panels
+    // 3. Build mode <ms-expandable-turn>, expansion panels, and new Build "Thinking… / Worked for Xs" accordions
     if (parts.length === 0) {
+      const stripHeaderText = (txt) =>
+        String(txt || "")
+          .replace(
+            /^(?:[a-z][a-z0-9_]{1,32}\s+)*(?:Thought(?:\s+for\s+[^\n]+?)?|Worked\s+for\s+[^\n]+?|Thinking(?:\.{0,3}|…)?|思考|已思考[^\n]*?)(?:\s+(?:chevron_\w+|expand_\w+|keyboard_arrow_\w+))?\s*$/gim,
+            ""
+          )
+          .replace(/\n{3,}/g, "\n\n")
+          .trim();
+
       for (const panel of turnEl.querySelectorAll("ms-expandable-turn, mat-expansion-panel, details")) {
         if (panel.closest("ms-code-block") || panel.closest("[data-mcp-bridge-mask]")) continue;
-        const header = panel.querySelector(".header, button.header-trigger, mat-expansion-panel-header, summary");
+        const header = panel.querySelector(".header, button.header-trigger, mat-expansion-panel-header, summary, button");
         const headerTxt = (header ? header.textContent : "")?.replace(/\s+/g, " ").trim() || "";
         if (THOUGHT_HEADER_RE.test(headerTxt)) {
-          const body = panel.querySelector(".mat-expansion-panel-body") || panel;
+          panel.__gbThoughtContainer = true;
+          const body = panel.querySelector(".mat-expansion-panel-body, .expandable-content, .content, .body") || panel;
           const clone = body.cloneNode(true);
           clone
             .querySelectorAll(
               ".header, button.header-trigger, mat-expansion-panel-header, summary, button, .material-symbols-outlined, svg, [data-mcp-bridge-mask]"
             )
             .forEach((n) => n.remove());
-          const txt = serializeDomToMarkdown(clone).replace(/\n{3,}/g, "\n\n").trim();
+          const txt = stripHeaderText(serializeDomToMarkdown(clone));
           if (txt) parts.push(txt);
-          else if (headerTxt) {
-            // Even if Build hasn't mounted expanded body yet on tick 0, emit a placeholder header so Thought node renders immediately
-            const cleanHdr = headerTxt
-              .replace(/^(?:auto_awesome|spark|lightbulb|lightbulb_outline|psychology|tips_and_updates|bolt)\s+/i, "")
-              .replace(/\s+(?:chevron_\w+|expand_\w+|keyboard_arrow_\w+)$/i, "")
-              .trim();
-            if (cleanHdr) parts.push(cleanHdr);
+        }
+      }
+
+      // 4. Generic custom-element or div-wrapped Build worklog / thinking accordion (e.g. "<icon> Thinking… keyboard_arrow_up" + sibling body)
+      if (parts.length === 0) {
+        for (const hdr of turnEl.querySelectorAll('button, [role="button"], .header')) {
+          if (hdr.closest("ms-code-block") || hdr.closest("[data-mcp-bridge-mask]")) continue;
+          const hdrTxt = (hdr.textContent || "").replace(/\s+/g, " ").trim();
+          if (!hdrTxt || hdrTxt.length > 120 || !THOUGHT_HEADER_RE.test(hdrTxt)) continue;
+          hdr.__gbThoughtHeader = true;
+          const container =
+            hdr.closest("[class*='thought'], [class*='thinking'], [class*='work-log'], [class*='worklog'], [class*='expandable'], [class*='activity']") ||
+            (hdr.nextElementSibling ? hdr.parentElement : null);
+          let bodyNode = hdr.nextElementSibling;
+          if (!bodyNode && container && container !== turnEl && !container.classList?.contains("turn")) {
+            bodyNode = container;
+          }
+          if (bodyNode && bodyNode !== turnEl) {
+            if (bodyNode !== container) bodyNode.__gbThoughtBody = true;
+            else container.__gbThoughtContainer = true;
+            const clone = bodyNode.cloneNode(true);
+            clone
+              .querySelectorAll("button, .material-symbols-outlined, svg, [data-mcp-bridge-mask]")
+              .forEach((n) => {
+                if (n === hdr || THOUGHT_HEADER_RE.test((n.textContent || "").replace(/\s+/g, " ").trim())) n.remove();
+                else if (n.classList?.contains("material-symbols-outlined") || n.tagName === "SVG") n.remove();
+              });
+            const txt = stripHeaderText(serializeDomToMarkdown(clone));
+            if (txt) parts.push(txt);
           }
         }
       }
@@ -3489,6 +3536,8 @@
       ensureThoughtPanelsExpanded(turnEl);
     }
 
+    const turnHeaderTxt = (turnEl.querySelector(".turn-header")?.textContent || "").replace(/\s+/g, " ").trim();
+    const isHeaderStillRunning = /\bRunning\s+for\b/i.test(turnHeaderTxt);
     const rawDurTxt = (turnEl.querySelector(".turn-header .duration")?.textContent || "").trim();
     const durMatch = rawDurTxt.match(
       /^(?:(\d+)\s*m(?:in(?:ute)?s?)?\s*)?(\d+(?:\.\d+)?)\s*(?:s|sec|seconds?)?$/i
@@ -3503,25 +3552,27 @@
         parseFloat(window.getComputedStyle(workingTrace).opacity || "1") > 0.05
     );
     const hasActiveThinkingPanel = Array.from(
-      turnEl.querySelectorAll("ms-expandable-turn, ms-agent-activity-steps")
+      turnEl.querySelectorAll("ms-expandable-turn, ms-agent-activity-steps, button, [role='button'], .header")
     ).some((p) => {
-      const hdrTxt = (p.querySelector(".header, button.header-trigger, .header-title")?.textContent || "")
+      if (p.closest?.("ms-code-block")) return false;
+      const hdrTxt = ((p.matches?.("button, [role='button'], .header") ? p : p.querySelector(".header, button.header-trigger, .header-title"))?.textContent || "")
         .replace(/\s+/g, " ")
         .trim();
-      if (/^(?:(?:auto_awesome|spark|lightbulb|lightbulb_outline|psychology|tips_and_updates|bolt)\s+)*thinking\b/i.test(hdrTxt)) {
+      if (!hdrTxt || hdrTxt.length > 120) return false;
+      if (/^(?:[a-z][a-z0-9_]{1,32}\s+)*thinking\b/i.test(hdrTxt)) {
         return true;
       }
       // In Build, active thought header often says "Thought" without "Thought for Xs" while parsedAppsDurMs is still 0
       return (
-        parsedAppsDurMs === 0 &&
+        (parsedAppsDurMs === 0 || isHeaderStillRunning) &&
         THOUGHT_HEADER_RE.test(hdrTxt) &&
-        !/\bThought\s+for\s+\d/i.test(hdrTxt)
+        !/\b(?:Thought|Worked)\s+for\s+\d/i.test(hdrTxt)
       );
     });
-    // IMPORTANT: AI Studio Build mounts ".turn-header .duration" with placeholder "0s" ("Ran for 0s") while STILL thinking/generating!
-    // Only treat duration as completed when strictly > 0ms AND neither composer Stop nor "Thinking..." panel is active!
+    // IMPORTANT: AI Studio Build mounts ".turn-header .duration" with "Running for 4m 52s" (or "Ran for 0s") while STILL thinking/generating!
+    // Only treat duration as completed when strictly > 0ms AND header is NOT "Running for ..." AND neither composer Stop nor "Thinking..." panel is active!
     const hasCompletedAppsDuration = Boolean(
-      parsedAppsDurMs > 0 && !hasActiveThinkingPanel && !hasStopControl("apps")
+      parsedAppsDurMs > 0 && !isHeaderStillRunning && !hasActiveThinkingPanel && !hasStopControl("apps")
     );
     let hasUnfinishedAppsHeader = false;
     if (
@@ -3541,7 +3592,7 @@
       .trim();
 
     const META_HEADER_LINE_RE =
-      /^(?:Model\s*•?\s*\d{1,2}:\d{2}\s*(?:AM|PM)?|(?:Gemini\s+[\w.\s-]+?\s*(?:•\s*)?)?Ran for\s+(?:\d+\s*m(?:in(?:ute)?s?)?\s*)?\d+(?:\.\d+)?\s*(?:s|sec|seconds?)|(?:(?:auto_awesome|spark|lightbulb|lightbulb_outline|psychology|tips_and_updates|bolt)\s+)*Thought(?:\s+for\s+(?:\d+\s*m(?:in(?:ute)?s?)?\s*)?\d+(?:\.\d+)?\s*(?:s|sec|seconds?))?(?:\s+(?:chevron_\w+|expand_\w+|keyboard_arrow_\w+))?|Thinking\.{0,3}|Thinking…)$/i;
+      /^(?:Model\s*•?\s*\d{1,2}:\d{2}\s*(?:AM|PM)?|(?:Gemini\s+[\w.\s-]+?\s*(?:•\s*)?)?(?:Ran|Running)\s+for\s+(?:\d+\s*m(?:in(?:ute)?s?)?\s*)?\d+(?:\.\d+)?\s*(?:s|sec|seconds?)|(?:[a-z][a-z0-9_]{1,32}\s+)*(?:Thought|Worked)(?:\s+for\s+(?:\d+\s*m(?:in(?:ute)?s?)?\s*)?\d+(?:\.\d+)?\s*(?:s|sec|seconds?))?(?:\s+(?:chevron_\w+|expand_\w+|keyboard_arrow_\w+))?|(?:[a-z][a-z0-9_]{1,32}\s+)*Thinking(?:\.{0,3}|…)?(?:\s+(?:chevron_\w+|expand_\w+|keyboard_arrow_\w+))?)$/i;
 
     const lines = raw.split("\n");
     while (lines.length > 0) {
@@ -3550,14 +3601,14 @@
         lines.shift();
         continue;
       }
-      // Also strip combined single-line Build header e.g. "Gemini 4 Neon Ran for 4s lightbulb Thought for 4 seconds chevron_right"
+      // Also strip combined single-line Build header e.g. "Gemini Helium Ran for 15m 33s history Worked for 15m 33s keyboard_arrow_down"
       const strippedInline = firstTrim
         .replace(
-          /^(?:Gemini\s+[\w.\s-]+?\s*(?:•\s*)?)?Ran for\s+(?:\d+\s*m(?:in(?:ute)?s?)?\s*)?\d+(?:\.\d+)?\s*(?:s|sec|seconds?)\s*/i,
+          /^(?:Gemini\s+[\w.\s-]+?\s*(?:•\s*)?)?(?:Ran|Running)\s+for\s+(?:\d+\s*m(?:in(?:ute)?s?)?\s*)?\d+(?:\.\d+)?\s*(?:s|sec|seconds?)\s*/i,
           ""
         )
         .replace(
-          /^(?:(?:auto_awesome|spark|lightbulb|lightbulb_outline|psychology|tips_and_updates|bolt)\s+)*Thought(?:\s+for\s+(?:\d+\s*m(?:in(?:ute)?s?)?\s*)?\d+(?:\.\d+)?\s*(?:s|sec|seconds?))?(?:\s+(?:chevron_\w+|expand_\w+|keyboard_arrow_\w+))?\s*/i,
+          /^(?:[a-z][a-z0-9_]{1,32}\s+)*(?:(?:Thought|Worked)(?:\s+for\s+(?:\d+\s*m(?:in(?:ute)?s?)?\s*)?\d+(?:\.\d+)?\s*(?:s|sec|seconds?))?|Thinking(?:\.{0,3}|…)?)(?:\s+(?:chevron_\w+|expand_\w+|keyboard_arrow_\w+))?\s*/i,
           ""
         )
         .trim();
@@ -9118,6 +9169,13 @@
       const chat = document.querySelector("ms-code-assistant-chat");
       if (chat) {
         const turnNodes = collectAppsTurnNodes(chat);
+        let expandedRecent = false;
+        for (const node of turnNodes.slice(-10)) {
+          if (node.role !== "user" && ensureThoughtPanelsExpanded(node.el)) {
+            expandedRecent = true;
+          }
+        }
+        if (expandedRecent) await sleep(110);
         for (let idx = 0; idx < turnNodes.length; idx++) {
           const node = turnNodes[idx];
           const canCache = idx < turnNodes.length - 2;
@@ -9147,6 +9205,14 @@
 
     // Playground Chat mode
     const turnEls = Array.from(document.querySelectorAll("[data-turn-role]"));
+    let expandedChatThoughts = false;
+    for (const el of turnEls.slice(-10)) {
+      const roleAttr = (el.getAttribute("data-turn-role") || "").toLowerCase();
+      if (roleAttr !== "user" && ensureThoughtPanelsExpanded(el)) {
+        expandedChatThoughts = true;
+      }
+    }
+    if (expandedChatThoughts) await sleep(110);
     for (let idx = 0; idx < turnEls.length; idx++) {
       const el = turnEls[idx];
       const roleAttr = (el.getAttribute("data-turn-role") || "").toLowerCase();
@@ -10529,7 +10595,7 @@
         const tailExtracted = modelTurns.slice(-3).map((el) => ({
           tag: el.tagName,
           cls: typeof el.className === "string" ? el.className : "",
-          ...extractModelTurn(el, false),
+          ...extractModelTurn(el, true),
         }));
         const input = findComposerInput(mode);
         const box = mode === "apps" ? findTightAppsComposerBox(input) : null;
@@ -10562,6 +10628,7 @@
             proseLen: (x.prose || "").length,
             thoughtLen: (x.thought || "").length,
             proseHead: (x.prose || "").slice(0, 120),
+            thoughtHead: (x.thought || "").slice(0, 200),
           })),
           boxBtns,
         });

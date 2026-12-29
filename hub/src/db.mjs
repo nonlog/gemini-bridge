@@ -409,6 +409,8 @@ export class BridgeDb {
     const rawAutoCompactTokens = this.getSetting("autoCompactTokens", DEFAULT_AUTO_COMPACT_TOKENS);
     const rawBuildSandboxHybrid = this.getSetting("buildSandboxHybrid", true);
     const rawAutoCleanBuild = this.getSetting("autoCleanOldBuildApps", true);
+    const rawUiStyle = String(this.getSetting("uiStyle", "claude") || "claude").trim();
+    const uiStyle = rawUiStyle === "studio" ? "studio" : "claude";
     const rawDefaultByProv = this.getSetting("defaultAccountByProvider", {});
     return {
       disabledMcpServers: this.getSetting("disabledMcpServers", []),
@@ -424,6 +426,7 @@ export class BridgeDb {
       autoCompactTokens: clampAutoCompactTokens(rawAutoCompactTokens),
       buildSandboxHybrid: rawBuildSandboxHybrid !== false,
       autoCleanOldBuildApps: rawAutoCleanBuild !== false,
+      uiStyle,
       defaultAccountEmail: String(this.getSetting("defaultAccountEmail", "") || ""),
       defaultAccountByProvider:
         rawDefaultByProv && typeof rawDefaultByProv === "object" && !Array.isArray(rawDefaultByProv)
@@ -485,6 +488,10 @@ export class BridgeDb {
         patch.autoCleanOldBuildApps !== undefined
           ? Boolean(patch.autoCleanOldBuildApps)
           : cur.autoCleanOldBuildApps,
+      uiStyle:
+        patch.uiStyle !== undefined
+          ? (patch.uiStyle === "studio" ? "studio" : "claude")
+          : cur.uiStyle,
       defaultAccountEmail:
         patch.defaultAccountEmail !== undefined
           ? String(patch.defaultAccountEmail || "").trim()
@@ -507,6 +514,7 @@ export class BridgeDb {
     this.setSetting("autoCompactTokens", next.autoCompactTokens);
     this.setSetting("buildSandboxHybrid", next.buildSandboxHybrid);
     this.setSetting("autoCleanOldBuildApps", next.autoCleanOldBuildApps);
+    this.setSetting("uiStyle", next.uiStyle);
     this.setSetting("defaultAccountEmail", next.defaultAccountEmail);
     this.setSetting("defaultAccountByProvider", next.defaultAccountByProvider);
     return next;

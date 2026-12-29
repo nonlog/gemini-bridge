@@ -475,6 +475,16 @@
   const metaThemeColorLight = document.getElementById("metaThemeColorLight");
   const themeSegGroup = document.getElementById("themeSegGroup");
   const appearanceModeSub = document.getElementById("appearanceModeSub");
+  const uiStyleSegGroup = document.getElementById("uiStyleSegGroup");
+  const uiStyleSub = document.getElementById("uiStyleSub");
+  const voiceMicBtn = document.getElementById("voiceMicBtn");
+  const voiceMicSvg = document.getElementById("voiceMicSvg");
+  const voiceDoneSvg = document.getElementById("voiceDoneSvg");
+  const voiceSpinRing = document.getElementById("voiceSpinRing");
+  const voiceRecBar = document.getElementById("voiceRecBar");
+  const voiceRecTimer = document.getElementById("voiceRecTimer");
+  const voiceRecMeter = document.getElementById("voiceRecMeter");
+  const voiceCancelBtn = document.getElementById("voiceCancelBtn");
 
   const bridgeConnectionDetails = document.getElementById("bridgeConnectionDetails");
   const openAccountModalBtn = document.getElementById("openAccountModalBtn");
@@ -696,7 +706,7 @@
   }
 
   const HAPTIC_TARGET_SELECTOR =
-    ".m3-switch, .m3-seg-btn, .m3-dropdown-btn, .m3-dropdown-opt, .rail-nav-item, .rail-new-btn, .filter-chip, .icon-button, .panel-icon-btn, .mcp-icon-btn, .attach-circle-btn, .run-circle-btn, .modal-btn, .copy-chip-btn, .mcp-oauth-btn, .mcp-mini-btn, .account-default-pill, .history-filter-pill, .history-sync-btn, .account-footer-btn, .jump-fab, .mention-item, .mention-filter-btn, .popover-item-btn, .model-opt-btn, .history-item, .tw-head, .tw-thought-head, .tw-step-group-head, .tw-step-row, .sys-card-header, .panel-details-summary, .starter-card";
+    ".m3-switch, .m3-seg-btn, .m3-dropdown-btn, .m3-dropdown-opt, .rail-nav-item, .rail-new-btn, .filter-chip, .icon-button, .panel-icon-btn, .mcp-icon-btn, .attach-circle-btn, .voice-mic-btn, .voice-cancel-btn, .run-circle-btn, .modal-btn, .copy-chip-btn, .mcp-oauth-btn, .mcp-mini-btn, .account-default-pill, .history-filter-pill, .history-sync-btn, .account-footer-btn, .jump-fab, .mention-item, .mention-filter-btn, .popover-item-btn, .model-opt-btn, .history-item, .tw-head, .tw-thought-head:not(.is-static), .tw-step-group-head, .tw-step-row, .sys-card-header, .panel-details-summary, .starter-card";
 
   document.addEventListener(
     "click",
@@ -831,13 +841,15 @@
     { passive: false }
   );
 
-  // --- 3-Way Appearance (System default / Light / Dark) + Dynamic Status Bar Color ---
+  // --- 3-Way Appearance (System default / Light / Dark) + Reply/UI Style (Claude vs Studio) + Dynamic Status Bar Color ---
   const THEME_STORAGE_KEY = "aistudio_bridge_theme";
+  const UI_STYLE_STORAGE_KEY = "aistudio_bridge_ui_style";
   const darkMediaQuery = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
   let currentThemePref = localStorage.getItem(THEME_STORAGE_KEY) || "auto";
   if (currentThemePref !== "light" && currentThemePref !== "dark" && currentThemePref !== "auto") {
     currentThemePref = "auto";
   }
+  let currentUiStyle = localStorage.getItem(UI_STYLE_STORAGE_KEY) === "studio" ? "studio" : "claude";
 
   function syncThemeMetaAndControls(forceNotify = false) {
     const sysDark = Boolean(darkMediaQuery?.matches);
@@ -845,12 +857,15 @@
     const resolvedDark =
       currentThemePref === "dark" ||
       (currentThemePref === "auto" && (sysDark || cssDark));
-    const targetHex = resolvedDark ? "#131314" : "#ffffff";
+    const paletteDark = currentUiStyle === "studio" ? "#131314" : "#262624";
+    const paletteLight = currentUiStyle === "studio" ? "#ffffff" : "#faf9f5";
+    const targetHex = resolvedDark ? paletteDark : paletteLight;
     document.documentElement.style.colorScheme = resolvedDark ? "dark" : "light";
+    document.documentElement.setAttribute("data-ui-style", currentUiStyle);
 
-    const darkTagColor = currentThemePref === "light" ? "#ffffff" : "#131314";
-    const lightTagColor = currentThemePref === "dark" ? "#131314" : "#ffffff";
-    const nudgeColor = resolvedDark ? "#131315" : "#fefefe";
+    const darkTagColor = currentThemePref === "light" ? paletteLight : paletteDark;
+    const lightTagColor = currentThemePref === "dark" ? paletteDark : paletteLight;
+    const nudgeColor = resolvedDark ? "#1f1f1e" : "#fefdfb";
     if (forceNotify) {
       if (metaThemeColorDark) metaThemeColorDark.setAttribute("content", nudgeColor);
       if (metaThemeColorLight) metaThemeColorLight.setAttribute("content", nudgeColor);
@@ -876,6 +891,29 @@
     themeSegGroup?.querySelectorAll("[data-theme-opt]").forEach((btn) => {
       btn.classList.toggle("active", btn.getAttribute("data-theme-opt") === currentThemePref);
     });
+    if (uiStyleSub) {
+      uiStyleSub.textContent =
+        currentUiStyle === "claude"
+          ? "Claude Web / Desktop · warm paper & serif"
+          : "Google AI Studio · Material neutral sans";
+    }
+    uiStyleSegGroup?.querySelectorAll("[data-ui-style-opt]").forEach((btn) => {
+      btn.classList.toggle("active", btn.getAttribute("data-ui-style-opt") === currentUiStyle);
+    });
+  }
+
+  function applyUiStyle(nextStyle, persistToHub = false) {
+    currentUiStyle = nextStyle === "studio" ? "studio" : "claude";
+    localStorage.setItem(UI_STYLE_STORAGE_KEY, currentUiStyle);
+    syncThemeMetaAndControls(true);
+    if (persistToHub) {
+      saveHubSettingsPatch(
+        { uiStyle: currentUiStyle },
+        currentUiStyle === "claude"
+          ? "Style: Claude Web / Desktop"
+          : "Style: Google AI Studio"
+      );
+    }
   }
 
   function applyThemePref(pref) {
@@ -901,8 +939,17 @@
     if (!btn) return;
     const pref = btn.getAttribute("data-theme-opt") || "auto";
     applyThemePref(pref);
+    syncThemeMetaAndControls(true);
     const label = pref === "auto" ? "Appearance: System" : pref === "light" ? "Appearance: Light" : "Appearance: Dark";
     showToast(label, 1400);
+  });
+
+  uiStyleSegGroup?.addEventListener("click", (ev) => {
+    const btn = ev.target instanceof Element ? ev.target.closest("[data-ui-style-opt]") : null;
+    if (!btn) return;
+    const next = btn.getAttribute("data-ui-style-opt") || "claude";
+    if (next === currentUiStyle) return;
+    applyUiStyle(next, true);
   });
 
   // --- Manual Sync Button Helper (Native Browser Pull-to-Refresh Left Completely Unblocked) ---
@@ -3114,9 +3161,26 @@
     return turns;
   }
 
+  const CLAUDE_SPARK_SVG = `<svg class="claude-spark-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="2.5" x2="12" y2="21.5"/><line x1="2.5" y1="12" x2="21.5" y2="12"/><line x1="5.3" y1="5.3" x2="18.7" y2="18.7"/><line x1="18.7" y1="5.3" x2="5.3" y2="18.7"/><line x1="12" y1="12" x2="16.5" y2="3.8"/><line x1="12" y1="12" x2="20.2" y2="7.5"/><line x1="12" y1="12" x2="20.2" y2="16.5"/><line x1="12" y1="12" x2="16.5" y2="20.2"/><line x1="12" y1="12" x2="7.5" y2="20.2"/><line x1="12" y1="12" x2="3.8" y2="16.5"/><line x1="12" y1="12" x2="3.8" y2="7.5"/><line x1="12" y1="12" x2="7.5" y2="3.8"/></svg>`;
+
+  function cleanThoughtBodyText(raw) {
+    const t = String(raw || "").trim();
+    if (!t) return "";
+    if (
+      /^(?:[a-z][a-z0-9_]{1,32}\s+)*(?:thinking(?:\.{0,3}|…)?|thought(?:\s+for\s+[\d.\s\w]+)?|worked\s+for\s+[\d.\s\w]+|思考(?:\.{0,3}|…)?|已思考[\d.\s\w秒分]*)(?:\s+(?:chevron_\w+|expand_\w+|keyboard_arrow_\w+))?$/i.test(
+        t
+      )
+    ) {
+      return "";
+    }
+    return t;
+  }
+
   function renderThoughtNodeHtml({ key, text, durationMs, isLive }) {
-    const defaultOpen = Boolean(isLive);
-    const isOpen = uiExpandState.has(key) ? uiExpandState.get(key) : defaultOpen;
+    const cleanText = cleanThoughtBodyText(text);
+    const hasBody = cleanText.length > 0;
+    const defaultOpen = Boolean(isLive && hasBody);
+    const isOpen = hasBody && (uiExpandState.has(key) ? uiExpandState.get(key) : defaultOpen);
     const collapsedCls = isOpen ? "" : "collapsed";
 
     let labelHtml = "";
@@ -3125,13 +3189,23 @@
     } else if (durationMs && durationMs >= 500) {
       labelHtml = `<span class="tw-thought-label">Thought for ${escapeHtml(fmtWorkDuration(durationMs))}</span>`;
     } else {
-      labelHtml = `<span class="tw-thought-label">Thought</span>`;
+      labelHtml = `<span class="tw-thought-label">Thought process</span>`;
     }
 
-    const preview = !isLive ? thoughtPreview(text, 86) : thoughtPreview(text, 70);
+    if (!hasBody) {
+      return `
+        <div class="tw-thought collapsed" data-role="omp.thinking">
+          <div class="tw-thought-head is-static">
+            ${labelHtml}
+          </div>
+        </div>
+      `;
+    }
+
+    const preview = !isLive ? thoughtPreview(cleanText, 86) : thoughtPreview(cleanText, 70);
     const previewHtml = preview ? `<span class="tw-thought-preview">${escapeHtml(preview)}</span>` : "";
     if (!isOpen) {
-      lazyBodyRenderers.set(key, () => renderMarkdown(text));
+      lazyBodyRenderers.set(key, () => renderMarkdown(cleanText));
     }
 
     return `
@@ -3142,7 +3216,7 @@
           ${previewHtml}
         </button>
         <div class="tw-thought-body prose" data-lazy-key="${escapeHtml(key)}"${isOpen ? ' data-hydrated="1"' : ""}>${
-          isOpen ? renderMarkdown(text) : ""
+          isOpen ? renderMarkdown(cleanText) : ""
         }</div>
       </div>
     `;
@@ -3444,8 +3518,14 @@
         /(^|[\s([{，。！？、；：])@([A-Za-z][A-Za-z0-9_-]*(?:\/[A-Za-z0-9_-]+)*)/g,
         '$1<span class="user-mention-pill">@$2</span>'
       );
+      const acctInitial = escapeHtml(
+        String(extensionState?.accountName || extensionState?.accountEmail || "U")
+          .trim()
+          .charAt(0)
+          .toUpperCase() || "U"
+      );
       const bubbleHtml = userText.trim()
-        ? `<div class="turn-user-bubble">${formattedUserHtml}</div>`
+        ? `<div class="turn-user-bubble"><span class="claude-user-avatar claude-only-el" aria-hidden="true">${acctInitial}</span><span class="turn-user-text">${formattedUserHtml}</span></div>`
         : "";
       blockInner.push(`
         <div class="turn-user">
@@ -3491,14 +3571,15 @@
     for (const item of turn.items) {
       if (item === finalAssistantMsg) {
         if (item.meta?.model) turnModel = item.meta.model;
-        if (item.meta?.thought) {
+        const cleanedFinalThought = cleanThoughtBodyText(item.meta?.thought);
+        if (cleanedFinalThought || (item.meta?.thoughtDurationMs && item.meta.thoughtDurationMs >= 1000)) {
           flushStepGroup();
           nThoughts += 1;
           workEntries.push({
             kind: "thought",
             key: `thought:${item.id}`,
-            text: item.meta.thought,
-            durationMs: item.meta.thoughtDurationMs,
+            text: cleanedFinalThought,
+            durationMs: item.meta?.thoughtDurationMs,
             isLive: false,
           });
         }
@@ -3514,14 +3595,15 @@
         if (item.meta?.model) turnModel = item.meta.model;
         if (item.meta?.durationMs) computedDurationMs += item.meta.durationMs;
 
-        if (item.meta?.thought) {
+        const cleanedStepThought = cleanThoughtBodyText(item.meta?.thought);
+        if (cleanedStepThought || (item.meta?.thoughtDurationMs && item.meta.thoughtDurationMs >= 1000)) {
           flushStepGroup();
           nThoughts += 1;
           workEntries.push({
             kind: "thought",
             key: `thought:${item.id}`,
-            text: item.meta.thought,
-            durationMs: item.meta.thoughtDurationMs,
+            text: cleanedStepThought,
+            durationMs: item.meta?.thoughtDurationMs,
             isLive: false,
           });
         }
@@ -3696,7 +3778,14 @@
       : "";
 
     if (finalMdText) {
-      modelNodes.push(`<div class="turn-final-prose prose">${renderMarkdown(finalMdText)}</div>`);
+      const cleanModelBadge = escapeHtml(String(turnModel || "").replace(/\s*\((?:Preview|Experimental)\)\s*$/i, ""));
+      modelNodes.push(`
+        <div class="claude-reply-head claude-only-el">
+          ${CLAUDE_SPARK_SVG}
+          <span class="claude-reply-author">${cleanModelBadge || "Assistant"}</span>
+        </div>
+        <div class="turn-final-prose prose">${renderMarkdown(finalMdText)}</div>
+      `);
     }
 
     if (errorBannerMsg) {
@@ -4462,6 +4551,257 @@
     }
     autoResizePrompt();
   }
+
+  // --- AI Studio Voice-to-Text (Microphone Recording + Live Audio Meter + Hub STT Transcription) ---
+  let voiceRecorder = null;
+  let voiceMediaStream = null;
+  let voiceAudioCtx = null;
+  let voiceAnalyser = null;
+  let voiceMeterRaf = 0;
+  let voiceTimerInterval = 0;
+  let voiceStartedAt = 0;
+  let voiceChunks = [];
+  let voiceCancelled = false;
+  let voiceTranscribing = false;
+  let savedVoiceCaretRange = null;
+
+  function teardownVoiceHardware() {
+    if (voiceMeterRaf) {
+      cancelAnimationFrame(voiceMeterRaf);
+      voiceMeterRaf = 0;
+    }
+    if (voiceTimerInterval) {
+      clearInterval(voiceTimerInterval);
+      voiceTimerInterval = 0;
+    }
+    if (voiceMediaStream) {
+      try {
+        voiceMediaStream.getTracks().forEach((t) => t.stop());
+      } catch (_) {}
+      voiceMediaStream = null;
+    }
+    if (voiceAudioCtx) {
+      try {
+        voiceAudioCtx.close();
+      } catch (_) {}
+      voiceAudioCtx = null;
+      voiceAnalyser = null;
+    }
+    voiceRecorder = null;
+  }
+
+  function syncVoiceUiState(state = "idle") {
+    if (!voiceMicBtn) return;
+    const isRec = state === "recording";
+    const isBusy = state === "transcribing";
+    voiceMicBtn.classList.toggle("is-recording", isRec);
+    voiceMicBtn.classList.toggle("is-transcribing", isBusy);
+    if (voiceRecBar) voiceRecBar.hidden = !isRec;
+    if (voiceMicSvg) voiceMicSvg.hidden = isRec || isBusy;
+    if (voiceDoneSvg) voiceDoneSvg.hidden = !isRec;
+    if (voiceSpinRing) voiceSpinRing.hidden = !isBusy;
+    voiceMicBtn.title = isRec
+      ? "Finish & transcribe (Alt+M)"
+      : isBusy
+      ? "Transcribing voice…"
+      : "Voice input (Alt+M)";
+    voiceMicBtn.setAttribute("aria-label", voiceMicBtn.title);
+  }
+
+  function insertTranscribedVoiceText(rawTranscript) {
+    const clean = String(rawTranscript || "").trim();
+    if (!clean || !promptTextarea) return;
+    promptTextarea.focus();
+    const sel = window.getSelection?.();
+    if (savedVoiceCaretRange && sel && promptTextarea.contains(savedVoiceCaretRange.startContainer)) {
+      try {
+        sel.removeAllRanges();
+        sel.addRange(savedVoiceCaretRange);
+      } catch (_) {}
+    } else if (sel) {
+      const endRange = document.createRange();
+      endRange.selectNodeContents(promptTextarea);
+      endRange.collapse(false);
+      sel.removeAllRanges();
+      sel.addRange(endRange);
+    }
+    const existing = getPromptText();
+    const needLeadSpace =
+      existing.length > 0 &&
+      /[A-Za-z0-9]$/.test(existing) &&
+      /^[A-Za-z0-9]/.test(clean);
+    insertPlainTextAtCursor((needLeadSpace ? " " : "") + clean);
+    savedVoiceCaretRange = null;
+  }
+
+  async function startVoiceRecording() {
+    if (voiceTranscribing || voiceRecorder) return;
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") {
+      showToast("Microphone access requires HTTPS or localhost.", 3000);
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      voiceMediaStream = stream;
+      voiceChunks = [];
+      voiceCancelled = false;
+
+      const mimeCandidates = [
+        "audio/webm;codecs=opus",
+        "audio/webm",
+        "audio/mp4",
+        "audio/ogg;codecs=opus",
+      ];
+      const chosenMime =
+        typeof MediaRecorder !== "undefined" && typeof MediaRecorder.isTypeSupported === "function"
+          ? mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || ""
+          : "";
+      const recorder = chosenMime ? new MediaRecorder(stream, { mimeType: chosenMime }) : new MediaRecorder(stream);
+      voiceRecorder = recorder;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) voiceChunks.push(ev.data);
+      };
+
+      recorder.onstop = async () => {
+        const wasCancelled = voiceCancelled;
+        const mimeType = recorder.mimeType || chosenMime || "audio/webm";
+        const blob = new Blob(voiceChunks, { type: mimeType });
+        voiceChunks = [];
+        teardownVoiceHardware();
+
+        if (wasCancelled || blob.size < 100) {
+          syncVoiceUiState("idle");
+          return;
+        }
+
+        voiceTranscribing = true;
+        syncVoiceUiState("transcribing");
+        try {
+          const headers = { "Content-Type": mimeType };
+          if (bridgeToken) headers.Authorization = `Bearer ${bridgeToken}`;
+          const res = await fetch("/api/audio/transcribe", {
+            method: "POST",
+            headers,
+            body: blob,
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || data.ok === false) {
+            throw new Error(data.error || `HTTP ${res.status}`);
+          }
+          if (data.text && String(data.text).trim()) {
+            insertTranscribedVoiceText(data.text);
+          } else {
+            showToast("No speech detected.", 1800);
+          }
+        } catch (err) {
+          showToast(`Voice transcription failed: ${err?.message || err}`, 3200);
+        } finally {
+          voiceTranscribing = false;
+          syncVoiceUiState("idle");
+        }
+      };
+
+      recorder.start(200);
+      voiceStartedAt = Date.now();
+      if (voiceRecTimer) voiceRecTimer.textContent = "0:00";
+      syncVoiceUiState("recording");
+
+      voiceTimerInterval = setInterval(() => {
+        if (!voiceRecTimer) return;
+        const sec = Math.max(0, Math.floor((Date.now() - voiceStartedAt) / 1000));
+        const m = Math.floor(sec / 60);
+        const s = String(sec % 60).padStart(2, "0");
+        voiceRecTimer.textContent = `${m}:${s}`;
+      }, 500);
+
+      // Live 4-bar audio level visualizer
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (AudioCtx && voiceRecMeter) {
+          voiceAudioCtx = new AudioCtx();
+          const srcNode = voiceAudioCtx.createMediaStreamSource(stream);
+          voiceAnalyser = voiceAudioCtx.createAnalyser();
+          voiceAnalyser.fftSize = 64;
+          srcNode.connect(voiceAnalyser);
+          const bins = new Uint8Array(voiceAnalyser.frequencyBinCount);
+          const bars = Array.from(voiceRecMeter.querySelectorAll("span"));
+          const tickMeter = () => {
+            if (!voiceAnalyser) return;
+            voiceAnalyser.getByteFrequencyData(bins);
+            for (let b = 0; b < bars.length; b++) {
+              const val = bins[b * 2 + 1] || 0;
+              const h = Math.max(3, Math.min(14, Math.round(3 + (val / 255) * 11)));
+              bars[b].style.height = `${h}px`;
+            }
+            voiceMeterRaf = requestAnimationFrame(tickMeter);
+          };
+          voiceMeterRaf = requestAnimationFrame(tickMeter);
+        }
+      } catch (_) {}
+    } catch (err) {
+      teardownVoiceHardware();
+      syncVoiceUiState("idle");
+      showToast(`Microphone unavailable: ${err?.message || "Permission denied"}`, 3200);
+    }
+  }
+
+  function stopVoiceRecording(cancel = false) {
+    if (!voiceRecorder) return;
+    voiceCancelled = Boolean(cancel);
+    try {
+      if (voiceRecorder.state !== "inactive") {
+        voiceRecorder.stop();
+      } else {
+        teardownVoiceHardware();
+        syncVoiceUiState("idle");
+      }
+    } catch (_) {
+      teardownVoiceHardware();
+      syncVoiceUiState("idle");
+    }
+  }
+
+  voiceMicBtn?.addEventListener("pointerdown", () => {
+    const sel = window.getSelection?.();
+    if (sel && sel.rangeCount > 0 && promptTextarea?.contains(sel.anchorNode)) {
+      savedVoiceCaretRange = sel.getRangeAt(0).cloneRange();
+    }
+  });
+
+  voiceMicBtn?.addEventListener("click", () => {
+    if (voiceTranscribing) return;
+    if (voiceRecorder) {
+      stopVoiceRecording(false);
+    } else {
+      startVoiceRecording();
+    }
+  });
+
+  voiceCancelBtn?.addEventListener("click", () => {
+    if (voiceRecorder) stopVoiceRecording(true);
+  });
+
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && voiceRecorder) {
+      ev.preventDefault();
+      stopVoiceRecording(true);
+      return;
+    }
+    if (ev.altKey && (ev.key === "m" || ev.key === "M") && !ev.ctrlKey && !ev.metaKey) {
+      ev.preventDefault();
+      if (!voiceTranscribing) {
+        if (voiceRecorder) stopVoiceRecording(false);
+        else startVoiceRecording();
+      }
+    }
+  });
 
   function formatFileSize(bytes) {
     const n = Number(bytes || 0);
@@ -6652,6 +6992,9 @@
 
         if (msg.type === "hub_settings_updated" && msg.hubSettings) {
           hubSettings = msg.hubSettings;
+          if (hubSettings.uiStyle && hubSettings.uiStyle !== currentUiStyle) {
+            applyUiStyle(hubSettings.uiStyle, false);
+          }
           renderStudioChromeAndSettings();
           renderMessages();
           return;
@@ -6910,6 +7253,9 @@
     mcpServers = init.mcpServers || [];
     if (Array.isArray(init.mentions)) mentionCatalog = init.mentions;
     hubSettings = init.hubSettings || hubSettings;
+    if (!localStorage.getItem(UI_STYLE_STORAGE_KEY) && hubSettings.uiStyle) {
+      applyUiStyle(hubSettings.uiStyle, false);
+    }
     setActiveRunsFromPayload(init);
     if (init.queue) pendingQueueState = init.queue;
     conversations = init.conversations || [];

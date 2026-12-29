@@ -26,12 +26,13 @@ import {
   stageSingleRemoteFile,
   buildWsyncCliScript,
 } from "./sandbox-sync.mjs";
+import { transcribeVoiceBuffer } from "./audio-transcribe.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HUB_ROOT = path.resolve(__dirname, "..");
 const PUBLIC_DIR = path.join(HUB_ROOT, "public");
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(HUB_ROOT, "data"));
-export const HUB_VERSION = "3.19.0";
+export const HUB_VERSION = "3.20.0";
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -760,6 +761,19 @@ export async function createHubServer(options = {}) {
         if (req.method === "DELETE" && pathname === "/api/quota-reset") {
           orchestrator.clearQuotaReset();
           return sendJson(res, 200, { ok: true, quotaReset: null });
+        }
+
+        if (req.method === "POST" && pathname === "/api/audio/transcribe") {
+          const audioBuf = await readRawBody(req, 16 * 1024 * 1024);
+          const mimeType = String(req.headers["content-type"] || "audio/webm").split(";")[0].trim();
+          const promptHint = String(parsedUrl.searchParams.get("hint") || "").trim();
+          try {
+            const out = await transcribeVoiceBuffer({ audioBuffer: audioBuf, mimeType, promptHint });
+            return sendJson(res, 200, out);
+          } catch (sttErr) {
+            const msg = sttErr instanceof Error ? sttErr.message : String(sttErr);
+            return sendJson(res, 502, { ok: false, error: msg });
+          }
         }
 
         if (req.method === "PUT" && pathname === "/api/settings") {

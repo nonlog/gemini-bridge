@@ -4605,3 +4605,544 @@ button, input, select, textarea {
 .older-turns-btn:hover {
   background: var(--surface-tonal-hover);
 }
+
+/* =========================================================================
+   v3.20.0: Voice-to-Text Composer Control + Authentic Claude Web / Desktop Style
+   ========================================================================= */
+
+.claude-only-el {
+  display: none;
+}
+
+.voice-mic-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.14s ease, color 0.14s ease, transform 0.12s ease;
+}
+
+.voice-mic-btn:hover {
+  background: var(--surface-tonal);
+  color: var(--text-bright);
+}
+
+.voice-mic-btn.is-recording {
+  background: var(--accent-solid);
+  color: #ffffff;
+}
+
+.voice-mic-btn.is-recording:hover {
+  background: var(--accent-solid-hover);
+  color: #ffffff;
+}
+
+.voice-mic-btn.is-transcribing {
+  background: var(--surface-tonal);
+  color: var(--text-primary);
+  pointer-events: none;
+}
+
+.voice-rec-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 6px 0 10px;
+  border-radius: 999px;
+  background: var(--surface-tonal);
+  border: 1px solid var(--border-card);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+@keyframes voicePulseDot {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.82); }
+}
+
+.voice-rec-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #d9534f;
+  animation: voicePulseDot 1.2s ease-in-out infinite;
+  flex-shrink: 0;
+}
+
+.voice-rec-timer {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.voice-rec-meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 14px;
+}
+
+.voice-rec-meter > span {
+  width: 2.5px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--accent-solid);
+  transition: height 0.08s ease;
+}
+
+.voice-cancel-btn {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 15px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+}
+
+.voice-cancel-btn:hover {
+  background: var(--surface-tonal-hover);
+  color: var(--text-bright);
+}
+
+.tw-thought-head.is-static {
+  cursor: default;
+}
+.tw-thought-head.is-static:hover {
+  background: transparent;
+  color: var(--text-muted);
+}
+
+/* --- Authentic Claude Web (claude.ai) & Claude Desktop Theme Tokens --- */
+html[data-ui-style="claude"],
+html[data-ui-style="claude"][data-theme="light"] {
+  --font-claude-serif: "Source Serif 4", "Tiempos Text", Georgia, "Noto Serif SC", "Songti SC", "PingFang SC", "Microsoft YaHei UI", serif;
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  --font-display: "Source Serif 4", Georgia, "Noto Serif SC", serif;
+
+  /* Official Claude Desktop Light Tokens (#FAF9F5 ivory canvas, #F5F4ED secondary, #C96442 terracotta) */
+  --surface-canvas: #faf9f5;
+  --surface-rail: #f5f4ed;
+  --surface-panel: #f5f4ed;
+  --surface-card: #ffffff;
+  --surface-composer: #ffffff;
+  --surface-popover: #ffffff;
+  --surface-tonal: #efede4;
+  --surface-tonal-hover: #e5e2d7;
+  --surface-active: #eae5d9;
+  --on-surface-active: #141413;
+
+  --text-bright: #141413;
+  --text-primary: #1f1e1d;
+  --text-secondary: #3d3d3a;
+  --text-muted: #73726c;
+  --text-dim: #8e8b82;
+
+  --border-subtle: rgba(31, 30, 29, 0.09);
+  --border-card: rgba(31, 30, 29, 0.15);
+  --border-strong: rgba(31, 30, 29, 0.28);
+  --card-ring: 0 0 0 1px rgba(31, 30, 29, 0.12);
+  --card-ring-hover: 0 0 0 1px rgba(31, 30, 29, 0.24), 0 2px 8px rgba(20, 20, 19, 0.05);
+  --composer-shadow: 0 2px 12px rgba(20, 20, 19, 0.04), 0 0 0 1px rgba(31, 30, 29, 0.15);
+  --composer-shadow-focus: 0 4px 18px rgba(20, 20, 19, 0.08), 0 0 0 1px rgba(201, 100, 66, 0.45);
+
+  --accent-solid: #c96442;
+  --accent-solid-hover: #a9583e;
+  --on-accent-solid: #ffffff;
+  --accent-soft: rgba(201, 100, 66, 0.11);
+  --link-color: #b85737;
+
+  --send-ready-bg: #c96442;
+  --send-ready-fg: #ffffff;
+  --send-ready-hover: #b05334;
+  --run-disabled-bg: #ebe8de;
+  --run-disabled-text: #a3a097;
+
+  --switch-off-track: #cbc7bc;
+  --switch-on-track: #c96442;
+
+  --tree-line: rgba(31, 30, 29, 0.14);
+  --user-bubble-bg: #f0eee6;
+  --code-bg: #1e1e1c;
+  --code-header: #292826;
+  --code-fg: #f2f0e8;
+  --inline-code-bg: rgba(31, 30, 29, 0.07);
+  --claude-work-bg: rgba(240, 238, 230, 0.65);
+  --shimmer-hi: #c96442;
+}
+
+@media (prefers-color-scheme: dark) {
+  html[data-ui-style="claude"]:root:not([data-theme="light"]) {
+    color-scheme: dark;
+    /* Official Claude Desktop Dark Tokens (#262624 warm charcoal canvas, #30302E cards, #1F1E1D sidebar) */
+    --surface-canvas: #262624;
+    --surface-rail: #1f1e1d;
+    --surface-panel: #1f1e1d;
+    --surface-card: #30302e;
+    --surface-composer: #30302e;
+    --surface-popover: #30302e;
+    --surface-tonal: #333330;
+    --surface-tonal-hover: #3d3d3a;
+    --surface-active: #3d3832;
+    --on-surface-active: #faf9f5;
+
+    --text-bright: #faf9f5;
+    --text-primary: #f2f0e8;
+    --text-secondary: #c2c0b6;
+    --text-muted: #9c9a92;
+    --text-dim: #7d7b74;
+
+    --border-subtle: rgba(222, 220, 209, 0.09);
+    --border-card: rgba(222, 220, 209, 0.15);
+    --border-strong: rgba(222, 220, 209, 0.28);
+    --card-ring: 0 0 0 1px rgba(222, 220, 209, 0.13);
+    --card-ring-hover: 0 0 0 1px rgba(222, 220, 209, 0.24), 0 3px 10px rgba(0, 0, 0, 0.25);
+    --composer-shadow: 0 4px 16px rgba(0, 0, 0, 0.20), 0 0 0 1px rgba(222, 220, 209, 0.15);
+    --composer-shadow-focus: 0 6px 22px rgba(0, 0, 0, 0.32), 0 0 0 1px rgba(217, 119, 87, 0.52);
+
+    --accent-solid: #d97757;
+    --accent-solid-hover: #e5896b;
+    --on-accent-solid: #ffffff;
+    --accent-soft: rgba(217, 119, 87, 0.15);
+    --link-color: #e08364;
+
+    --send-ready-bg: #c96442;
+    --send-ready-fg: #ffffff;
+    --send-ready-hover: #d97757;
+    --run-disabled-bg: #393936;
+    --run-disabled-text: #6f6d67;
+
+    --switch-off-track: #4a4945;
+    --switch-off-thumb: #c2c0b6;
+    --switch-on-track: #c96442;
+    --switch-on-thumb: #ffffff;
+
+    --tree-line: rgba(222, 220, 209, 0.14);
+    --user-bubble-bg: #191918;
+    --code-bg: #181715;
+    --code-header: #22211f;
+    --code-fg: #f2f0e8;
+    --inline-code-bg: rgba(222, 220, 209, 0.10);
+    --claude-work-bg: rgba(20, 20, 19, 0.34);
+    --shimmer-hi: #d97757;
+    --shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(222, 220, 209, 0.15);
+  }
+}
+
+html[data-ui-style="claude"][data-theme="dark"] {
+  color-scheme: dark;
+  --surface-canvas: #262624;
+  --surface-rail: #1f1e1d;
+  --surface-panel: #1f1e1d;
+  --surface-card: #30302e;
+  --surface-composer: #30302e;
+  --surface-popover: #30302e;
+  --surface-tonal: #333330;
+  --surface-tonal-hover: #3d3d3a;
+  --surface-active: #3d3832;
+  --on-surface-active: #faf9f5;
+
+  --text-bright: #faf9f5;
+  --text-primary: #f2f0e8;
+  --text-secondary: #c2c0b6;
+  --text-muted: #9c9a92;
+  --text-dim: #7d7b74;
+
+  --border-subtle: rgba(222, 220, 209, 0.09);
+  --border-card: rgba(222, 220, 209, 0.15);
+  --border-strong: rgba(222, 220, 209, 0.28);
+  --card-ring: 0 0 0 1px rgba(222, 220, 209, 0.13);
+  --card-ring-hover: 0 0 0 1px rgba(222, 220, 209, 0.24), 0 3px 10px rgba(0, 0, 0, 0.25);
+  --composer-shadow: 0 4px 16px rgba(0, 0, 0, 0.20), 0 0 0 1px rgba(222, 220, 209, 0.15);
+  --composer-shadow-focus: 0 6px 22px rgba(0, 0, 0, 0.32), 0 0 0 1px rgba(217, 119, 87, 0.52);
+
+  --accent-solid: #d97757;
+  --accent-solid-hover: #e5896b;
+  --on-accent-solid: #ffffff;
+  --accent-soft: rgba(217, 119, 87, 0.15);
+  --link-color: #e08364;
+
+  --send-ready-bg: #c96442;
+  --send-ready-fg: #ffffff;
+  --send-ready-hover: #d97757;
+  --run-disabled-bg: #393936;
+  --run-disabled-text: #6f6d67;
+
+  --switch-off-track: #4a4945;
+  --switch-off-thumb: #c2c0b6;
+  --switch-on-track: #c96442;
+  --switch-on-thumb: #ffffff;
+
+  --tree-line: rgba(222, 220, 209, 0.14);
+  --user-bubble-bg: #191918;
+  --code-bg: #181715;
+  --code-header: #22211f;
+  --code-fg: #f2f0e8;
+  --inline-code-bg: rgba(222, 220, 209, 0.10);
+  --claude-work-bg: rgba(20, 20, 19, 0.34);
+  --shimmer-hi: #d97757;
+  --shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(222, 220, 209, 0.15);
+}
+
+/* --- Claude Web / Desktop Message & Composer Layout --- */
+html[data-ui-style="claude"] .claude-only-el {
+  display: inline-flex;
+}
+
+html[data-ui-style="claude"] .chat-column {
+  max-width: 768px;
+}
+
+html[data-ui-style="claude"] .prompt-box-anchor {
+  max-width: 768px;
+}
+
+html[data-ui-style="claude"] .turn-block {
+  gap: 18px;
+  padding: 6px 0;
+}
+
+/* Claude User Message: Soft Warm Rounded Card + Initial Avatar Circle */
+html[data-ui-style="claude"] .turn-user-bubble {
+  border-radius: 18px;
+  padding: 11px 16px 11px 12px;
+  border: 1px solid var(--border-subtle);
+  background: var(--user-bubble-bg);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.56;
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 10px;
+  max-width: min(88%, 660px);
+}
+
+html[data-ui-style="claude"] .claude-user-avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--text-bright);
+  color: var(--surface-canvas);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 600;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-top: 1px;
+  user-select: none;
+}
+
+html[data-ui-style="claude"] .turn-user-text {
+  min-width: 0;
+  flex: 1;
+}
+
+/* Claude Extended Thinking & Tool Work Card */
+html[data-ui-style="claude"] .turn-work {
+  border: 1px solid var(--border-card);
+  border-radius: 12px;
+  background: var(--claude-work-bg);
+  padding: 5px 10px;
+}
+
+html[data-ui-style="claude"] .tw-head {
+  margin-left: 0;
+  padding: 4px 4px;
+  font-family: var(--font-sans);
+  font-size: 13px;
+}
+
+html[data-ui-style="claude"] .tw-head:hover {
+  background: transparent;
+}
+
+html[data-ui-style="claude"] .turn-work > .tw-body {
+  margin-left: 6px;
+  margin-top: 4px;
+  margin-bottom: 4px;
+  padding: 4px 0 4px 12px;
+  border-left: 1.5px solid var(--border-card);
+}
+
+html[data-ui-style="claude"] .tw-thought-body,
+html[data-ui-style="claude"] .tw-commentary {
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  line-height: 1.62;
+  color: var(--text-muted);
+}
+
+/* Claude Assistant Reply: Literary Serif Prose + Starburst Emblem */
+html[data-ui-style="claude"] .claude-reply-head {
+  align-items: center;
+  gap: 7px;
+  margin-bottom: -2px;
+  user-select: none;
+}
+
+html[data-ui-style="claude"] .claude-spark-svg {
+  width: 17px;
+  height: 17px;
+  color: var(--accent-solid);
+  flex-shrink: 0;
+}
+
+html[data-ui-style="claude"] .claude-reply-author {
+  font-family: var(--font-claude-serif);
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  letter-spacing: -0.01em;
+}
+
+html[data-ui-style="claude"] .turn-final-prose.prose {
+  font-family: var(--font-claude-serif);
+  font-size: 16px;
+  line-height: 1.74;
+  letter-spacing: -0.003em;
+  color: var(--text-primary);
+}
+
+@media (max-width: 640px) {
+  html[data-ui-style="claude"] .turn-final-prose.prose {
+    font-size: 15.5px;
+    line-height: 1.70;
+  }
+}
+
+html[data-ui-style="claude"] .turn-final-prose.prose p {
+  margin: 0 0 14px;
+}
+html[data-ui-style="claude"] .turn-final-prose.prose p:last-child {
+  margin-bottom: 0;
+}
+
+html[data-ui-style="claude"] .turn-final-prose.prose h1,
+html[data-ui-style="claude"] .turn-final-prose.prose h2,
+html[data-ui-style="claude"] .turn-final-prose.prose h3 {
+  font-family: var(--font-claude-serif);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--text-bright);
+  margin: 22px 0 10px;
+}
+
+html[data-ui-style="claude"] .turn-final-prose.prose h1 { font-size: 22px; }
+html[data-ui-style="claude"] .turn-final-prose.prose h2 { font-size: 18.5px; }
+html[data-ui-style="claude"] .turn-final-prose.prose h3 { font-size: 16.5px; }
+
+html[data-ui-style="claude"] .turn-final-prose.prose ul,
+html[data-ui-style="claude"] .turn-final-prose.prose ol {
+  margin: 8px 0 15px;
+  padding-left: 24px;
+}
+
+html[data-ui-style="claude"] .turn-final-prose.prose li {
+  margin-bottom: 6px;
+}
+
+html[data-ui-style="claude"] .turn-final-prose.prose li::marker {
+  color: var(--text-muted);
+}
+
+html[data-ui-style="claude"] .turn-final-prose.prose blockquote {
+  border-left: 2.5px solid var(--accent-solid);
+  padding: 4px 16px;
+  color: var(--text-secondary);
+  font-style: italic;
+}
+
+html[data-ui-style="claude"] .turn-final-prose.prose a {
+  color: var(--link-color);
+  text-decoration: underline;
+  text-decoration-color: rgba(201, 100, 66, 0.36);
+  text-underline-offset: 3px;
+}
+
+html[data-ui-style="claude"] .turn-final-prose.prose a:hover {
+  text-decoration-color: var(--link-color);
+}
+
+/* Claude Obsidian Code Window Card */
+html[data-ui-style="claude"] .studio-code-card {
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: var(--code-bg);
+  color: var(--code-fg);
+  margin: 14px 0;
+}
+
+html[data-ui-style="claude"] .studio-code-head {
+  height: 34px;
+  padding: 0 14px;
+  background: var(--code-header);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  font-family: var(--font-sans);
+  color: #a3a098;
+}
+
+html[data-ui-style="claude"] .studio-code-head .copy-chip-btn {
+  color: #c2c0b6;
+}
+html[data-ui-style="claude"] .studio-code-head .copy-chip-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+}
+
+html[data-ui-style="claude"] .studio-code-card pre {
+  color: var(--code-fg);
+  font-size: 13px;
+  line-height: 1.6;
+  padding: 14px 16px;
+}
+
+html[data-ui-style="claude"] .studio-table {
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+}
+
+/* Claude Hover-Friendly Quiet Action Footer */
+html[data-ui-style="claude"] .turn-usage-footer {
+  font-family: var(--font-sans);
+  padding-top: 2px;
+  opacity: 0.78;
+  transition: opacity 0.15s ease;
+}
+html[data-ui-style="claude"] .turn-model:hover .turn-usage-footer {
+  opacity: 1;
+}
+
+/* Claude Flat Bordered Rounded-2XL Composer + Terracotta Rounded-Rect Send Button */
+html[data-ui-style="claude"] .prompt-box {
+  border-radius: 18px;
+  padding: 13px 12px 10px 15px;
+}
+
+html[data-ui-style="claude"] .run-circle-btn {
+  border-radius: 10px;
+}
+
+html[data-ui-style="claude"] .zero-heading {
+  font-family: var(--font-claude-serif);
+  font-weight: 400;
+  letter-spacing: -0.025em;
+}
+
