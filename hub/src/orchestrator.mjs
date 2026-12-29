@@ -228,19 +228,52 @@ export function sanitizeMcpToolArgs(value) {
   return value;
 }
 
-export function parseQuotaResetTimestamp(text, now = Date.now()) {
+function computeNextPacificMidnightMs(now = Date.now()) {
+  try {
+    const fmt = new Intl.DateTimeFormat("en-US", {
+      timeZone: "America/Los_Angeles",
+      hour12: false,
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+    const parts = Object.fromEntries(fmt.formatToParts(new Date(now)).map((p) => [p.type, Number(p.value)]));
+    const h = Number.isFinite(parts.hour) ? parts.hour % 24 : 0;
+    const m = Number.isFinite(parts.minute) ? parts.minute : 0;
+    const s = Number.isFinite(parts.second) ? parts.second : 0;
+    const elapsedSec = h * 3600 + m * 60 + s;
+    const remainingSec = Math.max(60, 86400 - elapsedSec);
+    return now + remainingSec * 1000;
+  } catch (_) {
+    return now + 12 * 3600 * 1000;
+  }
+}
+
+export function parseQuotaResetTimestamp(text, now = Date.now(), options = {}) {
   const raw = String(text || "");
   if (!raw) return null;
   let ms = 0;
   const en = raw.match(/resets?\s+in\s+(?:(\d+)\s*hours?(?:\s*,?\s*(?:and\s+)?)?)?(?:(\d+)\s*minutes?(?:\s*,?\s*(?:and\s+)?)?)?(?:(\d+)\s*seconds?)?/i);
   if (en && (en[1] || en[2] || en[3])) {
     ms = (Number(en[1] || 0) * 3600 + Number(en[2] || 0) * 60 + Number(en[3] || 0)) * 1000;
-    if (ms > 0) return { resetAt: now + ms, reason: en[0].trim() };
+    if (ms > 0) return { resetAt: now + ms, reason: en[0].trim(), estimated: false };
   }
   const zh = raw.match(/(?:(\d+)\s*小时)?\s*(?:(\d+)\s*分钟)?\s*(?:(\d+)\s*秒)?\s*后重置/);
   if (zh && (zh[1] || zh[2] || zh[3])) {
     ms = (Number(zh[1] || 0) * 3600 + Number(zh[2] || 0) * 60 + Number(zh[3] || 0)) * 1000;
-    if (ms > 0) return { resetAt: now + ms, reason: zh[0].trim() };
+    if (ms > 0) return { resetAt: now + ms, reason: zh[0].trim(), estimated: false };
+  }
+  if (options && options.allowEstimatedDaily) {
+    const daily = raw.match(
+      /reached\s+your\s+daily\s+quota\s+limit|daily\s+quota\s+limit|今日额度已用完|配额已达上限/i
+    );
+    if (daily) {
+      return {
+        resetAt: computeNextPacificMidnightMs(now),
+        reason: daily[0].trim(),
+        estimated: true,
+      };
+    }
   }
   return null;
 }
@@ -2233,12 +2266,13 @@ export class BridgeOrchestrator {
     return this.quotaReset;
   }
 
-  recordQuotaResetFromText(text, provider = "aistudio", model = "") {
-    const parsed = parseQuotaResetTimestamp(text, Date.now());
+  recordQuotaResetFromText(text, provider = "aistudio", model = "", options = {}) {
+    const parsed = parseQuotaResetTimestamp(text, Date.now(), options);
     if (!parsed) return null;
     this.quotaReset = {
       resetAt: parsed.resetAt,
       reason: parsed.reason,
+      estimated: Boolean(parsed.estimated),
       provider,
       model: String(model || "").trim(),
       detectedAt: Date.now(),
@@ -4845,7 +4879,7 @@ export class BridgeOrchestrator {
       this._saveRunCheckpoint();
 
       if (!wasCancelled) {
-        this.recordQuotaResetFromText(errMsg, convProvider, conv?.model || "");
+        this.recordQuotaResetFromText(errMsg, convProvider, conv?.model || "", { allowEstimatedDaily: true });
         const noticeText = `⚠️ **Run interrupted at round ${stoppedRound}**: ${errMsg}\n\nSend **"继续"** to resume from the last completed tool result.`;
         const errAssistantMsg = this.db.addMessage(conversationId, "assistant", noticeText, {
           round: stoppedRound,

@@ -315,7 +315,27 @@
     return `${m}m ${String(sec).padStart(2, "0")}s`;
   }
 
-  function parseQuotaResetFromMessageClient(text, baseTs) {
+  function computeNextPacificMidnightClientMs(now = Date.now()) {
+    try {
+      const fmt = new Intl.DateTimeFormat("en-US", {
+        timeZone: "America/Los_Angeles",
+        hour12: false,
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+      });
+      const parts = Object.fromEntries(fmt.formatToParts(new Date(now)).map((p) => [p.type, Number(p.value)]));
+      const h = Number.isFinite(parts.hour) ? parts.hour % 24 : 0;
+      const m = Number.isFinite(parts.minute) ? parts.minute : 0;
+      const s = Number.isFinite(parts.second) ? parts.second : 0;
+      const remainingSec = Math.max(60, 86400 - (h * 3600 + m * 60 + s));
+      return now + remainingSec * 1000;
+    } catch (_) {
+      return now + 12 * 3600 * 1000;
+    }
+  }
+
+  function parseQuotaResetFromMessageClient(text, baseTs, allowEstimatedDaily = false) {
     const raw = String(text || "");
     if (!raw) return null;
     const en = raw.match(
@@ -324,13 +344,20 @@
     if (en && (en[1] || en[2] || en[3])) {
       const ms = (Number(en[1] || 0) * 3600 + Number(en[2] || 0) * 60 + Number(en[3] || 0)) * 1000;
       const resetAt = (Number(baseTs) || Date.now()) + ms;
-      if (resetAt > Date.now()) return { resetAt, reason: en[0].trim() };
+      if (resetAt > Date.now()) return { resetAt, reason: en[0].trim(), estimated: false };
     }
     const zh = raw.match(/(?:(\d+)\s*小时)?\s*(?:(\d+)\s*分钟)?\s*(?:(\d+)\s*秒)?\s*后重置/);
     if (zh && (zh[1] || zh[2] || zh[3])) {
       const ms = (Number(zh[1] || 0) * 3600 + Number(zh[2] || 0) * 60 + Number(zh[3] || 0)) * 1000;
       const resetAt = (Number(baseTs) || Date.now()) + ms;
-      if (resetAt > Date.now()) return { resetAt, reason: zh[0].trim() };
+      if (resetAt > Date.now()) return { resetAt, reason: zh[0].trim(), estimated: false };
+    }
+    if (allowEstimatedDaily) {
+      const daily = raw.match(/reached\s+your\s+daily\s+quota\s+limit|daily\s+quota\s+limit|今日额度已用完|配额已达上限/i);
+      if (daily) {
+        const resetAt = computeNextPacificMidnightClientMs(Number(baseTs) || Date.now());
+        if (resetAt > Date.now()) return { resetAt, reason: daily[0].trim(), estimated: true };
+      }
     }
     return null;
   }
@@ -340,11 +367,12 @@
     const tail = Array.isArray(messages) ? messages.slice(-6).reverse() : [];
     for (const m of tail) {
       if (!m || m.role !== "assistant") continue;
-      const parsed = parseQuotaResetFromMessageClient(m.content, m.created_at);
+      const parsed = parseQuotaResetFromMessageClient(m.content, m.created_at, Boolean(m.meta?.isError));
       if (parsed) {
         quotaResetState = {
           resetAt: parsed.resetAt,
           reason: parsed.reason,
+          estimated: Boolean(parsed.estimated),
           model: m.meta?.model || "",
         };
         renderQuotaCountdown();
@@ -388,12 +416,15 @@
     const cdStr = formatCountdownMs(rem);
     const dtStr = new Date(quotaResetState.resetAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     const modelTag = quotaResetState.model ? `${quotaResetState.model} ` : "";
+    const estSuffix = quotaResetState.estimated ? "（PT 00:00）" : "";
     toolbarQuotaBadge.hidden = false;
     toolbarQuotaBadge.textContent = `⏳ ${cdStr}`;
-    toolbarQuotaBadge.title = `${modelTag}额度预计 ${dtStr} 重置（点击关闭提示）`;
+    toolbarQuotaBadge.title = `${modelTag}今日额度已达上限，预计 ${dtStr}${estSuffix} 重置（点击关闭提示）`;
     if (quotaCooldownBanner && quotaCooldownText) {
       quotaCooldownBanner.hidden = false;
-      quotaCooldownText.textContent = `${modelTag}今日 Ultra 额度冷却中 · 剩余 ${cdStr}（预计 ${dtStr} 重置）`;
+      quotaCooldownText.textContent = quotaResetState.estimated
+        ? `${modelTag}今日额度已达上限 · 预计 ${dtStr}${estSuffix} 重置（剩余约 ${cdStr}）`
+        : `${modelTag}今日 Ultra 额度冷却中 · 剩余 ${cdStr}（预计 ${dtStr} 重置）`;
     }
     updateBrowserTabTitle();
     if (!quotaCountdownTimer) {
