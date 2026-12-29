@@ -2116,17 +2116,20 @@
         return /^\d+\s+queued\s+messages?$/i.test(t);
       });
       if (hasNativeQueueBanner) return true;
-      // When Stop button is absent AND the native composer is empty, AI Studio Build is idle or aborted —
-      // never keep spinning on stale "Running for ..." / stillThinking DOM left behind after user clicks Stop!
-      if (!hasDraftInNativeComposer) return false;
       const turns = getModelTurnElements("apps");
       if (turns.length > 0) {
         const tailTurn = turns[turns.length - 1];
+        const ext = extractModelTurn(tailTurn, false);
+        if (ext.isProvenTickingAppsRun && !ext.hasCompletedAppsDuration) {
+          return true;
+        }
+        // When Stop button is absent, native composer is empty, and "Running for ..." is NOT actively ticking,
+        // AI Studio Build is idle or aborted — never spin on frozen DOM left behind after user clicks Stop!
+        if (!hasDraftInNativeComposer) return false;
         const hdrTxt = (tailTurn.querySelector(".turn-header")?.textContent || "").replace(/\s+/g, " ").trim();
         if (/\bRunning\s+for\s+\d/i.test(hdrTxt)) {
           return true;
         }
-        const ext = extractModelTurn(tailTurn, false);
         if (ext.stillThinking && !ext.hasCompletedAppsDuration) {
           return true;
         }
@@ -3728,7 +3731,7 @@
         .replace(/\s+/g, " ")
         .trim();
       if (!hdrTxt || hdrTxt.length > 120) return false;
-      if (/^(?:[a-z][a-z0-9_]{1,32}\s+)*thinking\b/i.test(hdrTxt)) {
+      if (/^(?:[a-z][a-z0-9_]{1,32}\s+)*(?:thinking\b|working\s+through\s+steps\b)/i.test(hdrTxt)) {
         return true;
       }
       // In Build, active thought header often says "Thought" without "Thought for Xs" while parsedAppsDurMs is still 0
@@ -3739,9 +3742,16 @@
       );
     });
     // IMPORTANT: AI Studio Build mounts ".turn-header .duration" with "Running for 4m 52s" (or "Ran for 0s") while STILL thinking/generating!
-    // Only treat duration as completed when strictly > 0ms AND header is NOT "Running for ..." AND neither composer Stop nor "Thinking..." panel is active!
+    // Only treat duration as completed when strictly > 0ms AND header is NOT "Running for ..." AND neither active thinking/steps panel nor (on tail turn) composer Stop is active!
+    const isAppsTurnNode =
+      turnEl.classList?.contains("turn") || Boolean(turnEl.querySelector?.(".turn")) || Boolean(turnEl.querySelector?.(".turn-header"));
+    const allAppsTurns = isAppsTurnNode && turnEl.querySelector?.(".turn-header") ? getModelTurnElements("apps") : [];
+    const isTailAppsTurn = allAppsTurns.length === 0 || allAppsTurns[allAppsTurns.length - 1] === turnEl;
     const hasCompletedAppsDuration = Boolean(
-      parsedAppsDurMs > 0 && !isHeaderStillRunning && !hasActiveThinkingPanel && !hasStopControl("apps")
+      parsedAppsDurMs > 0 &&
+        !isHeaderStillRunning &&
+        !hasActiveThinkingPanel &&
+        (!isTailAppsTurn || !hasStopControl("apps"))
     );
     let hasUnfinishedAppsHeader = false;
     if (
@@ -3799,18 +3809,59 @@
     }
 
     const prose = lines.join("\n").trim();
-    // In hidden background tabs, Chromium pauses CSS :leave animations (.animate-exit), leaving stale loading traces in DOM.
-    // Once Build's ".turn-header .duration" ("Ran for Xs") mounts OR real prose/@@MCP-CALL@@ has started streaming, thinking is over!
-    const stillThinking =
+    const hasOpenMcpCallInProse = /@@MCP-CALL@@/.test(prose);
+    const isUnfinishedBuildTodoProse = Boolean(
       !hasCompletedAppsDuration &&
-      prose.length === 0 &&
-      Boolean(hasActiveWorkingTrace || hasActiveThinkingPanel || hasUnfinishedAppsHeader);
+        !hasOpenMcpCallInProse &&
+        /(?:^|\n)\s*\d+\.\s+[^\n]+?(?:In progress|Not started)\s*(?=\n|$)/i.test(prose)
+    );
+
+    let isLiveRunningHeader = false;
+    let isProvenTickingAppsRun = false;
+    if (isTailAppsTurn && (isHeaderStillRunning || hasActiveThinkingPanel || isUnfinishedBuildTodoProse)) {
+      const runningSig = `${turnHeaderTxt}|${thought.length}|${prose.length}`;
+      if (turnEl.__gbActivitySig === undefined) {
+        turnEl.__gbActivitySig = runningSig;
+        turnEl.__gbActivityTickAt = Date.now();
+        turnEl.__gbActivityTicks = 0;
+      } else if (turnEl.__gbActivitySig !== runningSig) {
+        turnEl.__gbActivitySig = runningSig;
+        turnEl.__gbActivityTickAt = Date.now();
+        turnEl.__gbActivityTicks = (turnEl.__gbActivityTicks || 0) + 1;
+      }
+      const activeStop = Boolean(hasStopControl("apps"));
+      const recentlyMutated = Date.now() - (turnEl.__gbActivityTickAt || 0) < 45000;
+      isProvenTickingAppsRun = isHeaderStillRunning && (turnEl.__gbActivityTicks || 0) >= 1 && recentlyMutated;
+      isLiveRunningHeader = isHeaderStillRunning && (activeStop || recentlyMutated);
+    }
+
+    const isLiveAppsAgentStep = Boolean(
+      !hasCompletedAppsDuration &&
+        !hasOpenMcpCallInProse &&
+        (isLiveRunningHeader ||
+          (isUnfinishedBuildTodoProse &&
+            (Boolean(hasStopControl("apps")) || Date.now() - (turnEl.__gbActivityTickAt || 0) < 45000)))
+    );
+
+    // In hidden background tabs, Chromium pauses CSS :leave animations (.animate-exit), leaving stale loading traces in DOM.
+    // However, in AI Studio Build (Max mode), Build mounts an early status line or unfinished Todo checklist ("1. ... In progress")
+    // at minute 1 while continuing to execute 20-150 agent steps ("Running for 25m 27s" / "Working through steps").
+    // Keep stillThinking true while Build is actively ticking "Running for ..." or working an unfinished Todo checklist!
+    const stillThinking = Boolean(
+      !hasCompletedAppsDuration &&
+        (isLiveAppsAgentStep ||
+          (prose.length === 0 && Boolean(hasActiveWorkingTrace || hasActiveThinkingPanel || hasUnfinishedAppsHeader)))
+    );
 
     return {
       prose,
       thought,
       stillThinking,
       hasCompletedAppsDuration,
+      isHeaderStillRunning,
+      isLiveRunningHeader,
+      isProvenTickingAppsRun,
+      isUnfinishedBuildTodoProse,
     };
   }
 
@@ -9737,6 +9788,8 @@
 
       isProgrammaticSubmit = true;
       let abortRpcErr = null;
+      let abortQuotaReason = "";
+      let abortBusyUnsent = false;
       const startPathname = location.pathname;
       startedOnAppsLanding = initialMode === "apps" && !APPS_CONCRETE_RE.test(startPathname);
       const absorbLateHydratedHistoryInSubmit = (m) => {
@@ -9770,8 +9823,6 @@
           }
         };
 
-        let abortQuotaReason = "";
-        let abortBusyUnsent = false;
         const attemptSubmitOnce = async (targetInput) => {
           const curMode = detectMode();
           if (isNativePageGenerating(curMode)) {
@@ -9919,7 +9970,7 @@
 
       if (abortBusyUnsent) {
         if (activeRun === runState) activeRun = null;
-        const errText = "AI Studio 当前会话仍在后台执行上一轮生成，本条消息未送出（避免被静默吞掉）。请使用 Steer 插入指令，或先点击 Stop 停止后再发送。";
+        const errText = "AI Studio is still generating the previous turn in this session; message was not sent. Use Steer or click Stop first.";
         showBridgeToast("⚠️ " + errText, "err");
         setOptimisticNativeUserDraft("");
         const errPayload = {
@@ -9937,8 +9988,8 @@
       if (abortQuotaReason) {
         if (activeRun === runState) activeRun = null;
         const curMode = detectMode();
-        const curModel = detectCurrentModel(curMode) || "当前模型";
-        const errText = `AI Studio 今日额度已用完（模型=${curModel}，原提示："${abortQuotaReason}"）。请等待额度重置，或切换其他模型/账号。`;
+        const curModel = detectCurrentModel(curMode) || "current model";
+        const errText = `AI Studio daily quota reached (model=${curModel}: "${abortQuotaReason}"). Wait for quota reset or switch to another model/account.`;
         showBridgeToast("⚠️ " + errText, "err");
         setOptimisticNativeUserDraft("");
         const errPayload = {
@@ -9966,7 +10017,7 @@
           autoResizeIsolatedUserInput(restoreUserBox);
           syncBridgeIsolatedComposer(curMode);
         }
-        const errText = `AI Studio 接口返回错误 (${abortRpcErr.rpc} HTTP ${abortRpcErr.status})，未切换当前页面与模型。`;
+        const errText = `AI Studio API error (${abortRpcErr.rpc} HTTP ${abortRpcErr.status}); kept current session and model.`;
         showBridgeToast("⚠️ " + errText, "err");
         setOptimisticNativeUserDraft("");
         const errPayload = {
@@ -10120,7 +10171,16 @@
         }
       }
 
-      const extracted = preExtracted || { prose: "", thought: "", stillThinking: false, hasCompletedAppsDuration: false };
+      const extracted = preExtracted || {
+        prose: "",
+        thought: "",
+        stillThinking: false,
+        hasCompletedAppsDuration: false,
+        isHeaderStillRunning: false,
+        isLiveRunningHeader: false,
+        isProvenTickingAppsRun: false,
+        isUnfinishedBuildTodoProse: false,
+      };
 
       if (extracted.thought.length >= (runState.bestThoughtText || "").length) {
         runState.bestThoughtText = extracted.thought;
@@ -10137,7 +10197,7 @@
       const appsTurnDefinitivelyDone = mode === "apps" && Boolean(extracted.hasCompletedAppsDuration);
       const isStillGenerating = appsTurnDefinitivelyDone
         ? false
-        : Boolean(stopBtn || !chatIdle || extracted.stillThinking);
+        : Boolean(stopBtn || !chatIdle || extracted.stillThinking || (mode === "apps" && extracted.isLiveRunningHeader));
       if (isStillGenerating) {
         runState.lastActiveAt = now;
       }
@@ -10180,10 +10240,15 @@
       const streamQuietMs = now - (runState.lastMutationAt || runState.startedAt);
       const quietMs = now - Math.max(runState.lastActiveAt || runState.startedAt, runState.lastMutationAt || runState.startedAt);
       // Background/collapsed tabs in Chrome throttle timers and pause CSS exit animations on spinners;
-      // NEVER cut off an unclosed @@MCP-CALL@@ early (wait 20s), AND never hang 20m if a closed @@END-MCP-CALL@@ finished 12s ago!
-      const requiredQuietMs = hasUnclosedCallBlock ? 20000 : 1800;
+      // NEVER cut off an unclosed @@MCP-CALL@@ early (wait 20s), require 12s quiet fallback in Build when "Ran for Xs" hasn't mounted yet,
+      // AND complete instantly (0ms) when Build's "Ran for Xs" (appsTurnDefinitivelyDone) mounts!
+      const requiredQuietMs = hasUnclosedCallBlock ? 20000 : mode === "apps" && openCallCount === 0 ? 12000 : 1800;
       const closedCallSettledInHiddenTab =
-        openCallCount > 0 && !hasUnclosedCallBlock && extracted.prose.length > 0 && streamQuietMs >= 12000;
+        openCallCount > 0 &&
+        !hasUnclosedCallBlock &&
+        extracted.prose.length > 0 &&
+        streamQuietMs >= 12000 &&
+        !(mode === "apps" && (stopBtn || extracted.isLiveRunningHeader));
 
       const definitivelyCompleteNow = appsTurnDefinitivelyDone && !hasUnclosedCallBlock;
       if (
@@ -10450,20 +10515,24 @@
         return false;
       }
 
-      // Seamless adoption across Chrome Extension reloads OR Hub service restarts!
-      // Seamless adoption across Chrome Extension reloads OR Hub service restarts (even when composer text swapped ⏹ -> ↑)!
+      // Seamless adoption across Chrome Extension reloads OR Hub service restarts (even when composer text swapped ⏹ -> ↑ or Stop flickered)!
       const modeNow = detectMode();
       const liveGenerating = isNativePageGenerating(modeNow);
       const curTurns = getModelTurnElements(modeNow);
-      if (liveGenerating && !activeRun) {
+      const latestTurn = curTurns.length > 0 ? curTurns[curTurns.length - 1] : null;
+      const extracted = latestTurn ? extractModelTurn(latestTurn, false) : null;
+      const appsTurnStillInFlight = Boolean(
+        modeNow === "apps" &&
+          extracted &&
+          !extracted.hasCompletedAppsDuration &&
+          (extracted.stillThinking || extracted.isHeaderStillRunning || extracted.isUnfinishedBuildTodoProse)
+      );
+      if ((liveGenerating || appsTurnStillInFlight) && !activeRun) {
         executePromptTurn(reqId, "", [], true);
         sendResponse({ ok: true, status: "running", adopted: true });
         return false;
       }
-      if (!activeRun && curTurns.length > 0) {
-        const latestTurn = curTurns[curTurns.length - 1];
-        const extracted = extractModelTurn(latestTurn, false);
-        if (extracted.prose && extracted.prose.length > 0) {
+      if (!activeRun && extracted && extracted.prose && extracted.prose.length > 0) {
           const tok = detectTokenUsage();
           const acct = detectAccountProfile();
           const completePayload = {
@@ -10493,7 +10562,6 @@
           sendResponse({ ok: true, status: "completed", adopted: true });
           return false;
         }
-      }
 
       sendResponse({ ok: true, status: "missing" });
       return false;
@@ -11037,6 +11105,9 @@
             cls: x.cls,
             stillThinking: x.stillThinking,
             hasCompletedAppsDuration: x.hasCompletedAppsDuration,
+            isHeaderStillRunning: Boolean(x.isHeaderStillRunning),
+            isLiveRunningHeader: Boolean(x.isLiveRunningHeader),
+            isUnfinishedBuildTodoProse: Boolean(x.isUnfinishedBuildTodoProse),
             proseLen: (x.prose || "").length,
             thoughtLen: (x.thought || "").length,
             proseHead: (x.prose || "").slice(0, 120),

@@ -525,15 +525,35 @@ const contentHost = host<ContentHarness, Act, unknown, ContentSnap>({
         busyWhileDraftSwappedStopBtn = Boolean(stMid?.busy);
         if (nativeTa) nativeTa.value = "";
         h.setStopButtonActive(true);
+
+        // 3) Simulate 10m+ Build Max run with unfinished Todo checklist ("In progress" / "Not started") + "Working through steps"
+        //    and a 4s (>1.8s) transient Stop-button unmount flicker: must NEVER prematurely fire turn_complete!
+        if (h.currentModelTurn) {
+          h.currentModelTurn.innerHTML = `
+            <div class="turn-header"><span class="model-name">Gemini 4 Carbon</span><span>Running for <span class="duration">10m 42s</span></span></div>
+            <ms-expandable-turn><button class="header-trigger">psychology Working through steps keyboard_arrow_down</button></ms-expandable-turn>
+            <div class="bubble"><div class="v4-prose-markdown"><p>1. 定位三项锁屏与控制中心问题根因In progress\n2. 实现三项修复并补充单元测试Not started</p></div></div>
+          `;
+          await h.advanceClock(1000);
+          const hdrDur = h.currentModelTurn.querySelector(".turn-header .duration");
+          if (hdrDur) hdrDur.textContent = "10m 43s";
+          h.setStopButtonActive(false);
+          await h.advanceClock(4200);
+          h.setStopButtonActive(true);
+        }
       }
-      // Model prefills 150+ turns & thinks for 75 seconds (> old 65s empty-response cutoff!) with "Ran for 0s" placeholder & 0 prose yet!
+      const curReqId = h.inFlightReqId;
+      // Model prefills 150+ turns & thinks for 75 seconds (> old 65s empty-response cutoff!) with "Ran for 0s" placeholder or Todo checklist!
       await h.advanceClock(75000);
       const prematureErr = h.emitted.find(
-        (e) => e.type === "turn_error" && String(e.error || "").includes("empty response")
+        (e) => e.requestId === curReqId && e.type === "turn_error" && String(e.error || "").includes("empty response")
+      );
+      const prematureTodoComplete = h.emitted.find(
+        (e) => e.requestId === curReqId && e.type === "turn_complete" && String(e.fullText || "").includes("Not started")
       );
       return {
-        stillRunning: Boolean(h.inFlightReqId),
-        prematureError: prematureErr?.error || "",
+        stillRunning: Boolean(h.inFlightReqId) && !prematureTodoComplete,
+        prematureError: prematureErr?.error || (prematureTodoComplete ? "Premature turn_complete on unfinished Build Todo" : ""),
         busyWhileDraftSwappedStopBtn,
         spinnerNodePreservedAcrossStream,
       };
