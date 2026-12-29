@@ -10200,12 +10200,14 @@
       }
 
       // Fast deadlock breaker: if the user bubble landed in the DOM (userTurnAccepted) but AI Studio
-      // already dropped/cancelled generation (Stop button gone -> !isStillGenerating, zero activity) for 12s straight,
+      // already dropped/cancelled generation (Stop button gone -> !isStillGenerating, zero activity),
       // fail fast instead of spinning Bridge UI for 5 minutes!
+      // Brand-new Build workspaces navigated from /apps (e.g. Compact / New chat) need up to 48s to boot!
+      const postAcceptIdleLimitMs = startedOnAppsLanding ? 48000 : 18000;
       if (!runState.sawActivity && runState.userTurnAccepted) {
         if (!isStillGenerating) {
           if (!runState.postAcceptIdleSince) runState.postAcceptIdleSince = Date.now();
-          if (Date.now() - runState.postAcceptIdleSince >= 12000) {
+          if (Date.now() - runState.postAcceptIdleSince >= postAcceptIdleLimitMs) {
             clearInterval(runState.timer);
             if (activeRun === runState) activeRun = null;
             const errPayload = {

@@ -5939,6 +5939,33 @@
       renderAttachmentStrip();
       lockScrollToBottom(2400);
 
+      let optimisticMsgId = null;
+      if (sendMode === "normal" && currentConvId) {
+        optimisticMsgId = `opt-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        currentMessages.push({
+          id: optimisticMsgId,
+          conversation_id: currentConvId,
+          role: "user",
+          content: text,
+          created_at: Date.now(),
+          meta: {
+            optimistic: true,
+            source: "bridge-pwa",
+            ...(attachmentsToSend.length > 0
+              ? {
+                  attachments: attachmentsToSend.map((a) => ({
+                    name: a.name,
+                    mimeType: a.mimeType,
+                    size: a.size,
+                    url: a.dataUrl,
+                  })),
+                }
+              : {}),
+          },
+        });
+        renderMessages();
+      }
+
       const res = await api(`/api/conversations/${encodeURIComponent(currentConvId)}/send`, {
         method: "POST",
         body: JSON.stringify({
@@ -5947,6 +5974,13 @@
           ...(sendMode !== "normal" ? { mode: sendMode } : {}),
         }),
       });
+      if (optimisticMsgId && (res?.enqueued || res?.interrupted)) {
+        const optIdx = currentMessages.findIndex((x) => x.id === optimisticMsgId);
+        if (optIdx >= 0) {
+          currentMessages.splice(optIdx, 1);
+          renderMessages();
+        }
+      }
       if (res?.interrupted) {
         showToast("Stopped previous run — starting this conversation now…", 2400);
       } else if (res?.enqueued) {
@@ -5962,6 +5996,10 @@
       }
       renderStudioChromeAndSettings();
     } catch (err) {
+      if (currentMessages.some((x) => x.meta?.optimistic)) {
+        currentMessages = currentMessages.filter((x) => !x.meta?.optimistic);
+        renderMessages();
+      }
       showToast(err.message || "Failed to send prompt", 3200);
     }
   }
@@ -7491,7 +7529,17 @@
           if (msg.conversationId === currentConvId) {
             if (msg.message.role === "assistant") streamPreview = null;
             if (!currentMessages.some((x) => x.id === msg.message.id)) {
-              currentMessages.push(msg.message);
+              const optIdx =
+                msg.message.role === "user"
+                  ? currentMessages.findIndex(
+                      (x) => x.meta?.optimistic && x.role === "user" && String(x.content || "") === String(msg.message.content || "")
+                    )
+                  : -1;
+              if (optIdx >= 0) {
+                currentMessages[optIdx] = msg.message;
+              } else {
+                currentMessages.push(msg.message);
+              }
               currentConvTotalMessages += 1;
             }
             if (msg.message.role === "user") {
