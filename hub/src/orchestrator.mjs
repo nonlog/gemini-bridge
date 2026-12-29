@@ -1481,7 +1481,7 @@ export class BridgeOrchestrator {
     // Load persisted activeRun checkpoint(s) if Hub restarted mid-generation
     try {
       const cp = this.db.getActiveRunCheckpoint?.();
-      if (cp && Date.now() - (cp.updatedAt || cp.startedAt || 0) < 25 * 60 * 1000) {
+      if (cp && Date.now() - (cp.updatedAt || cp.startedAt || 0) < 2 * 60 * 60 * 1000) {
         if (Array.isArray(cp.pendingSteers)) this.pendingSteers = cp.pendingSteers.map((x) => this._hydrateItemAttachmentsFromDisk(x));
         if (Array.isArray(cp.pendingQueue)) this.pendingQueue = cp.pendingQueue.map((x) => this._hydrateItemAttachmentsFromDisk(x));
         const runEntries =
@@ -2495,6 +2495,10 @@ export class BridgeOrchestrator {
   onExtensionStream(msg) {
     const pending = this.pendingRequests.get(msg.requestId);
     if (!pending) return;
+    if (pending.reconcileAckTimer) {
+      clearTimeout(pending.reconcileAckTimer);
+      pending.reconcileAckTimer = null;
+    }
     const run = this._getRunByRequestId(msg.requestId) || this._getRun(pending.conversationId);
     if (run && run.requestId === msg.requestId) {
       run.lastStreamAt = Date.now();
@@ -2715,17 +2719,25 @@ export class BridgeOrchestrator {
       let adoptedRes = null;
       if (cp.requestId) {
         adoptedRes = await new Promise((resolve, reject) => {
-          const timer = setTimeout(() => {
+          let ackTimer = setTimeout(() => {
+            ackTimer = null;
             this.pendingRequests.delete(cp.requestId);
             reject(new Error("Timed out reconciling interrupted run after Hub restart. Please resend."));
           }, 18000);
           const entry = {
+            reconcileAckTimer: ackTimer,
             resolve: (val) => {
-              clearTimeout(timer);
+              if (entry.reconcileAckTimer) {
+                clearTimeout(entry.reconcileAckTimer);
+                entry.reconcileAckTimer = null;
+              }
               resolve(val);
             },
             reject: (err) => {
-              clearTimeout(timer);
+              if (entry.reconcileAckTimer) {
+                clearTimeout(entry.reconcileAckTimer);
+                entry.reconcileAckTimer = null;
+              }
               reject(err);
             },
             conversationId,
@@ -2762,6 +2774,10 @@ export class BridgeOrchestrator {
     const pending = this.pendingRequests.get(msg.requestId);
     if (!pending) return;
     if (!pending.retriedAfterMissing) {
+      if (pending.reconcileAckTimer) {
+        clearTimeout(pending.reconcileAckTimer);
+        pending.reconcileAckTimer = null;
+      }
       pending.retriedAfterMissing = true;
       this.sendToExtension({
         type: "submit_prompt",

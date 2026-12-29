@@ -10529,6 +10529,17 @@
       );
       if ((liveGenerating || appsTurnStillInFlight) && !activeRun) {
         executePromptTurn(reqId, "", [], true);
+        const tok = detectTokenUsage();
+        chrome.runtime.sendMessage({
+          type: "turn_stream",
+          requestId: reqId,
+          phase: extracted?.prose ? "streaming" : "thinking",
+          fullText: extracted?.prose || "",
+          thoughtText: extracted?.thought || "",
+          tokenCount: tok.tokenCount,
+          tokenText: tok.tokenText,
+          url: location.href,
+        });
         sendResponse({ ok: true, status: "running", adopted: true });
         return false;
       }
