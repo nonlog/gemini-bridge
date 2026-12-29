@@ -5,6 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
   <meta id="metaColorScheme" name="color-scheme" content="light dark" />
   <meta id="metaThemeColor" name="theme-color" content="#ffffff" />
+  <link rel="icon" href="/icon-192.png?v=3.20.7" sizes="192x192" type="image/png" />
+  <link rel="icon" href="/icon.svg?v=3.20.7" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=3.20.7" />
+  <link id="appManifestLink" rel="manifest" href="/manifest.webmanifest?v=3.20.7" crossorigin="use-credentials" />
   <script>
     (function () {
       try {
@@ -23,16 +27,14 @@
         if (csEl) csEl.setAttribute("content", scheme);
         var tEl = document.getElementById("metaThemeColor");
         if (tEl) tEl.setAttribute("content", hex);
+        var mEl = document.getElementById("appManifestLink");
+        if (mEl) mEl.setAttribute("href", "/manifest.webmanifest?v=3.20.7&scheme=" + scheme);
         document.cookie = "gb_scheme=" + scheme + "; Path=/; Max-Age=31536000; SameSite=Lax";
       } catch (_) {}
     })();
   </script>
-  <link rel="icon" href="/icon-192.png?v=3.20.6" sizes="192x192" type="image/png" />
-  <link rel="icon" href="/icon.svg?v=3.20.6" type="image/svg+xml" />
-  <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=3.20.6" />
-  <link rel="manifest" href="/manifest.webmanifest?v=3.20.6" crossorigin="use-credentials" />
   <title>Gemini Bridge</title>
-  <link rel="stylesheet" href="/styles.css?v=3.20.6" />
+  <link rel="stylesheet" href="/styles.css?v=3.20.7" />
 </head>
 <body>
   <!-- Shared Official 4-Color Google Gemini Brand Gradient SVG Defs -->
@@ -858,6 +860,6 @@
   </div>
 
   <div id="studioToast" class="studio-toast"></div>
-  <script type="module" src="/app.js?v=3.20.6"></script>
+  <script type="module" src="/app.js?v=3.20.7"></script>
 </body>
 </html>

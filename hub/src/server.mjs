@@ -32,7 +32,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HUB_ROOT = path.resolve(__dirname, "..");
 const PUBLIC_DIR = path.join(HUB_ROOT, "public");
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(HUB_ROOT, "data"));
-export const HUB_VERSION = "3.20.6";
+export const HUB_VERSION = "3.20.7";
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -1494,18 +1494,31 @@ export async function createHubServer(options = {}) {
       }
 
       if (pathname === "/manifest.webmanifest" && (req.method === "GET" || req.method === "HEAD")) {
+        const queryScheme = String(parsedUrl.searchParams.get("scheme") || "").toLowerCase();
         const cookieHdr = String(req.headers.cookie || "");
         const cookieScheme = cookieHdr.match(/(?:^|;\s*)gb_scheme=(dark|light)(?:;|$)/)?.[1] || "";
         const chScheme = String(req.headers["sec-ch-prefers-color-scheme"] || "").toLowerCase();
-        const isDarkManifest = cookieScheme ? cookieScheme === "dark" : chScheme === "dark";
+        const resolvedScheme =
+          queryScheme === "dark" || queryScheme === "light"
+            ? queryScheme
+            : cookieScheme || (chScheme === "dark" ? "dark" : "light");
+        const isDarkManifest = resolvedScheme === "dark";
+        const activeHex = isDarkManifest ? "#131314" : "#ffffff";
         const manifestBody = JSON.stringify(
           {
+            id: "/",
             name: "Gemini Bridge",
             short_name: "Gemini Bridge",
             description: "Remote MCP Hub & M3 Workspace for Google AI Studio and Gemini",
             start_url: "/",
+            scope: "/",
             display: "standalone",
-            background_color: isDarkManifest ? "#131314" : "#ffffff",
+            theme_color: activeHex,
+            background_color: activeHex,
+            color_scheme_dark: {
+              theme_color: "#131314",
+              background_color: "#131314",
+            },
             icons: [
               { src: `/icon.svg?v=${HUB_VERSION}`, sizes: "any", type: "image/svg+xml", purpose: "any" },
               { src: `/icon-192.png?v=${HUB_VERSION}`, sizes: "192x192", type: "image/png", purpose: "any" },

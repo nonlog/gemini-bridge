@@ -479,6 +479,7 @@
 
   const metaColorScheme = document.getElementById("metaColorScheme");
   const metaThemeColor = document.getElementById("metaThemeColor");
+  const appManifestLink = document.getElementById("appManifestLink");
   const metaThemeColorDark = document.getElementById("metaThemeColorDark");
   const metaThemeColorLight = document.getElementById("metaThemeColorLight");
   const themeSegGroup = document.getElementById("themeSegGroup");
@@ -869,6 +870,11 @@
     document.documentElement.style.colorScheme = scheme;
     document.documentElement.setAttribute("data-ui-style", currentUiStyle);
     if (metaColorScheme) metaColorScheme.setAttribute("content", scheme);
+    if (appManifestLink) {
+      const curHref = appManifestLink.getAttribute("href") || "/manifest.webmanifest";
+      const baseHref = curHref.replace(/([?&])scheme=(?:dark|light)(&|$)/, (_, p1, p2) => (p2 ? p1 : "")).replace(/[?&]$/, "");
+      appManifestLink.setAttribute("href", `${baseHref}${baseHref.includes("?") ? "&" : "?"}scheme=${scheme}`);
+    }
     try {
       document.cookie = `gb_scheme=${scheme}; Path=/; Max-Age=31536000; SameSite=Lax`;
     } catch (_) {}
