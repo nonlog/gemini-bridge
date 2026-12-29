@@ -408,7 +408,7 @@
         clearInterval(quotaCountdownTimer);
         quotaCountdownTimer = null;
       }
-      if (wasVisible) showToast("额度重置倒计时已结束，可恢复使用", 2600);
+      if (wasVisible) showToast("Quota cooldown ended — ready to use", 2600);
       updateBrowserTabTitle();
       return;
     }
@@ -416,21 +416,21 @@
     const cdStr = formatCountdownMs(rem);
     const dtStr = new Date(quotaResetState.resetAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     const modelTag = quotaResetState.model ? `${quotaResetState.model} ` : "";
-    const estSuffix = quotaResetState.estimated ? "（PT 00:00）" : "";
+    const estSuffix = quotaResetState.estimated ? " (PT 00:00)" : "";
     const activeSelectedModel = String(getActiveModel() || "").trim().toLowerCase();
     const lockedModel = String(quotaResetState.model || "").trim().toLowerCase();
     const switchedToOtherModel = Boolean(lockedModel && activeSelectedModel && activeSelectedModel !== lockedModel);
     toolbarQuotaBadge.hidden = false;
     toolbarQuotaBadge.textContent = `⏳ ${cdStr}`;
-    toolbarQuotaBadge.title = `${modelTag}今日额度已达上限，预计 ${dtStr}${estSuffix} 重置（点击关闭提示）`;
+    toolbarQuotaBadge.title = `${modelTag}daily quota reached · est. reset ${dtStr}${estSuffix} (click to dismiss)`;
     if (quotaCooldownBanner && quotaCooldownText) {
       if (switchedToOtherModel) {
         quotaCooldownBanner.hidden = true;
       } else {
         quotaCooldownBanner.hidden = false;
         quotaCooldownText.textContent = quotaResetState.estimated
-          ? `${modelTag}今日额度已达上限 · 预计 ${dtStr}${estSuffix} 重置（剩余约 ${cdStr}）`
-          : `${modelTag}今日 Ultra 额度冷却中 · 剩余 ${cdStr}（预计 ${dtStr} 重置）`;
+          ? `${modelTag}daily quota reached · est. reset ${dtStr}${estSuffix} (~${cdStr} left)`
+          : `${modelTag}quota cooldown · ${cdStr} left (resets ${dtStr})`;
       }
     }
     updateBrowserTabTitle();
@@ -1804,8 +1804,8 @@
               <path d="M4 17l4.8-4.6a1.4 1.4 0 0 1 2 0L14 15.5l2.3-2.2a1.4 1.4 0 0 1 2 0L20 15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
             </svg>
             <span class="popover-item-main">
-              <span class="popover-item-title">选择图片</span>
-              <span class="popover-item-sub">从系统相册选取照片或截图</span>
+              <span class="popover-item-title">Photos</span>
+              <span class="popover-item-sub">Choose images from gallery</span>
             </span>
           </span>
         </button>
@@ -1816,8 +1816,8 @@
               <circle cx="12" cy="12.5" r="3.3" fill="none" stroke="currentColor" stroke-width="1.8"/>
             </svg>
             <span class="popover-item-main">
-              <span class="popover-item-title">拍照</span>
-              <span class="popover-item-sub">直接调用相机拍摄</span>
+              <span class="popover-item-title">Camera</span>
+              <span class="popover-item-sub">Take a photo directly</span>
             </span>
           </span>
         </button>
@@ -1828,8 +1828,8 @@
               <path d="M14 3v5.5h5.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
             </svg>
             <span class="popover-item-main">
-              <span class="popover-item-title">选择文件</span>
-              <span class="popover-item-sub">代码、文档、PDF 或压缩包</span>
+              <span class="popover-item-title">Files</span>
+              <span class="popover-item-sub">Code, docs, PDFs, or archives</span>
             </span>
           </span>
         </button>
@@ -5484,25 +5484,25 @@
       kind: "command",
       handle: "goal",
       aliases: ["target", "objective"],
-      label: "[目标内容 | clear]",
+      label: "[goal text | clear]",
       badge: "Goal",
-      description: "设置或清除当前会话的持久化北极星目标（自动锚定并写入压缩交接）",
+      description: "Set or clear the persistent North-Star goal for this session (preserved across compactions)",
     },
     {
       kind: "command",
       handle: "reinject",
       aliases: ["inject", "mcp"],
-      label: "[可选指令，默认继续]",
+      label: "[optional prompt]",
       badge: "MCP",
-      description: "强制重新注入 MCP 协议与本地工具清单并继续执行",
+      description: "Force re-inject MCP protocol & tool catalog and continue execution",
     },
     {
       kind: "command",
       handle: "compact",
       aliases: ["compress", "handoff"],
-      label: "[可选保留重点]",
+      label: "[optional focus]",
       badge: "Session",
-      description: "压缩当前上下文并自动无感交接到全新会话",
+      description: "Compact active context and seamlessly hand off into a fresh session",
     },
     {
       kind: "command",
@@ -5510,7 +5510,7 @@
       aliases: ["clear"],
       label: "",
       badge: "Action",
-      description: "新建一个空白对话",
+      description: "Start a new blank conversation",
       action: () => createNewConversation(true),
     },
     {
@@ -5519,7 +5519,7 @@
       aliases: ["refresh"],
       label: "",
       badge: "Sync",
-      description: "从 AI Studio / Gemini 同步官方会话列表",
+      description: "Sync official sessions from Google AI Studio / Gemini Web",
       action: () => syncOfficialSessions(false),
     },
   ];
@@ -6138,7 +6138,7 @@
           res.mode === "steer"
             ? "Steered — will inject right after current tool step"
             : res.queuedBehindOtherConv
-            ? "同平台另一会话正在运行，已自动排队（防止串台），完成后立即执行"
+            ? "Queued behind another active session — will run automatically when it finishes"
             : "Queued — will run automatically when current turn finishes",
           2800
         );
@@ -6699,9 +6699,9 @@
       if (conv) conv.model = nextModel;
       extensionState.model = nextModel;
       renderStudioChromeAndSettings();
-      showToast(`已切换至 ${nextModel}，可直接发送“继续”`, 2600);
+      showToast(`Switched to ${nextModel}`, 2400);
     } catch (err) {
-      showToast(err.message || `切换 ${nextModel} 失败`, 2800);
+      showToast(err.message || `Failed to switch to ${nextModel}`, 2800);
     } finally {
       btn.disabled = false;
     }
@@ -6733,7 +6733,7 @@
       const delStudio = Number(res?.deletedInStudio || 0);
       const ren = Array.isArray(res?.renamed) ? res.renamed.length : 0;
       showToast(
-        `清理完成：AI Studio 删除 ${delStudio} 个旧/Untitled 应用 · 列表清理 ${delHub} 条 · 智能重命名 ${ren} 条`,
+        `Cleanup complete: removed ${delStudio} old/Untitled Studio apps · pruned ${delHub} entries · renamed ${ren}`,
         3600
       );
     } catch (err) {
