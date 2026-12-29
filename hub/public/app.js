@@ -34,7 +34,7 @@
   let currentMessages = [];
   let currentTurnsCache = [];
   let activeTimelineIdx = -1;
-  let openPopoverKind = null; // null | "model" | "submode" | "tools"
+  let openPopoverKind = null; // null | "attach" | "model" | "submode" | "tools"
 
   let extensionState = {
     connected: false,
@@ -452,6 +452,8 @@
   const pendingQueueStrip = document.getElementById("pendingQueueStrip");
   const attachmentStrip = document.getElementById("attachmentStrip");
   const promptTextarea = document.getElementById("promptTextarea");
+  const imagePickerInput = document.getElementById("imagePickerInput");
+  const cameraPickerInput = document.getElementById("cameraPickerInput");
   const filePickerInput = document.getElementById("filePickerInput");
   const attachFileBtn = document.getElementById("attachFileBtn");
   const composerChips = document.getElementById("composerChips");
@@ -718,7 +720,9 @@
   function closeComposerPopover() {
     openPopoverKind = null;
     composerPopover.hidden = true;
+    composerPopover.classList.remove("is-attach-menu");
     composerPopover.innerHTML = "";
+    attachFileBtn?.classList.remove("active");
   }
 
   document.addEventListener("click", (ev) => {
@@ -1783,6 +1787,54 @@
   function renderOpenComposerPopover() {
     if (!openPopoverKind) {
       composerPopover.hidden = true;
+      composerPopover.classList.remove("is-attach-menu");
+      attachFileBtn?.classList.remove("active");
+      return;
+    }
+    composerPopover.classList.toggle("is-attach-menu", openPopoverKind === "attach");
+    attachFileBtn?.classList.toggle("active", openPopoverKind === "attach");
+
+    if (openPopoverKind === "attach") {
+      composerPopover.innerHTML = `
+        <button type="button" class="popover-item-btn attach-pop-item" data-pop-attach="photos">
+          <span class="attach-pop-lead">
+            <svg class="attach-pop-svg" viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="16" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/>
+              <circle cx="8.5" cy="9.5" r="1.6" fill="currentColor"/>
+              <path d="M4 17l4.8-4.6a1.4 1.4 0 0 1 2 0L14 15.5l2.3-2.2a1.4 1.4 0 0 1 2 0L20 15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <span class="popover-item-main">
+              <span class="popover-item-title">选择图片</span>
+              <span class="popover-item-sub">从系统相册选取照片或截图</span>
+            </span>
+          </span>
+        </button>
+        <button type="button" class="popover-item-btn attach-pop-item" data-pop-attach="camera">
+          <span class="attach-pop-lead">
+            <svg class="attach-pop-svg" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 7.5A2.5 2.5 0 0 1 6.5 5h1.9l1.2-1.6a1.5 1.5 0 0 1 1.2-.6h2.4a1.5 1.5 0 0 1 1.2.6L15.6 5h1.9A2.5 2.5 0 0 1 20 7.5v10a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 17.5v-10Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+              <circle cx="12" cy="12.5" r="3.3" fill="none" stroke="currentColor" stroke-width="1.8"/>
+            </svg>
+            <span class="popover-item-main">
+              <span class="popover-item-title">拍照</span>
+              <span class="popover-item-sub">直接调用相机拍摄</span>
+            </span>
+          </span>
+        </button>
+        <button type="button" class="popover-item-btn attach-pop-item" data-pop-attach="files">
+          <span class="attach-pop-lead">
+            <svg class="attach-pop-svg" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M14 3H7a2.5 2.5 0 0 0-2.5 2.5v13A2.5 2.5 0 0 0 7 21h10a2.5 2.5 0 0 0 2.5-2.5V8.5L14 3Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+              <path d="M14 3v5.5h5.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+            <span class="popover-item-main">
+              <span class="popover-item-title">选择文件</span>
+              <span class="popover-item-sub">代码、文档、PDF 或压缩包</span>
+            </span>
+          </span>
+        </button>
+      `;
+      composerPopover.hidden = false;
       return;
     }
 
@@ -1949,6 +2001,20 @@
   composerPopover.addEventListener("click", async (ev) => {
     const el = ev.target instanceof Element ? ev.target : null;
     if (!el) return;
+
+    const attachChoice = el.closest("[data-pop-attach]");
+    if (attachChoice) {
+      const modeChoice = attachChoice.getAttribute("data-pop-attach");
+      closeComposerPopover();
+      if (modeChoice === "photos") {
+        (imagePickerInput || filePickerInput)?.click();
+      } else if (modeChoice === "camera") {
+        (cameraPickerInput || imagePickerInput || filePickerInput)?.click();
+      } else {
+        filePickerInput?.click();
+      }
+      return;
+    }
 
     const modelBtn = el.closest("[data-pop-model]");
     if (modelBtn) {
@@ -5834,17 +5900,35 @@
     }
   });
 
-  // "+" Button & Native File/Gallery Picker
-  attachFileBtn?.addEventListener("click", () => {
-    filePickerInput?.click();
+  // "+" Button & Native Photo Picker / Camera / File Menu
+  attachFileBtn?.addEventListener("click", (ev) => {
+    if (ev.shiftKey) {
+      closeComposerPopover();
+      filePickerInput?.click();
+      return;
+    }
+    if (openPopoverKind === "attach") {
+      closeComposerPopover();
+      return;
+    }
+    openPopoverKind = "attach";
+    const anchorRect = composerPopover.parentElement.getBoundingClientRect();
+    const btnRect = attachFileBtn.getBoundingClientRect();
+    const maxLeft = Math.max(0, anchorRect.width - 248);
+    const relLeft = Math.min(maxLeft, Math.max(0, btnRect.left - anchorRect.left));
+    composerPopover.style.left = `${Math.round(relLeft)}px`;
+    renderOpenComposerPopover();
+    renderComposerChips();
   });
 
-  filePickerInput?.addEventListener("change", () => {
-    if (filePickerInput.files && filePickerInput.files.length > 0) {
-      addAttachmentFiles(filePickerInput.files);
-    }
-    filePickerInput.value = "";
-  });
+  for (const pickerEl of [imagePickerInput, cameraPickerInput, filePickerInput]) {
+    pickerEl?.addEventListener("change", () => {
+      if (pickerEl.files && pickerEl.files.length > 0) {
+        addAttachmentFiles(pickerEl.files);
+      }
+      pickerEl.value = "";
+    });
+  }
 
   attachmentStrip?.addEventListener("click", (ev) => {
     const target = ev.target instanceof Element ? ev.target : null;

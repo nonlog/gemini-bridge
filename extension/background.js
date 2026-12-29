@@ -3287,7 +3287,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   }
 });
 
-async function pruneExtraIdleWorkerTabs(idleMaxMs = 90000) {
+async function pruneExtraIdleWorkerTabs(idleMaxMs = 300000) {
   const now = Date.now();
   for (const prov of ["aistudio", "gemini"]) {
     const provMatches = prov === "gemini" ? GEMINI_MATCHES : [STUDIO_MATCH];
@@ -3311,10 +3311,41 @@ async function pruneExtraIdleWorkerTabs(idleMaxMs = 90000) {
       const tid = tab.id;
       if (!tid || tid === keepTabId || tab.pinned || tid === settings.pinnedTabId) continue;
       if (activeTurnsByTab.has(tid)) continue;
+      if (hubRunForTab(hubActiveRuns, tid, tab.url || "")) continue;
       const st = tabStates.get(tid);
-      if (st?.busy) continue;
+      // After an MV3 Service Worker sleep/wake cycle, in-memory tabStates & activeTurnsByTab are empty (lastTouch === 0).
+      // NEVER prune an unprobed tab with lastTouch === 0 — probe and seed its timestamp first!
       const lastTouch = Math.max(st?.lastUsedAt || 0, st?.updatedAt || 0);
-      if (lastTouch > 0 && now - lastTouch < idleMaxMs) continue;
+      if (!st || !lastTouch) {
+        try {
+          const probe = await sendMessageWithTimeout(
+            tid,
+            { type: "probe_status", wsConnected, directIntercept: settings.directIntercept },
+            2200
+          );
+          if (probe && probe.ok) {
+            probe.updatedAt = now;
+            storeTabStatus(tid, probe, tab);
+          }
+        } catch (_) {}
+        continue;
+      }
+      if (st.busy || now - lastTouch < idleMaxMs) continue;
+      // Double-check live content script right before closing so a long thinking turn is never killed!
+      let liveBusy = false;
+      try {
+        const probe = await sendMessageWithTimeout(
+          tid,
+          { type: "probe_status", wsConnected, directIntercept: settings.directIntercept },
+          2200
+        );
+        if (!probe || !probe.ok || probe.busy) {
+          liveBusy = true;
+        }
+      } catch (_) {
+        liveBusy = true;
+      }
+      if (liveBusy) continue;
       tabStates.delete(tid);
       await chrome.tabs.remove(tid).catch(() => {});
     }
@@ -3325,7 +3356,7 @@ chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 0.4 });
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === KEEPALIVE_ALARM) {
     connectHub();
-    pruneExtraIdleWorkerTabs(90000).catch(() => {});
+    pruneExtraIdleWorkerTabs(300000).catch(() => {});
   }
 });
 

@@ -2210,6 +2210,37 @@ button, input, select, textarea {
   z-index: 80;
 }
 
+.composer-popover.is-attach-menu {
+  width: min(244px, calc(100vw - 28px));
+}
+
+.attach-circle-btn.active {
+  background: var(--surface-active);
+  color: var(--text-bright);
+}
+
+.attach-pop-item {
+  padding: 9px 10px;
+}
+
+.attach-pop-lead {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+
+.attach-pop-svg {
+  width: 19px;
+  height: 19px;
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+
+.attach-pop-item:hover .attach-pop-svg {
+  color: var(--text-bright);
+}
+
 .popover-section-title {
   padding: 6px 10px 4px;
   font-size: 10.5px;

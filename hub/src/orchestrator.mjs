@@ -2863,9 +2863,17 @@ export class BridgeOrchestrator {
       const safePrompt = effectiveProvider === "gemini" ? sanitizePromptForGeminiWeb(promptText) : promptText;
       const validAtts = Array.isArray(attachments) && attachments.length > 0 ? attachments : undefined;
       const adoptInPlace = Boolean(options?.adoptInPlace);
+      const hardTimeoutMs = Number(options?.timeoutMs) > 0 ? Number(options.timeoutMs) : 0;
+      let hardTimer = null;
       const entry = {
-        resolve,
-        reject,
+        resolve: (val) => {
+          if (hardTimer) clearTimeout(hardTimer);
+          resolve(val);
+        },
+        reject: (err) => {
+          if (hardTimer) clearTimeout(hardTimer);
+          reject(err);
+        },
         conversationId,
         provider: effectiveProvider,
         targetTabId: targetTabId || null,
@@ -2875,6 +2883,15 @@ export class BridgeOrchestrator {
         dispatched: false,
         retriedAfterMissing: false,
       };
+      if (hardTimeoutMs > 0) {
+        hardTimer = setTimeout(() => {
+          if (this.pendingRequests.get(requestId) === entry) {
+            this.pendingRequests.delete(requestId);
+            reject(new Error(`Timed out waiting for turn response (${Math.round(hardTimeoutMs / 1000)}s)`));
+          }
+        }, hardTimeoutMs);
+        hardTimer.unref?.();
+      }
       this.pendingRequests.set(requestId, entry);
       const convForExpected = !options?.skipExpectedUrl && conversationId ? this.db.getConversation?.(conversationId) : null;
       const expectedUrl = convForExpected?.aistudio_url && isConcreteAiStudioSessionUrl(convForExpected.aistudio_url) ? convForExpected.aistudio_url : "";
@@ -3486,13 +3503,17 @@ export class BridgeOrchestrator {
         14000
       ).catch(() => {});
     }
-    if (preservedSubMode && provAfter?.subMode && provAfter.subMode !== preservedSubMode) {
+    // For Build (/apps) compaction, temporarily run the plain-text summary turn in "Default" mode
+    // instead of "Max" so AI Studio doesn't burn multi-minute agentic build budget, then restore preservedSubMode after!
+    const compactSubMode =
+      convProvider === "aistudio" && desiredMode === "apps" ? "Default" : preservedSubMode;
+    if (compactSubMode && (!provAfter?.subMode || provAfter.subMode !== compactSubMode)) {
       await this.sendControlCommand(
         {
           action: "select_submode",
           provider: convProvider,
           targetMode: desiredMode,
-          subMode: preservedSubMode,
+          subMode: compactSubMode,
           ...(typeof compactTabId === "number" ? { targetTabId: compactTabId } : {}),
         },
         12000
@@ -3554,14 +3575,65 @@ export class BridgeOrchestrator {
       .filter(Boolean)
       .join("\n");
 
-    const turnRes = await this._dispatchPromptAndWait(
-      conversationId,
-      handoffPrompt,
-      convProvider,
-      compactTabId || options.targetTabId || null,
-      [],
-      { skipExpectedUrl: true }
-    );
+    let turnRes;
+    try {
+      turnRes = await this._dispatchPromptAndWait(
+        conversationId,
+        handoffPrompt,
+        convProvider,
+        compactTabId || options.targetTabId || null,
+        [],
+        { skipExpectedUrl: true, timeoutMs: 210000 }
+      );
+    } catch (compactDispatchErr) {
+      // Rescue completed compaction summary directly from compactTabId DOM if turn_complete IPC was dropped
+      if (typeof compactTabId === "number") {
+        try {
+          const hist = await this.sendControlCommand(
+            {
+              action: "extract_session_history",
+              provider: convProvider,
+              targetTabId: compactTabId,
+              allowScroll: false,
+            },
+            14000
+          );
+          const turnsList = Array.isArray(hist?.history?.turns)
+            ? hist.history.turns
+            : Array.isArray(hist?.turns)
+            ? hist.turns
+            : [];
+          const lastModelTurn = [...turnsList].reverse().find((t) => t && t.role === "assistant" && String(t.text || "").trim().length >= 200);
+          if (lastModelTurn) {
+            turnRes = {
+              fullText: String(lastModelTurn.text || "").trim(),
+              url: hist?.url || "",
+              model: hist?.model || preservedModel,
+            };
+          }
+        } catch (_) {}
+      }
+      if (!turnRes) throw compactDispatchErr;
+    }
+
+    if (
+      convProvider === "aistudio" &&
+      desiredMode === "apps" &&
+      preservedSubMode &&
+      preservedSubMode !== "Default" &&
+      typeof compactTabId === "number"
+    ) {
+      this.sendControlCommand(
+        {
+          action: "select_submode",
+          provider: "aistudio",
+          targetMode: "apps",
+          subMode: preservedSubMode,
+          targetTabId: compactTabId,
+        },
+        10000
+      ).catch(() => {});
+    }
 
     let summaryText = stripMcpCallBlocks(turnRes.fullText || "").trim();
     if (!summaryText) {
