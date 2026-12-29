@@ -231,6 +231,19 @@ body {
   overscroll-behavior-y: auto;
 }
 
+/* Paint bottom Android gesture safe-area strip dynamically with live theme canvas color */
+body::after {
+  content: "";
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: env(safe-area-inset-bottom, 0px);
+  background: var(--surface-canvas);
+  pointer-events: none;
+  z-index: 34;
+}
+
 html.overlay-lock,
 body.overlay-lock {
   overflow: hidden !important;
@@ -346,6 +359,7 @@ button, input, select, textarea {
   left: 0;
   height: 100dvh;
   width: var(--left-rail-w);
+  padding-top: env(safe-area-inset-top, 0px);
   background: var(--surface-rail);
   border-right: 1px solid var(--border-subtle);
   display: flex;
@@ -784,6 +798,7 @@ button, input, select, textarea {
   position: sticky;
   top: 0;
   z-index: 35;
+  padding-top: env(safe-area-inset-top, 0px);
   background: var(--surface-canvas);
   flex-shrink: 0;
 }
@@ -2684,6 +2699,7 @@ button, input, select, textarea {
   right: 0;
   height: 100dvh;
   width: var(--right-panel-w);
+  padding-top: env(safe-area-inset-top, 0px);
   background: var(--surface-panel);
   border-left: 1px solid var(--border-subtle);
   display: flex;

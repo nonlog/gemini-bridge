@@ -477,6 +477,7 @@
   const addMcpServerBtn = document.getElementById("addMcpServerBtn");
   const mcpServersContainer = document.getElementById("mcpServersContainer");
 
+  const metaColorScheme = document.getElementById("metaColorScheme");
   const metaThemeColor = document.getElementById("metaThemeColor");
   const metaThemeColorDark = document.getElementById("metaThemeColorDark");
   const metaThemeColorLight = document.getElementById("metaThemeColorLight");
@@ -864,8 +865,13 @@
     const paletteDark = "#131314";
     const paletteLight = "#ffffff";
     const targetHex = resolvedDark ? paletteDark : paletteLight;
-    document.documentElement.style.colorScheme = resolvedDark ? "dark" : "light";
+    const scheme = resolvedDark ? "dark" : "light";
+    document.documentElement.style.colorScheme = scheme;
     document.documentElement.setAttribute("data-ui-style", currentUiStyle);
+    if (metaColorScheme) metaColorScheme.setAttribute("content", scheme);
+    try {
+      document.cookie = `gb_scheme=${scheme}; Path=/; Max-Age=31536000; SameSite=Lax`;
+    } catch (_) {}
 
     const darkTagColor = currentThemePref === "light" ? paletteLight : paletteDark;
     const lightTagColor = currentThemePref === "dark" ? paletteDark : paletteLight;

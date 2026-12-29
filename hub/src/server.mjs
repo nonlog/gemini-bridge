@@ -32,7 +32,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HUB_ROOT = path.resolve(__dirname, "..");
 const PUBLIC_DIR = path.join(HUB_ROOT, "public");
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(HUB_ROOT, "data"));
-export const HUB_VERSION = "3.20.4";
+export const HUB_VERSION = "3.20.5";
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -1493,6 +1493,39 @@ export async function createHubServer(options = {}) {
         return sendJson(res, 404, { ok: false, error: "Unknown API endpoint" });
       }
 
+      if (pathname === "/manifest.webmanifest" && (req.method === "GET" || req.method === "HEAD")) {
+        const cookieHdr = String(req.headers.cookie || "");
+        const cookieScheme = cookieHdr.match(/(?:^|;\s*)gb_scheme=(dark|light)(?:;|$)/)?.[1] || "";
+        const chScheme = String(req.headers["sec-ch-prefers-color-scheme"] || "").toLowerCase();
+        const isDarkManifest = cookieScheme ? cookieScheme === "dark" : chScheme === "dark";
+        const manifestBody = JSON.stringify(
+          {
+            name: "Gemini Bridge",
+            short_name: "Gemini Bridge",
+            description: "Remote MCP Hub & M3 Workspace for Google AI Studio and Gemini",
+            start_url: "/",
+            display: "standalone",
+            background_color: isDarkManifest ? "#131314" : "#ffffff",
+            icons: [
+              { src: `/icon.svg?v=${HUB_VERSION}`, sizes: "any", type: "image/svg+xml", purpose: "any" },
+              { src: `/icon-192.png?v=${HUB_VERSION}`, sizes: "192x192", type: "image/png", purpose: "any" },
+              { src: `/icon-512.png?v=${HUB_VERSION}`, sizes: "512x512", type: "image/png", purpose: "any" },
+              { src: `/icon-maskable-192.png?v=${HUB_VERSION}`, sizes: "192x192", type: "image/png", purpose: "maskable" },
+              { src: `/icon-maskable-512.png?v=${HUB_VERSION}`, sizes: "512x512", type: "image/png", purpose: "maskable" },
+            ],
+          },
+          null,
+          2
+        );
+        res.writeHead(200, {
+          "Content-Type": "application/manifest+json; charset=utf-8",
+          "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+          "CDN-Cache-Control": "no-store",
+        });
+        res.end(req.method === "HEAD" ? undefined : manifestBody);
+        return;
+      }
+
       const isSpaRoute = pathname === "/" || /^\/(?:build|playground|gemini)(?:\/[^/]+)?\/?$/i.test(pathname);
       const relPath = isSpaRoute ? "index.html" : pathname.slice(1);
       const safeFile = path.resolve(PUBLIC_DIR, relPath);
@@ -1989,6 +2022,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       if (shuttingDown) return;
       shuttingDown = true;
       console.log(`[Gemini Bridge Hub] Received ${sig} — saving run checkpoint for zero-drop restart...`);
+      const forceExit = setTimeout(() => process.exit(0), 650);
+      forceExit.unref?.();
       hub.close(true).finally(() => process.exit(0));
     };
     process.on("SIGTERM", () => onSignal("SIGTERM"));

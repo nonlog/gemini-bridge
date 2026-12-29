@@ -3,9 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
-  <meta name="color-scheme" content="light dark" />
-  <meta id="metaThemeColorDark" name="theme-color" media="(prefers-color-scheme: dark)" content="#131314" />
-  <meta id="metaThemeColorLight" name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff" />
+  <meta id="metaColorScheme" name="color-scheme" content="light dark" />
+  <meta id="metaThemeColor" name="theme-color" content="#ffffff" />
   <script>
     (function () {
       try {
@@ -17,30 +16,23 @@
         root.setAttribute("data-ui-style", s === "studio" ? "studio" : "claude");
         if (p === "dark" || p === "light") root.setAttribute("data-theme", p);
         else root.removeAttribute("data-theme");
-        root.style.colorScheme = isDark ? "dark" : "light";
-        var darkHex = "#131314";
-        var lightHex = "#ffffff";
-        var dEl = document.getElementById("metaThemeColorDark");
-        var lEl = document.getElementById("metaThemeColorLight");
-        if (p === "dark") {
-          if (dEl) dEl.setAttribute("content", darkHex);
-          if (lEl) lEl.setAttribute("content", darkHex);
-        } else if (p === "light") {
-          if (dEl) dEl.setAttribute("content", lightHex);
-          if (lEl) lEl.setAttribute("content", lightHex);
-        } else {
-          if (dEl) dEl.setAttribute("content", darkHex);
-          if (lEl) lEl.setAttribute("content", lightHex);
-        }
+        var scheme = isDark ? "dark" : "light";
+        var hex = isDark ? "#131314" : "#ffffff";
+        root.style.colorScheme = scheme;
+        var csEl = document.getElementById("metaColorScheme");
+        if (csEl) csEl.setAttribute("content", scheme);
+        var tEl = document.getElementById("metaThemeColor");
+        if (tEl) tEl.setAttribute("content", hex);
+        document.cookie = "gb_scheme=" + scheme + "; Path=/; Max-Age=31536000; SameSite=Lax";
       } catch (_) {}
     })();
   </script>
-  <link rel="icon" href="/icon-192.png?v=3.20.3" sizes="192x192" type="image/png" />
-  <link rel="icon" href="/icon.svg?v=3.20.3" type="image/svg+xml" />
-  <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=3.20.3" />
-  <link rel="manifest" href="/manifest.webmanifest?v=3.20.2" />
+  <link rel="icon" href="/icon-192.png?v=3.20.5" sizes="192x192" type="image/png" />
+  <link rel="icon" href="/icon.svg?v=3.20.5" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=3.20.5" />
+  <link rel="manifest" href="/manifest.webmanifest?v=3.20.5" crossorigin="use-credentials" />
   <title>Gemini Bridge</title>
-  <link rel="stylesheet" href="/styles.css?v=3.20.4" />
+  <link rel="stylesheet" href="/styles.css?v=3.20.5" />
 </head>
 <body>
   <!-- Shared Official 4-Color Google Gemini Brand Gradient SVG Defs -->
@@ -866,6 +858,6 @@
   </div>
 
   <div id="studioToast" class="studio-toast"></div>
-  <script type="module" src="/app.js?v=3.20.4"></script>
+  <script type="module" src="/app.js?v=3.20.5"></script>
 </body>
 </html>
