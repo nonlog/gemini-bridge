@@ -1864,14 +1864,26 @@ export class BridgeOrchestrator {
     } catch (_) {}
 
     const callId = `sb-${crypto.randomBytes(4).toString("hex")}`;
+    const toolEntry = {
+      id: callId,
+      server: srvName,
+      tool: toolName,
+      arguments: effectiveArgs,
+      outOfBandSandbox: true,
+      startedAt,
+    };
     if (targetConvId) {
-      if (run) run.lastStreamAt = Date.now();
+      if (run) {
+        run.lastStreamAt = Date.now();
+        if (!Array.isArray(run.activeTools)) run.activeTools = [];
+        run.activeTools = [...run.activeTools.filter((t) => t && t.id !== callId), toolEntry];
+      }
       this.broadcastToClients({
         type: "tool_running",
         conversationId: targetConvId,
         round: run?.round || 1,
         outOfBandSandbox: true,
-        calls: [{ id: callId, server: srvName, tool: toolName, arguments: effectiveArgs, outOfBandSandbox: true }],
+        calls: [toolEntry],
       });
     }
 
@@ -1958,6 +1970,10 @@ export class BridgeOrchestrator {
         durationMs,
         ...(steered ? { steerText: steered.steerNoticeText, steerFiles: steered.steerFiles } : {}),
       };
+    } finally {
+      if (run && Array.isArray(run.activeTools)) {
+        run.activeTools = run.activeTools.filter((t) => t && t.id !== callId);
+      }
     }
   }
 

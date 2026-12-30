@@ -4497,20 +4497,31 @@
       }
 
       if (runningTools.length > 0) {
-        for (const rt of runningTools) {
-          nSteps += 1;
-          pendingStepGroup.push({
-            key: `live-${rt.id || nSteps}`,
-            server: rt.server || "mcp",
-            tool: rt.tool || "call",
-            arguments: rt.arguments || {},
-            output: "",
-            ok: true,
-            durationMs: 0,
-            running: true,
-          });
+        const completedToolIds = new Set(
+          turn.items
+            .filter((it) => it && it.role === "tool" && it.meta?.id)
+            .map((it) => String(it.meta.id))
+        );
+        const liveRunning = runningTools.filter((rt) => rt && (!rt.id || !completedToolIds.has(String(rt.id))));
+        if (liveRunning.length !== runningTools.length) {
+          runningTools = liveRunning;
         }
-        livePhaseSuffix = runningTools.map((t) => `${t.server}.${t.tool}`).join(", ");
+        if (liveRunning.length > 0) {
+          for (const rt of liveRunning) {
+            nSteps += 1;
+            pendingStepGroup.push({
+              key: `live-${rt.id || nSteps}`,
+              server: rt.server || "mcp",
+              tool: rt.tool || "call",
+              arguments: rt.arguments || {},
+              output: "",
+              ok: true,
+              durationMs: 0,
+              running: true,
+            });
+          }
+          livePhaseSuffix = liveRunning.map((t) => `${t.server}.${t.tool}`).join(", ");
+        }
       }
     }
 
@@ -8271,13 +8282,24 @@
           hubSettings = freshState.hubSettings || hubSettings;
           setActiveRunsFromPayload(freshState);
           if (freshState.queue) pendingQueueState = freshState.queue;
+          let runningToolsChanged = false;
           if (!activeRun) {
+            if (runningTools.length > 0 || streamPreview) runningToolsChanged = true;
             streamPreview = null;
             runningTools = [];
+          } else if (Array.isArray(activeRun.activeTools)) {
+            const prevIds = runningTools.map((t) => t?.id || "").join(",");
+            const nextTools = activeRun.activeTools.map((t) => ({ ...t }));
+            const nextIds = nextTools.map((t) => t?.id || "").join(",");
+            if (prevIds !== nextIds) {
+              runningTools = nextTools;
+              runningToolsChanged = true;
+            }
           }
           if (Array.isArray(freshState.conversations)) conversations = freshState.conversations;
+          var _rtChanged = runningToolsChanged;
         }
-        let messagesChanged = hadRunBefore !== Boolean(activeRun);
+        let messagesChanged = hadRunBefore !== Boolean(activeRun) || Boolean(typeof _rtChanged !== "undefined" && _rtChanged);
         if (convData?.messages && convData.conversation?.id === currentConvId) {
           const nextMsgs = convData.messages;
           const prevLastId = currentMessages[currentMessages.length - 1]?.id || "";
@@ -8287,6 +8309,16 @@
             currentConvTotalMessages = Number(convData.totalMessageCount) || nextMsgs.length;
             currentConvHasOlder = Boolean(convData.hasOlderMessages);
             messagesChanged = true;
+          }
+          if (runningTools.length > 0) {
+            const doneIds = new Set(
+              currentMessages.filter((m) => m && m.role === "tool" && m.meta?.id).map((m) => String(m.meta.id))
+            );
+            const pruned = runningTools.filter((rt) => rt && (!rt.id || !doneIds.has(String(rt.id))));
+            if (pruned.length !== runningTools.length) {
+              runningTools = pruned;
+              messagesChanged = true;
+            }
           }
         }
         renderHistoryList();
