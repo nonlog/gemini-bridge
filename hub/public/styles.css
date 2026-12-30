@@ -61,6 +61,7 @@
   --warn: #b06000;
   --warn-soft: rgba(234, 134, 0, 0.12);
   --err: #c5221f;
+  --on-err: #ffffff;
   --err-soft: rgba(197, 34, 31, 0.10);
   --shimmer-hi: #0b57d0;
 
@@ -127,6 +128,7 @@
     --warn: #fdd663;
     --warn-soft: rgba(253, 214, 99, 0.14);
     --err: #f28b82;
+    --on-err: #601410;
     --err-soft: rgba(242, 139, 130, 0.15);
     --shimmer-hi: #a8c7fa;
 
@@ -190,6 +192,7 @@
   --warn: #fdd663;
   --warn-soft: rgba(253, 214, 99, 0.14);
   --err: #f28b82;
+  --on-err: #601410;
   --err-soft: rgba(242, 139, 130, 0.15);
   --shimmer-hi: #a8c7fa;
 
@@ -2619,11 +2622,12 @@ button, input, select, textarea {
 .midrun-pill-btn.steer {
   background: var(--accent-solid);
   border-color: var(--accent-solid);
-  color: #ffffff;
+  color: var(--on-accent-solid);
 }
 
 .midrun-pill-btn.steer:hover {
-  filter: brightness(1.08);
+  background: var(--accent-solid-hover);
+  border-color: var(--accent-solid-hover);
 }
 
 .midrun-pill-btn.queue:hover {
@@ -3700,7 +3704,7 @@ button, input, select, textarea {
 
 .modal-btn.danger {
   background: var(--err);
-  color: #ffffff;
+  color: var(--on-err);
 }
 .modal-btn.danger:hover {
   filter: brightness(1.08);
