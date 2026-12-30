@@ -129,9 +129,29 @@
   const lazyBodyRenderers = new Map();
   const copyPayloadMap = new Map();
   let copyPayloadSeq = 0;
+  function normalizeCopyableBuildTodos(raw) {
+    const str = String(raw ?? "");
+    if (!/(?:In progress|Not started|Done|Completed|Cancelled|Canceled|Skipped|Failed|Blocked)/.test(str)) {
+      return str;
+    }
+    const lines = str.split("\n");
+    let i = 0;
+    while (i < lines.length) {
+      const blk = extractConsecutiveBuildTodos(lines, i);
+      if (blk) {
+        const formatted = blk.items.map((it) => `${it.num}. ${it.title} [${it.badgeLabel}]`);
+        lines.splice(i, blk.nextIndex - i, ...formatted);
+        i += formatted.length;
+        continue;
+      }
+      i++;
+    }
+    return lines.join("\n");
+  }
+
   function registerCopyPayload(raw) {
     const id = `cp${++copyPayloadSeq}`;
-    copyPayloadMap.set(id, String(raw ?? ""));
+    copyPayloadMap.set(id, normalizeCopyableBuildTodos(raw));
     return id;
   }
   const DEFAULT_VISIBLE_TURNS = 24;
@@ -1487,6 +1507,167 @@
     return s.replace(/\x00IC(\d+)\x00/g, (_, i) => inlineCodes[Number(i)] || "");
   }
 
+  const BUILD_TODO_HEAD_ICON_SVG = `<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.25" y="2.25" width="11.5" height="11.5" rx="2.6" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M5.1 5.65l1.15 1.15 2.15-2.2M10.1 5.6h1.65M5.2 10.2h6.55" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+
+  const BUILD_TODO_STATUS_SVGS = {
+    done: `<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="var(--ok-soft)" stroke="currentColor" stroke-width="1.45"/><path d="M5.3 8.15l1.8 1.85 3.65-3.8" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+    "in-progress": `<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-opacity="0.24" stroke-width="1.55"/><path class="build-todo-spin-arc" d="M8 1.75A6.25 6.25 0 0 1 14.25 8" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/><circle cx="8" cy="8" r="2.05" fill="currentColor"/></svg>`,
+    "not-started": `<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.05" fill="none" stroke="currentColor" stroke-width="1.35" stroke-dasharray="2.4 2.05"/></svg>`,
+    failed: `<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="var(--err-soft)" stroke="currentColor" stroke-width="1.45"/><path d="M5.8 5.8l4.4 4.4M10.2 5.8l-4.4 4.4" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round"/></svg>`,
+    skipped: `<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.05" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M5.5 8h5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`,
+  };
+
+  const BUILD_TODO_STATUS_RE =
+    /^([\s\S]+?)(?:\s*[·•—–-]\s*|\s+)?(In progress|Not started|Done|Completed|Cancelled|Canceled|Skipped|Failed|Blocked)$/;
+  const BUILD_TODO_STANDALONE_STATUS_RE =
+    /^(In progress|Not started|Done|Completed|Cancelled|Canceled|Skipped|Failed|Blocked)$/;
+  const BUILD_TODO_GLUED_RE =
+    /\S(?:In progress|Not started|Done|Completed|Cancelled|Canceled|Skipped|Failed|Blocked)$/;
+
+  function classifyBuildTodoStatus(rawStatus) {
+    if (rawStatus === "In progress") return { statusKey: "in-progress", badgeLabel: "In progress" };
+    if (rawStatus === "Not started") return { statusKey: "not-started", badgeLabel: "Not started" };
+    if (rawStatus === "Done" || rawStatus === "Completed") return { statusKey: "done", badgeLabel: "Done" };
+    if (rawStatus === "Failed" || rawStatus === "Blocked") return { statusKey: "failed", badgeLabel: rawStatus };
+    return {
+      statusKey: "skipped",
+      badgeLabel: rawStatus === "Canceled" ? "Cancelled" : rawStatus,
+    };
+  }
+
+  function parseBuildTodoLine(rawLine, nextRawLine = "") {
+    const m = String(rawLine || "").match(/^\s*(\d+)\.\s+(.+?)\s*$/);
+    if (!m) return null;
+    const num = parseInt(m[1], 10) || 1;
+    const body = m[2];
+    const inlineMatch = body.match(BUILD_TODO_STATUS_RE);
+    if (inlineMatch) {
+      const title = inlineMatch[1].trim();
+      if (!title) return null;
+      const rawStatus = inlineMatch[2];
+      const { statusKey, badgeLabel } = classifyBuildTodoStatus(rawStatus);
+      return {
+        num,
+        title,
+        statusKey,
+        badgeLabel,
+        isGlued: BUILD_TODO_GLUED_RE.test(body),
+        consumedLines: 1,
+      };
+    }
+    const nextTrim = String(nextRawLine || "").trim();
+    const standaloneMatch = nextTrim ? nextTrim.match(BUILD_TODO_STANDALONE_STATUS_RE) : null;
+    if (standaloneMatch) {
+      const title = body.trim();
+      if (!title) return null;
+      const { statusKey, badgeLabel } = classifyBuildTodoStatus(standaloneMatch[1]);
+      return {
+        num,
+        title,
+        statusKey,
+        badgeLabel,
+        isGlued: false,
+        consumedLines: 2,
+      };
+    }
+    return null;
+  }
+
+  function extractConsecutiveBuildTodos(lines, startIndex) {
+    const items = [];
+    let idx = startIndex;
+    while (idx < lines.length) {
+      const parsed = parseBuildTodoLine(lines[idx], idx + 1 < lines.length ? lines[idx + 1] : "");
+      if (parsed) {
+        items.push(parsed);
+        idx += parsed.consumedLines;
+        continue;
+      }
+      if (
+        items.length > 0 &&
+        lines[idx].trim() === "" &&
+        idx + 1 < lines.length &&
+        parseBuildTodoLine(lines[idx + 1], idx + 2 < lines.length ? lines[idx + 2] : "")
+      ) {
+        idx++;
+        continue;
+      }
+      break;
+    }
+    const isConfirmedBuildTodo =
+      items.length >= 2 ||
+      (items.length === 1 &&
+        items[0].num === 1 &&
+        (items[0].isGlued || items[0].statusKey === "in-progress" || items[0].statusKey === "not-started"));
+    return isConfirmedBuildTodo ? { items, nextIndex: idx } : null;
+  }
+
+  function isUnfinishedBuildTodoBlock(rawText) {
+    const t = String(rawText || "").trim();
+    if (!t || t.length > 1400) return false;
+    return /(?:^|\n)\s*1\.\s+[\s\S]{0,1200}?(?:In progress|Not started)\s*(?=\n|$)/.test(t);
+  }
+
+  function renderBuildTodoCardHtml(items) {
+    const total = items.length;
+    const doneCount = items.filter((t) => t.statusKey === "done" || t.statusKey === "skipped").length;
+    const failedCount = items.filter((t) => t.statusKey === "failed").length;
+    const activeItem = items.find((t) => t.statusKey === "in-progress") || null;
+    const allDone = total > 0 && doneCount === total && failedCount === 0;
+    const pct = total > 0 ? Math.round((doneCount / total) * 100) : 0;
+
+    const seed = `${total}:${items[0]?.title || ""}`.replace(/\s+/g, " ").trim().slice(0, 48);
+    const todoKey = `todo:${seed}`;
+    const isOpen = uiExpandState.has(todoKey) ? uiExpandState.get(todoKey) : true;
+    const collapsedCls = isOpen ? "" : "collapsed";
+    const stateCls = allDone ? "is-complete" : activeItem ? "is-active" : "";
+    const collapsedPreview = activeItem
+      ? activeItem.title
+      : allDone
+      ? "All tasks completed"
+      : items.find((t) => t.statusKey !== "done")?.title || "";
+
+    const rowsHtml = items
+      .map(
+        (item) => `
+          <div class="build-todo-item is-${item.statusKey}" role="listitem">
+            <span class="build-todo-icon is-${item.statusKey}">${
+              BUILD_TODO_STATUS_SVGS[item.statusKey] || BUILD_TODO_STATUS_SVGS["not-started"]
+            }</span>
+            <span class="build-todo-title">${formatInlineMarkdown(escapeHtml(item.title))}</span>
+            <span class="build-todo-badge is-${item.statusKey}">${escapeHtml(item.badgeLabel)}</span>
+          </div>
+        `
+      )
+      .join("");
+
+    return `
+      <div class="build-todo-card ${collapsedCls} ${stateCls}" data-role="claude.todo-card" data-expand-key="${escapeHtml(todoKey)}">
+        <button type="button" class="build-todo-head" data-toggle-expand="${escapeHtml(todoKey)}">
+          <span class="build-todo-head-left">
+            <span class="build-todo-cat ${stateCls}">${BUILD_TODO_HEAD_ICON_SVG}</span>
+            <span class="build-todo-heading">Tasks</span>
+            <span class="build-todo-count">${doneCount}/${total}</span>
+            ${
+              collapsedPreview
+                ? `<span class="build-todo-collapsed-preview">${escapeHtml(collapsedPreview)}</span>`
+                : ""
+            }
+          </span>
+          <span class="build-todo-head-right">
+            <span class="build-todo-meter" aria-hidden="true">
+              <span class="build-todo-meter-fill ${stateCls}" style="width:${pct}%"></span>
+            </span>
+            ${CHEVRON_SVG}
+          </span>
+        </button>
+        <div class="build-todo-body">
+          <div class="build-todo-list" role="list">${rowsHtml}</div>
+        </div>
+      </div>
+    `;
+  }
+
   function renderMarkdown(rawText) {
     const cleaned = stripMcpCallFences(rawText).replace(/\r\n/g, "\n");
     if (!cleaned) return "";
@@ -1597,6 +1778,13 @@
           break;
         }
         out.push(`<ul>${items.join("")}</ul>`);
+        continue;
+      }
+
+      const todoBlock = extractConsecutiveBuildTodos(lines, i);
+      if (todoBlock) {
+        out.push(renderBuildTodoCardHtml(todoBlock.items));
+        i = todoBlock.nextIndex;
         continue;
       }
 
@@ -3989,9 +4177,7 @@
         livePhaseSuffix = runningTools.map((t) => `${t.server}.${t.tool}`).join(", ");
       } else if (streamPreview) {
         const rawLiveForTodo = String(streamPreview.text || "").trim();
-        const isBuildTodoOnly =
-          /^1\.\s+[\s\S]{0,900}\b(?:In progress|Not started)\b/i.test(rawLiveForTodo) &&
-          rawLiveForTodo.length <= 600;
+        const isBuildTodoOnly = isUnfinishedBuildTodoBlock(rawLiveForTodo);
         if (streamPreview.thought) {
           flushStepGroup();
           nThoughts += 1;
@@ -4070,8 +4256,7 @@
           const startedAt = activeRun?.startedAt || turn.userMsg?.created_at || Date.now();
           const elapsedStr = fmtWorkDuration(Date.now() - startedAt);
           const liveRawTrim = String(liveFinalStreamingMd || "").trim();
-          const isBuildTodoStatus =
-            /^1\.\s+[\s\S]{0,900}\b(?:In progress|Not started)\b/i.test(liveRawTrim) && liveRawTrim.length <= 600;
+          const isBuildTodoStatus = isUnfinishedBuildTodoBlock(liveRawTrim);
           let latestThoughtStep = "";
           if (isBuildTodoStatus && streamPreview?.thought) {
             const boldMatches = Array.from(String(streamPreview.thought).matchAll(/\*\*([^*\n]{3,80})\*\*/g));

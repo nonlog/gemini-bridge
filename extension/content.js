@@ -6319,6 +6319,61 @@
       @keyframes gbSpin {
         to { transform: rotate(360deg); }
       }
+      #gb-bridge-chat-stage .gb-todo-card {
+        border-radius: 10px;
+        border: 1px solid var(--gb-border-subtle);
+        background: var(--gb-surface-tonal);
+        margin: 6px 0 12px;
+        overflow: hidden;
+      }
+      #gb-bridge-chat-stage .gb-todo-card:last-child { margin-bottom: 0; }
+      #gb-bridge-chat-stage .gb-todo-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 6px 12px;
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--gb-text-primary);
+        border-bottom: 1px solid var(--gb-border-subtle);
+      }
+      #gb-bridge-chat-stage .gb-todo-count {
+        font-family: var(--gb-font-mono);
+        font-size: 11px;
+        font-weight: 500;
+        color: var(--gb-text-muted);
+      }
+      #gb-bridge-chat-stage .gb-todo-item {
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        padding: 7px 12px;
+        border-bottom: 1px solid var(--gb-border-subtle);
+        font-size: 13px;
+        line-height: 1.45;
+      }
+      #gb-bridge-chat-stage .gb-todo-item:last-child { border-bottom: none; }
+      #gb-bridge-chat-stage .gb-todo-title { flex: 1; min-width: 0; color: var(--gb-text-primary); word-break: break-word; }
+      #gb-bridge-chat-stage .gb-todo-item.is-done .gb-todo-title { color: var(--gb-text-muted); }
+      #gb-bridge-chat-stage .gb-todo-badge {
+        flex-shrink: 0;
+        padding: 1.5px 7px;
+        border-radius: 999px;
+        font-size: 10.5px;
+        font-weight: 500;
+        white-space: nowrap;
+        background: rgba(128, 134, 139, 0.14);
+        color: var(--gb-text-muted);
+      }
+      #gb-bridge-chat-stage .gb-todo-badge.is-in-progress {
+        background: rgba(66, 133, 244, 0.16);
+        color: var(--gb-link-color);
+      }
+      #gb-bridge-chat-stage .gb-todo-badge.is-done {
+        background: rgba(52, 168, 83, 0.16);
+        color: #34a853;
+      }
     `;
     if (st.textContent !== cssText) st.textContent = cssText;
   }
@@ -6505,6 +6560,43 @@
     return s.replace(/\x00IC(\d+)\x00/g, (_, i) => inlineCodes[Number(i)] || "");
   }
 
+  function extractStageBuildTodos(lines, startIndex) {
+    const statusRe =
+      /^([\s\S]+?)(?:\s*[·•—–-]\s*|\s+)?(In progress|Not started|Done|Completed|Cancelled|Canceled|Skipped|Failed|Blocked)$/;
+    const gluedRe = /\S(?:In progress|Not started|Done|Completed|Cancelled|Canceled|Skipped|Failed|Blocked)$/;
+    const items = [];
+    let idx = startIndex;
+    while (idx < lines.length) {
+      const m = String(lines[idx] || "").match(/^\s*(\d+)\.\s+(.+?)\s*$/);
+      const sm = m ? m[2].match(statusRe) : null;
+      if (m && sm && sm[1].trim()) {
+        const rawSt = sm[2];
+        const statusKey =
+          rawSt === "In progress"
+            ? "in-progress"
+            : rawSt === "Not started"
+            ? "not-started"
+            : rawSt === "Done" || rawSt === "Completed"
+            ? "done"
+            : "other";
+        items.push({
+          num: parseInt(m[1], 10) || 1,
+          title: sm[1].trim(),
+          statusKey,
+          badgeLabel: rawSt === "Completed" ? "Done" : rawSt,
+          isGlued: gluedRe.test(m[2]),
+        });
+        idx++;
+        continue;
+      }
+      break;
+    }
+    const ok =
+      items.length >= 2 ||
+      (items.length === 1 && items[0].num === 1 && (items[0].isGlued || items[0].statusKey === "in-progress" || items[0].statusKey === "not-started"));
+    return ok ? { items, nextIndex: idx } : null;
+  }
+
   function renderStageMarkdown(rawText) {
     const cleaned = stripStageMcpCallFences(rawText).replace(/\r\n/g, "\n");
     if (!cleaned) return "";
@@ -6616,6 +6708,24 @@
           break;
         }
         out.push(`<ul>${items.join("")}</ul>`);
+        continue;
+      }
+
+      const stageTodos = extractStageBuildTodos(lines, i);
+      if (stageTodos) {
+        const doneN = stageTodos.items.filter((t) => t.statusKey === "done").length;
+        const rows = stageTodos.items
+          .map(
+            (t) =>
+              `<div class="gb-todo-item is-${t.statusKey}"><span class="gb-todo-title">${formatInlineStageMarkdown(
+                escapeStageHtml(t.title)
+              )}</span><span class="gb-todo-badge is-${t.statusKey}">${escapeStageHtml(t.badgeLabel)}</span></div>`
+          )
+          .join("");
+        out.push(
+          `<div class="gb-todo-card"><div class="gb-todo-head"><span>Tasks</span><span class="gb-todo-count">${doneN}/${stageTodos.items.length}</span></div>${rows}</div>`
+        );
+        i = stageTodos.nextIndex;
         continue;
       }
 
