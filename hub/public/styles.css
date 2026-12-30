@@ -6035,6 +6035,161 @@ html[data-ui-style="claude"] .turn-final-prose.prose {
   }
 }
 
+/* 9. ChatGPT-Style Selection Quote Pill, Composer Quote Strip & Sent User Quote Header */
+.selection-quote-btn {
+  position: fixed;
+  z-index: 950;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 13px 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-popover);
+  color: var(--text-bright);
+  font-size: 12.75px;
+  font-weight: 600;
+  box-shadow: var(--shadow-popover);
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: background 0.12s ease, border-color 0.12s ease, transform 0.1s ease;
+}
+
+.selection-quote-btn[hidden] {
+  display: none !important;
+}
+
+.selection-quote-btn:hover {
+  background: var(--surface-tonal-hover);
+  border-color: var(--accent-solid);
+}
+
+.selection-quote-btn:active {
+  transform: scale(0.96);
+}
+
+.selection-quote-btn svg {
+  width: 15px;
+  height: 15px;
+  color: var(--accent-solid);
+  flex-shrink: 0;
+}
+
+.quote-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 2px 2px 6px;
+}
+
+.quote-strip[hidden] {
+  display: none !important;
+}
+
+.quote-chip {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 11px;
+  background: var(--surface-tonal);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 1.42;
+}
+
+.quote-chip-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 18px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.quote-chip-icon svg {
+  width: 14px;
+  height: 14px;
+}
+
+.quote-chip-text {
+  flex: 1;
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.quote-remove-btn {
+  width: 22px;
+  height: 22px;
+  margin: -2px -4px -2px 0;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 15px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.quote-remove-btn:hover {
+  background: var(--surface-tonal-hover);
+  color: var(--text-bright);
+}
+
+.turn-user-quotes {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  max-width: min(86%, 620px);
+  margin-bottom: 5px;
+}
+
+.turn-user-quote {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 6px;
+  max-width: 100%;
+  padding: 5px 10px;
+  border-radius: 10px;
+  background: var(--surface-tonal);
+  border-left: 2.5px solid var(--border-strong);
+  color: var(--text-muted);
+  font-size: 12.25px;
+  line-height: 1.42;
+  text-align: left;
+}
+
+.turn-user-quote-icon {
+  color: var(--text-dim);
+  flex-shrink: 0;
+  font-size: 12px;
+  line-height: 1.42;
+}
+
+.turn-user-quote-text {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+
 
 
 

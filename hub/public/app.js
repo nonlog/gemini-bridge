@@ -472,6 +472,8 @@
   const mentionPopover = document.getElementById("mentionPopover");
   const promptBox = document.getElementById("promptBox");
   const pendingQueueStrip = document.getElementById("pendingQueueStrip");
+  const quoteStrip = document.getElementById("quoteStrip");
+  const selectionQuoteBtn = document.getElementById("selectionQuoteBtn");
   const attachmentStrip = document.getElementById("attachmentStrip");
   const promptTextarea = document.getElementById("promptTextarea");
   const imagePickerInput = document.getElementById("imagePickerInput");
@@ -490,6 +492,11 @@
   const MAX_ATTACH_TOTAL_BYTES = 30 * 1024 * 1024;
   let pendingAttachments = [];
   let nextAttachSeq = 1;
+  const MAX_PENDING_QUOTES = 5;
+  let pendingQuotes = [];
+  let nextQuoteSeq = 1;
+  let activeSelectionQuoteText = "";
+  let selectionQuoteTimer = null;
 
   const segGeminiBtn = document.getElementById("segGeminiBtn");
   const segChatBtn = document.getElementById("segChatBtn");
@@ -3246,7 +3253,7 @@
     }
 
     // Circular Send (↑) / Stop (■) Button + Mid-Run Steer / Run Now / Queue Pills
-    const hasDraft = getPromptText().trim().length > 0 || pendingAttachments.length > 0;
+    const hasDraft = getPromptText().trim().length > 0 || pendingAttachments.length > 0 || pendingQuotes.length > 0;
     if (isRunning) {
       const sameConv = Boolean(activeRun && activeRun.conversationId === currentConvId);
       if (midRunActions) midRunActions.hidden = !hasDraft;
@@ -4284,11 +4291,45 @@
           .join("");
         attHtml = `<div class="turn-user-attachments">${nodes}</div>`;
       }
-      const formattedUserHtml = escapeHtml(userText).replace(
+      const splitLeadingUserQuotes = (raw) => {
+        const src = String(raw || "").replace(/\r\n/g, "\n");
+        if (!src.startsWith(">")) return { quotes: [], body: src };
+        const lines = src.split("\n");
+        const quotes = [];
+        let idx = 0;
+        while (idx < lines.length && /^>\s?/.test(lines[idx])) {
+          const block = [];
+          while (idx < lines.length && /^>\s?/.test(lines[idx])) {
+            block.push(lines[idx].replace(/^>\s?/, ""));
+            idx++;
+          }
+          const qText = block.join("\n").trim();
+          if (qText) quotes.push(qText);
+          while (idx < lines.length && lines[idx].trim() === "") idx++;
+        }
+        if (quotes.length === 0) return { quotes: [], body: src };
+        return { quotes, body: lines.slice(idx).join("\n").trim() };
+      };
+      const parsedUser = splitLeadingUserQuotes(userText);
+      const userQuoteHtml =
+        parsedUser.quotes.length > 0
+          ? `<div class="turn-user-quotes">${parsedUser.quotes
+              .map(
+                (q) => `
+                  <div class="turn-user-quote" title="${escapeHtml(q)}">
+                    <span class="turn-user-quote-icon" aria-hidden="true">↳</span>
+                    <span class="turn-user-quote-text">${escapeHtml(q)}</span>
+                  </div>
+                `
+              )
+              .join("")}</div>`
+          : "";
+      const bodyForBubble = parsedUser.quotes.length > 0 ? parsedUser.body : userText;
+      const formattedUserHtml = escapeHtml(bodyForBubble).replace(
         /(^|[\s([{，。！？、；：])@([A-Za-z][A-Za-z0-9_-]*(?:\/[A-Za-z0-9_-]+)*)/g,
         '$1<span class="user-mention-pill">@$2</span>'
       );
-      const bubbleHtml = userText.trim()
+      const bubbleHtml = bodyForBubble.trim()
         ? `<div class="turn-user-bubble"><span class="turn-user-text">${formattedUserHtml}</span></div>`
         : "";
       blockInner.push(`
@@ -4304,6 +4345,7 @@
             }
           </div>
           ${attHtml}
+          ${userQuoteHtml}
           ${bubbleHtml}
         </div>
       `);
@@ -5457,6 +5499,11 @@
     }
     if (isSwitchingConv) {
       currentMessages = [];
+      if (pendingQuotes.length > 0) {
+        pendingQuotes = [];
+        renderQuoteStrip();
+      }
+      hideSelectionQuoteBtn();
       visibleTurnLimit = DEFAULT_VISIBLE_TURNS;
       currentFetchLimit = DEFAULT_FETCH_LIMIT;
       currentConvTotalMessages = Number(conv?.message_count || 0);
@@ -5899,6 +5946,182 @@
       reader.readAsDataURL(file);
     });
   }
+
+  function renderQuoteStrip() {
+    if (!quoteStrip) return;
+    if (pendingQuotes.length === 0) {
+      quoteStrip.hidden = true;
+      quoteStrip.innerHTML = "";
+      updateComposerSendButtonFast();
+      return;
+    }
+    quoteStrip.hidden = false;
+    quoteStrip.innerHTML = pendingQuotes
+      .map(
+        (q) => `
+          <div class="quote-chip" data-quote-id="${escapeHtml(q.id)}" title="${escapeHtml(q.text)}">
+            <span class="quote-chip-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="9 14 4 9 9 4" />
+                <path d="M20 20v-7a4 4 0 0 0-4-4H4" />
+              </svg>
+            </span>
+            <span class="quote-chip-text">${escapeHtml(q.text.replace(/\s*\n+\s*/g, " "))}</span>
+            <button type="button" class="quote-remove-btn" data-remove-quote="${escapeHtml(q.id)}" aria-label="Remove quote">×</button>
+          </div>
+        `
+      )
+      .join("");
+    updateComposerSendButtonFast();
+  }
+
+  function addPendingQuote(rawText) {
+    const cleaned = String(rawText || "")
+      .replace(/\r\n/g, "\n")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+    if (!cleaned) return false;
+    const clipped = cleaned.length > 2400 ? `${cleaned.slice(0, 2400)}…` : cleaned;
+    if (!pendingQuotes.some((q) => q.text === clipped)) {
+      if (pendingQuotes.length >= MAX_PENDING_QUOTES) {
+        pendingQuotes.shift();
+      }
+      pendingQuotes.push({ id: `q-${Date.now()}-${nextQuoteSeq++}`, text: clipped });
+    }
+    renderQuoteStrip();
+    renderStudioChromeAndSettings();
+    promptTextarea?.focus();
+    try {
+      const sel = window.getSelection();
+      if (sel && promptTextarea) {
+        const r = document.createRange();
+        r.selectNodeContents(promptTextarea);
+        r.collapse(false);
+        sel.removeAllRanges();
+        sel.addRange(r);
+      }
+    } catch (_) {}
+    return true;
+  }
+
+  function hideSelectionQuoteBtn() {
+    activeSelectionQuoteText = "";
+    if (selectionQuoteBtn) selectionQuoteBtn.hidden = true;
+  }
+
+  function updateSelectionQuotePopover() {
+    if (!selectionQuoteBtn || !chatColumn) return;
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+      hideSelectionQuoteBtn();
+      return;
+    }
+    const rawSelected = sel.toString().replace(/\r\n/g, "\n").trim();
+    if (!rawSelected || rawSelected.length < 2) {
+      hideSelectionQuoteBtn();
+      return;
+    }
+    const range = sel.getRangeAt(0);
+    const commonNode = range.commonAncestorContainer;
+    const hostEl = commonNode.nodeType === Node.ELEMENT_NODE ? commonNode : commonNode.parentElement;
+    if (!hostEl || !chatColumn.contains(hostEl)) {
+      hideSelectionQuoteBtn();
+      return;
+    }
+    if (hostEl.closest("input, textarea, [contenteditable='true'], button, .turn-user-tools, .claude-turn-actions, .turn-usage-footer")) {
+      hideSelectionQuoteBtn();
+      return;
+    }
+    const rects = range.getClientRects();
+    const rect = rects.length > 0 ? rects[0] : range.getBoundingClientRect();
+    if (!rect || (rect.width === 0 && rect.height === 0)) {
+      hideSelectionQuoteBtn();
+      return;
+    }
+
+    activeSelectionQuoteText = rawSelected;
+    selectionQuoteBtn.hidden = false;
+    const btnW = selectionQuoteBtn.offsetWidth || 86;
+    const btnH = selectionQuoteBtn.offsetHeight || 34;
+    const vw = window.innerWidth || document.documentElement.clientWidth || 1024;
+    const vh = window.innerHeight || document.documentElement.clientHeight || 768;
+    const centerX = rect.left + rect.width / 2;
+    const left = Math.max(10, Math.min(vw - btnW - 10, Math.round(centerX - btnW / 2)));
+    let top = Math.round(rect.top - btnH - 10);
+    if (top < 62) {
+      const lastRect = rects.length > 0 ? rects[rects.length - 1] : rect;
+      top = Math.min(vh - btnH - 16, Math.round(lastRect.bottom + 10));
+    }
+    selectionQuoteBtn.style.left = `${left}px`;
+    selectionQuoteBtn.style.top = `${top}px`;
+  }
+
+  function scheduleSelectionQuoteUpdate(delayMs = 30) {
+    if (selectionQuoteTimer) clearTimeout(selectionQuoteTimer);
+    selectionQuoteTimer = setTimeout(() => {
+      selectionQuoteTimer = null;
+      updateSelectionQuotePopover();
+    }, delayMs);
+  }
+
+  quoteStrip?.addEventListener("click", (ev) => {
+    const rmBtn = ev.target instanceof Element ? ev.target.closest("[data-remove-quote]") : null;
+    if (!rmBtn) return;
+    const qid = rmBtn.getAttribute("data-remove-quote");
+    pendingQuotes = pendingQuotes.filter((q) => q.id !== qid);
+    renderQuoteStrip();
+    renderStudioChromeAndSettings();
+  });
+
+  selectionQuoteBtn?.addEventListener("mousedown", (ev) => {
+    ev.preventDefault();
+  });
+
+  selectionQuoteBtn?.addEventListener("click", (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    const toQuote = activeSelectionQuoteText || window.getSelection()?.toString()?.trim() || "";
+    hideSelectionQuoteBtn();
+    try {
+      window.getSelection()?.removeAllRanges();
+    } catch (_) {}
+    if (toQuote) {
+      haptic("light");
+      addPendingQuote(toQuote);
+    }
+  });
+
+  document.addEventListener("mouseup", (ev) => {
+    if (ev.target instanceof Node && selectionQuoteBtn?.contains(ev.target)) return;
+    scheduleSelectionQuoteUpdate(20);
+  });
+
+  document.addEventListener("touchend", (ev) => {
+    if (ev.target instanceof Node && selectionQuoteBtn?.contains(ev.target)) return;
+    scheduleSelectionQuoteUpdate(140);
+  });
+
+  document.addEventListener("selectionchange", () => {
+    scheduleSelectionQuoteUpdate(120);
+  });
+
+  document.addEventListener("mousedown", (ev) => {
+    if (selectionQuoteBtn && !selectionQuoteBtn.hidden) {
+      if (!(ev.target instanceof Node && selectionQuoteBtn.contains(ev.target))) {
+        hideSelectionQuoteBtn();
+      }
+    }
+  });
+
+  window.addEventListener(
+    "scroll",
+    () => {
+      if (selectionQuoteBtn && !selectionQuoteBtn.hidden) {
+        hideSelectionQuoteBtn();
+      }
+    },
+    { passive: true, capture: true }
+  );
 
   function renderAttachmentStrip() {
     if (!attachmentStrip) return;
@@ -6455,7 +6678,7 @@
     const isEmpty = rawText.length === 0 && !hasImg;
     if (isEmpty && promptTextarea.innerHTML !== "") promptTextarea.innerHTML = "";
     promptTextarea.classList.toggle("is-empty", isEmpty);
-    const hasDraft = rawText.trim().length > 0 || hasImg || pendingAttachments.length > 0;
+    const hasDraft = rawText.trim().length > 0 || hasImg || pendingAttachments.length > 0 || pendingQuotes.length > 0;
     const isRunning = Boolean(activeRun);
     if (isRunning) {
       if (midRunActions) midRunActions.hidden = !hasDraft;
@@ -6664,7 +6887,20 @@
   });
 
   async function sendCurrentPrompt(explicitMidRunMode = null) {
-    const text = getPromptText().trim();
+    const rawUserText = getPromptText().trim();
+    const quotesToSend = pendingQuotes.map((q) => q.text).filter(Boolean);
+    const quotePrefix =
+      quotesToSend.length > 0
+        ? quotesToSend
+            .map((q) =>
+              q
+                .split("\n")
+                .map((l) => `> ${l}`)
+                .join("\n")
+            )
+            .join("\n\n")
+        : "";
+    const text = quotePrefix ? (rawUserText ? `${quotePrefix}\n\n${rawUserText}` : quotePrefix) : rawUserText;
     const attachmentsToSend = pendingAttachments.map(({ name, mimeType, size, dataUrl }) => ({
       name,
       mimeType,
@@ -6685,7 +6921,10 @@
         await createNewConversation(false);
       }
       closeMentionPopover(false);
+      hideSelectionQuoteBtn();
       setPromptText("");
+      pendingQuotes = [];
+      renderQuoteStrip();
       pendingAttachments = [];
       renderAttachmentStrip();
       lockScrollToBottom(2400);
