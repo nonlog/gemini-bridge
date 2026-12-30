@@ -3322,6 +3322,10 @@
     }
 
     const tag = el.tagName.toUpperCase();
+    const cls = typeof el.className === "string" ? el.className : "";
+    if (tag === "MS-CHAT-STEP" && /\bask-question-step\b/i.test(cls)) {
+      return true;
+    }
     if (
       tag === "BUTTON" ||
       tag === "MAT-ICON" ||
@@ -3338,7 +3342,6 @@
 
     if (el.getAttribute("role") === "status") return true;
 
-    const cls = typeof el.className === "string" ? el.className : "";
     if (
       /\b(material-symbols-outlined|turn-header|turn-action-strip|turn-action-strip-meta|timestamp|turn-timestamp|author-label|turn-label|turn-information|initial-working-trace|thinking|loading-line-container|loading-text|line-content|chat-composer-loader|arena-panel-loading|agent-activity-steps-container|thought-container|thinking-process|thought-panel|function-block|function-result-container|turn-footer|actions-container|bubble-actions|feedback-buttons)\b/i.test(
         cls
@@ -3493,9 +3496,87 @@
     return inner;
   }
 
+  function ensureAskQuestionStepsExpanded(turnEl) {
+    if (!turnEl) return false;
+    let clicked = false;
+    for (const btn of turnEl.querySelectorAll(
+      'ms-chat-step.ask-question-step button.header-trigger[aria-expanded="false"], [class*="ask-question-step"] button.header-trigger[aria-expanded="false"]'
+    )) {
+      if (btn.__bridgeAskAutoExpanded) continue;
+      btn.__bridgeAskAutoExpanded = true;
+      try {
+        btn.click();
+        clicked = true;
+      } catch (_) {}
+    }
+    return clicked;
+  }
+
+  function extractBuildAskQuestionsMarkdown(turnEl, isTailAppsTurn) {
+    if (!turnEl) return "";
+    ensureAskQuestionStepsExpanded(turnEl);
+    const stepItems = Array.from(
+      turnEl.querySelectorAll("ms-chat-step.ask-question-step .ask-question-item, .ask-question-answers .ask-question-item")
+    )
+      .map((n) => (n.textContent || "").replace(/\s+/g, " ").trim())
+      .filter(Boolean);
+    const hasAskStepInTurn =
+      stepItems.length > 0 || Boolean(turnEl.querySelector("ms-chat-step.ask-question-step, .ask-question-answers"));
+
+    const curtain = isTailAppsTurn ? document.querySelector("ms-ask-question-curtain") : null;
+    if (curtain && (hasAskStepInTurn || !hasStopControl("apps"))) {
+      const slides = Array.from(curtain.querySelectorAll(".carousel-slide"));
+      const parsedQuestions = [];
+      slides.forEach((slide, sIdx) => {
+        const rg = slide.querySelector("[role='radiogroup'], [role='group'], mat-radio-group");
+        const qTitle =
+          (rg?.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim() ||
+          stepItems[sIdx] ||
+          (sIdx === 0 ? (curtain.querySelector(".input-curtain-label .header")?.textContent || "").replace(/\s+/g, " ").trim() : "") ||
+          "";
+        if (!qTitle) return;
+        const isMulti = Boolean(slide.querySelector("mat-checkbox, input[type='checkbox']"));
+        const optNodes = Array.from(slide.querySelectorAll("mat-radio-button, mat-checkbox"));
+        const options = [];
+        for (const optNode of optNodes) {
+          const textHost = optNode.querySelector(".option-text, .option-content") || optNode;
+          const clone = textHost.cloneNode(true);
+          const recChip = clone.querySelector?.(".recommended-chip");
+          const recommended = Boolean(recChip);
+          if (recChip) recChip.remove();
+          clone
+            .querySelectorAll?.(".option-badge, .material-symbols-outlined, svg, input")
+            .forEach((x) => x.remove());
+          const label = (clone.textContent || "").replace(/\s+/g, " ").trim();
+          if (!label || /^(?:edit|custom)$/i.test(label)) continue;
+          options.push({ label, recommended });
+        }
+        parsedQuestions.push({ question: qTitle, isMulti, options });
+      });
+
+      if (parsedQuestions.length > 0) {
+        return parsedQuestions
+          .map((q, idx) => {
+            const head = `${idx + 1}. **${q.question}**${q.isMulti ? " *(Multi-select)*" : ""}`;
+            const opts = q.options.map(
+              (o) => `   - [ ] ${o.label}${o.recommended ? " *(Recommended)*" : ""}`
+            );
+            return [head, ...opts].join("\n");
+          })
+          .join("\n");
+      }
+    }
+
+    if (stepItems.length > 0) {
+      return stepItems.map((q, idx) => `${idx + 1}. **${q}**`).join("\n");
+    }
+    return "";
+  }
+
   // Auto-expands collapsed Gemini 4 <ms-agent-activity-steps>, <ms-thought-chunk>, Build <ms-expandable-turn>, and generic "Thinking… / Worked for Xs" accordions once so Angular mounts thought body
   function ensureThoughtPanelsExpanded(turnEl) {
     if (!turnEl) return false;
+    ensureAskQuestionStepsExpanded(turnEl);
     const targets = Array.from(
       turnEl.querySelectorAll(
         'ms-agent-activity-steps button.steps-header[aria-expanded="false"], ms-agent-activity-steps button.tool-summary-row[aria-expanded="false"], ms-thought-chunk mat-expansion-panel-header[aria-expanded="false"]'
@@ -3823,7 +3904,14 @@
       lines.pop();
     }
 
-    const prose = lines.join("\n").trim();
+    let prose = lines.join("\n").trim();
+    const askQuestionsMd = extractBuildAskQuestionsMarkdown(turnEl, isTailAppsTurn);
+    if (askQuestionsMd) {
+      const firstQLine = askQuestionsMd.split("\n")[0].replace(/^\d+\.\s*\*\*|\*\*.*$/g, "").trim();
+      if (!firstQLine || !prose.includes(firstQLine)) {
+        prose = prose ? `${prose}\n\n${askQuestionsMd}` : askQuestionsMd;
+      }
+    }
     const hasOpenMcpCallInProse = /@@MCP-CALL@@/.test(prose);
     const hasTerminalQuotaBannerInProse =
       /\b(?:Quota\s+limits?\s+exceeded|Link\s+an\s+API\s+key\s+to\s+continue|reached\s+your\s+Google\s+AI\s+[\w\s]+limit)\b/i.test(
@@ -9960,6 +10048,13 @@
           await attachFilesInMainWorld(attachments);
         }
         const dismissAppsPromoDialogIfAny = async () => {
+          const askCurtainClose = document.querySelector(
+            "ms-ask-question-curtain button.close-button, ms-ask-question-curtain button[aria-label='Close'], ms-input-curtain button.close-button"
+          );
+          if (askCurtainClose && isVisible(askCurtainClose)) {
+            askCurtainClose.click();
+            await sleep(160);
+          }
           const tosEl = document.querySelector(".cdk-overlay-container .tos-dialog-content");
           if (tosEl && isVisible(tosEl)) {
             const dlgBtns = Array.from(document.querySelectorAll(".cdk-overlay-container button")).filter(isVisible);

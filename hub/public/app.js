@@ -125,6 +125,7 @@
 
   // Preserves user-clicked expand/collapse states across streaming updates
   const uiExpandState = new Map();
+  const askCardSelections = new Map();
   const officialTokensByConv = new Map();
   const lazyBodyRenderers = new Map();
   const copyPayloadMap = new Map();
@@ -1679,6 +1680,120 @@
     `;
   }
 
+  const BUILD_ASK_HEAD_ICON_SVG = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.4A1.65 1.65 0 0 1 4.15 1.75h7.7A1.65 1.65 0 0 1 13.5 3.4v5.7a1.65 1.65 0 0 1-1.65 1.65H6.6l-3.15 2.5v-2.5H4.15A1.65 1.65 0 0 1 2.5 9.1V3.4z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/><path d="M5.4 5.35h5.2M5.4 7.75h3.5" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg>`;
+
+  const askCardRegistry = new Map();
+
+  function extractBuildAskQuestionsBlock(lines, startIndex) {
+    const questions = [];
+    let idx = startIndex;
+    while (idx < lines.length) {
+      const qMatch = String(lines[idx] || "").match(/^\s*(\d+)\.\s+\*\*(.+?)\*\*(?:\s*\*\((Multi-select)\)\*)?\s*$/i);
+      if (!qMatch) {
+        if (questions.length > 0 && lines[idx].trim() === "" && idx + 1 < lines.length && /^\s*\d+\.\s+\*\*/.test(lines[idx + 1])) {
+          idx++;
+          continue;
+        }
+        break;
+      }
+      const qTitle = qMatch[2].trim();
+      const isMulti = Boolean(qMatch[3]);
+      let scan = idx + 1;
+      const options = [];
+      while (scan < lines.length) {
+        const optLine = String(lines[scan] || "");
+        const optMatch = optLine.match(/^\s*-\s+\[\s*[xX ]?\s*\]\s+(.+?)\s*$/);
+        if (optMatch) {
+          let rawOpt = optMatch[1].trim();
+          let recommended = false;
+          if (/\*\(Recommended\)\*\s*$/i.test(rawOpt)) {
+            recommended = true;
+            rawOpt = rawOpt.replace(/\s*\*\(Recommended\)\*\s*$/i, "").trim();
+          }
+          if (rawOpt) options.push({ label: rawOpt, recommended });
+          scan++;
+          continue;
+        }
+        break;
+      }
+      if (options.length < 2) break;
+      questions.push({ num: parseInt(qMatch[1], 10) || questions.length + 1, question: qTitle, isMulti, options });
+      idx = scan;
+    }
+    return questions.length > 0 ? { questions, nextIndex: idx } : null;
+  }
+
+  function renderBuildAskCardHtml(questions) {
+    const seed = `${questions.length}:${questions[0]?.question || ""}`.replace(/\s+/g, " ").trim().slice(0, 56);
+    const askKey = `ask:${seed}`;
+    askCardRegistry.set(askKey, questions);
+
+    if (!askCardSelections.has(askKey)) {
+      const defaults = questions.map((q) => {
+        const recIdx = q.options.findIndex((o) => o.recommended);
+        const pick = recIdx >= 0 ? recIdx : 0;
+        return q.isMulti ? [pick] : pick;
+      });
+      askCardSelections.set(askKey, { picks: defaults, note: "" });
+    }
+    const selState = askCardSelections.get(askKey);
+
+    const qBlocksHtml = questions
+      .map((q, qIdx) => {
+        const curPick = selState.picks[qIdx];
+        const optsHtml = q.options
+          .map((opt, oIdx) => {
+            const selected = Array.isArray(curPick) ? curPick.includes(oIdx) : curPick === oIdx;
+            return `
+              <button
+                type="button"
+                class="build-ask-opt ${selected ? "is-selected" : ""}"
+                data-ask-select="${escapeHtml(askKey)}"
+                data-q-idx="${qIdx}"
+                data-opt-idx="${oIdx}"
+                data-is-multi="${q.isMulti ? "1" : "0"}"
+              >
+                <span class="build-ask-radio ${q.isMulti ? "is-multi" : ""}" aria-hidden="true"></span>
+                <span class="build-ask-opt-text">${formatInlineMarkdown(escapeHtml(opt.label))}</span>
+                ${opt.recommended ? `<span class="build-ask-rec-pill">Recommended</span>` : ""}
+              </button>
+            `;
+          })
+          .join("");
+        return `
+          <div class="build-ask-q">
+            <div class="build-ask-q-title">
+              <span class="build-ask-q-num">${qIdx + 1}.</span>
+              <span>${formatInlineMarkdown(escapeHtml(q.question))}</span>
+            </div>
+            <div class="build-ask-opts">${optsHtml}</div>
+          </div>
+        `;
+      })
+      .join("");
+
+    return `
+      <div class="build-ask-card" data-role="claude.ask-card" data-ask-card="${escapeHtml(askKey)}">
+        <div class="build-ask-head">
+          <span class="build-ask-cat">${BUILD_ASK_HEAD_ICON_SVG}</span>
+          <span class="build-ask-heading">Clarifying questions</span>
+          <span class="build-ask-count">${plural(questions.length, "question")}</span>
+        </div>
+        <div class="build-ask-body">${qBlocksHtml}</div>
+        <div class="build-ask-foot">
+          <input
+            type="text"
+            class="build-ask-note"
+            data-ask-note="${escapeHtml(askKey)}"
+            value="${escapeHtml(selState.note || "")}"
+            placeholder="Additional notes or custom answer (optional)…"
+          />
+          <button type="button" class="build-ask-submit" data-ask-submit="${escapeHtml(askKey)}">Submit answers</button>
+        </div>
+      </div>
+    `;
+  }
+
   function renderMarkdown(rawText) {
     const cleaned = stripMcpCallFences(rawText).replace(/\r\n/g, "\n");
     if (!cleaned) return "";
@@ -1796,6 +1911,13 @@
       if (todoBlock) {
         out.push(renderBuildTodoCardHtml(todoBlock.items));
         i = todoBlock.nextIndex;
+        continue;
+      }
+
+      const askBlock = extractBuildAskQuestionsBlock(lines, i);
+      if (askBlock) {
+        out.push(renderBuildAskCardHtml(askBlock.questions));
+        i = askBlock.nextIndex;
         continue;
       }
 
@@ -5007,6 +5129,64 @@
     if (retryBtn) {
       setPromptText(decodeURIComponent(retryBtn.getAttribute("data-retry-prompt") || ""));
       sendCurrentPrompt();
+      return;
+    }
+
+    const askOptBtn = target.closest("[data-ask-select]");
+    if (askOptBtn) {
+      const askKey = askOptBtn.getAttribute("data-ask-select") || "";
+      const qIdx = Number(askOptBtn.getAttribute("data-q-idx"));
+      const oIdx = Number(askOptBtn.getAttribute("data-opt-idx"));
+      const isMulti = askOptBtn.getAttribute("data-is-multi") === "1";
+      const questions = askCardRegistry.get(askKey);
+      if (questions && Number.isFinite(qIdx) && Number.isFinite(oIdx)) {
+        const st = askCardSelections.get(askKey) || { picks: [], note: "" };
+        if (isMulti) {
+          const prevArr = Array.isArray(st.picks[qIdx]) ? [...st.picks[qIdx]] : [];
+          const pos = prevArr.indexOf(oIdx);
+          if (pos >= 0 && prevArr.length > 1) prevArr.splice(pos, 1);
+          else if (pos < 0) prevArr.push(oIdx);
+          st.picks[qIdx] = prevArr.sort((a, b) => a - b);
+        } else {
+          st.picks[qIdx] = oIdx;
+        }
+        askCardSelections.set(askKey, st);
+        const cardEl = askOptBtn.closest(".build-ask-card");
+        if (cardEl) {
+          for (const b of cardEl.querySelectorAll(`[data-ask-select][data-q-idx="${qIdx}"]`)) {
+            const bi = Number(b.getAttribute("data-opt-idx"));
+            const on = Array.isArray(st.picks[qIdx]) ? st.picks[qIdx].includes(bi) : st.picks[qIdx] === bi;
+            b.classList.toggle("is-selected", on);
+          }
+        }
+      }
+      return;
+    }
+
+    const askSubmitBtn = target.closest("[data-ask-submit]");
+    if (askSubmitBtn) {
+      const askKey = askSubmitBtn.getAttribute("data-ask-submit") || "";
+      const questions = askCardRegistry.get(askKey);
+      if (questions && questions.length > 0) {
+        const st = askCardSelections.get(askKey) || { picks: [], note: "" };
+        const cardEl = askSubmitBtn.closest(".build-ask-card");
+        const noteEl = cardEl?.querySelector(".build-ask-note");
+        const noteTxt = String(noteEl ? noteEl.value : st.note || "").trim();
+        st.note = noteTxt;
+        askCardSelections.set(askKey, st);
+        const ansLines = questions.map((q, qIdx) => {
+          const pick = st.picks[qIdx];
+          if (Array.isArray(pick)) {
+            const labels = pick.map((i) => q.options[i]?.label).filter(Boolean);
+            return `${qIdx + 1}. ${labels.join("; ") || q.options[0]?.label || ""}`;
+          }
+          const chosen = q.options[typeof pick === "number" ? pick : 0] || q.options[0];
+          return `${qIdx + 1}. ${chosen?.label || ""}`;
+        });
+        const finalAns = noteTxt ? `${ansLines.join("\n")}\n\n${noteTxt}` : ansLines.join("\n");
+        setPromptText(finalAns);
+        sendCurrentPrompt();
+      }
       return;
     }
 

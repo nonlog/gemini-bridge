@@ -5515,5 +5515,213 @@ html[data-ui-style="claude"] .turn-final-prose.prose {
   }
 }
 
+/* 7. AI Studio Build Native Ask-Question Interactive Picker Card */
+.build-ask-card {
+  border-radius: 12px;
+  border: 1px solid var(--border-card);
+  background: var(--surface-card);
+  margin: 8px 0 12px;
+  overflow: hidden;
+  min-width: 0;
+}
+
+.build-ask-card:last-child {
+  margin-bottom: 0;
+}
+
+.build-ask-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  background: var(--surface-tonal);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 12.5px;
+}
+
+.build-ask-cat {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent-solid);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.build-ask-cat svg {
+  width: 13.5px;
+  height: 13.5px;
+}
+
+.build-ask-heading {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.build-ask-count {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.build-ask-body {
+  display: flex;
+  flex-direction: column;
+}
+
+.build-ask-q {
+  padding: 11px 13px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.build-ask-q-title {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 13.75px;
+  font-weight: 600;
+  line-height: 1.48;
+  color: var(--text-bright);
+  margin-bottom: 8px;
+}
+
+.build-ask-q-num {
+  color: var(--accent-solid);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.build-ask-opts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.build-ask-opt {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-canvas);
+  color: var(--text-secondary);
+  font-size: 13.25px;
+  line-height: 1.42;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+
+.build-ask-opt:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-tonal);
+  color: var(--text-primary);
+}
+
+.build-ask-opt.is-selected {
+  border-color: var(--accent-solid);
+  background: var(--accent-soft);
+  color: var(--text-bright);
+}
+
+.build-ask-radio {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  border: 1.6px solid var(--text-dim);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.build-ask-radio.is-multi {
+  border-radius: 4px;
+}
+
+.build-ask-opt.is-selected .build-ask-radio {
+  border-color: var(--accent-solid);
+  background: var(--accent-solid);
+  box-shadow: inset 0 0 0 2.6px var(--surface-card);
+}
+
+.build-ask-opt-text {
+  flex: 1;
+  min-width: 0;
+  word-break: break-word;
+}
+
+.build-ask-rec-pill {
+  flex-shrink: 0;
+  padding: 1.5px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--ok);
+  background: var(--ok-soft);
+  white-space: nowrap;
+}
+
+.build-ask-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  background: var(--surface-tonal);
+}
+
+.build-ask-note {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border-card);
+  background: var(--surface-card);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  outline: none;
+}
+
+.build-ask-note:focus {
+  border-color: var(--accent-solid);
+}
+
+.build-ask-submit {
+  height: 32px;
+  padding: 0 13px;
+  border-radius: 7px;
+  border: none;
+  background: var(--send-ready-bg);
+  color: var(--send-ready-fg);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: opacity 0.12s ease, background 0.12s ease;
+}
+
+.build-ask-submit:hover {
+  background: var(--send-ready-hover);
+}
+
+@media (max-width: 520px) {
+  .build-ask-foot {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .build-ask-submit {
+    width: 100%;
+  }
+}
+
 
 
