@@ -32,7 +32,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HUB_ROOT = path.resolve(__dirname, "..");
 const PUBLIC_DIR = path.join(HUB_ROOT, "public");
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(HUB_ROOT, "data"));
-export const HUB_VERSION = "3.20.24";
+export const HUB_VERSION = "3.20.25";
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -1348,8 +1348,9 @@ export async function createHubServer(options = {}) {
           }
           const body = await readJsonBody(req).catch(() => ({}));
           const focusHint = String(body?.focusHint || "").trim();
+          const targetSubMode = String(body?.targetSubMode || "").trim();
           orchestrator
-            .compactConversation(id, { focusHint, autoTriggered: false })
+            .compactConversation(id, { focusHint, targetSubMode, autoTriggered: false })
             .catch(() => {});
           return sendJson(res, 202, { ok: true, compacting: true });
         }

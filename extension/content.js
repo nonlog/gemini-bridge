@@ -3109,12 +3109,33 @@
         "ms-code-assistant-chat button.mode-selector-button, ms-applet-generator-form button.mode-selector-button, button.mode-selector-button, ms-mode-selector button"
       );
       if (!btn) throw new Error("Mode selector button not found in Build page");
-      btn.click();
 
       const baseTarget = normTarget.replace(/\s+mode$/, "");
       const targetCanonical = /^max$/i.test(baseTarget) ? "Max" : /^plan$/i.test(baseTarget) ? "Plan" : "Default";
       const targetIdx = targetCanonical === "Max" ? 2 : targetCanonical === "Plan" ? 1 : 0;
       const targetRatio = targetIdx === 0 ? 0.06 : targetIdx === 1 ? 0.5 : 0.94;
+
+      const getVisibleModePopover = () => {
+        const pop = document.querySelector(".cdk-overlay-container .mode-popover");
+        return pop && isVisible(pop) ? pop : null;
+      };
+      const closeAppsModePopover = async () => {
+        dismissAnyOverlay();
+        await sleep(70);
+        if (getVisibleModePopover() && isVisible(btn)) {
+          btn.click();
+          await sleep(110);
+        }
+      };
+
+      if (detectSubMode("apps").toLowerCase() === targetCanonical.toLowerCase()) {
+        if (getVisibleModePopover()) await closeAppsModePopover();
+        return getStatusPayload();
+      }
+
+      if (!getVisibleModePopover()) {
+        btn.click();
+      }
 
       let overlayRoot = null;
       let rangeInput = null;
@@ -3123,13 +3144,14 @@
 
       for (let attempt = 0; attempt < 8; attempt++) {
         await sleep(attempt === 0 ? 220 : 120);
+        const pop = getVisibleModePopover();
         const overlays = Array.from(document.querySelectorAll(".cdk-overlay-container .cdk-overlay-pane")).filter((el) =>
           isVisible(el)
         );
-        overlayRoot = overlays[overlays.length - 1] || document.querySelector(".cdk-overlay-container");
+        overlayRoot = pop || overlays[overlays.length - 1] || document.querySelector(".cdk-overlay-container");
         if (overlayRoot) {
           rangeInput = overlayRoot.querySelector('input[type="range"]');
-          sliderHost = overlayRoot.querySelector('mat-slider, [role="slider"], .mdc-slider') || rangeInput;
+          sliderHost = overlayRoot.querySelector('mat-slider, [role="slider"], .mdc-slider, .mode-rail') || rangeInput;
           items = Array.from(
             overlayRoot.querySelectorAll("[role='menuitem'], [role='menuitemradio'], [role='option'], button")
           ).filter((el) => isVisible(el));
@@ -3137,21 +3159,50 @@
         if (rangeInput || sliderHost || items.length > 0) break;
       }
 
-      // Strategy 1: New AI Studio Build 3-step slider popup (DEFAULT — PLAN — MAX)
-      if (overlayRoot && (rangeInput || sliderHost)) {
-        // 1a. Try clicking a dedicated label node ("DEFAULT" / "PLAN" / "MAX") if present
-        const labelNodes = Array.from(overlayRoot.querySelectorAll("button, span, div, label")).filter((el) => {
-          if (!isVisible(el) || el.children.length > 0) return false;
-          const t = cleanSubModeLabel(el.textContent || "");
+      // Strategy 1: AI Studio Build 3-step slider popup (Default — Plan — Max)
+      if (overlayRoot && (rangeInput || sliderHost || overlayRoot.querySelector("button.mode-stop"))) {
+        const stopBtns = Array.from(overlayRoot.querySelectorAll("button.mode-stop"));
+        const targetStopBtn = stopBtns.find((b) => {
+          const lblEl = b.querySelector(".mode-stop-label") || b;
+          const t = cleanSubModeLabel(lblEl.textContent || "").replace(/^block\s+/i, "").trim();
           return new RegExp(`^${targetCanonical}$`, "i").test(t);
         });
-        if (labelNodes.length > 0) {
-          labelNodes[0].click();
-          await sleep(140);
+
+        if (
+          targetStopBtn &&
+          (targetStopBtn.hasAttribute("data-off") ||
+            targetStopBtn.getAttribute("aria-disabled") === "true" ||
+            targetStopBtn.disabled)
+        ) {
+          const calloutTxt = (overlayRoot.querySelector(".mode-callout")?.textContent || "")
+            .replace(/\s+/g, " ")
+            .trim();
+          await closeAppsModePopover();
+          throw new Error(
+            `MAX_LOCKED_NEW_APP_ONLY: ${
+              calloutTxt || `${targetCanonical} mode is only available in new apps in AI Studio Build.`
+            }`
+          );
         }
 
-        // 1b. Set native <input type="range"> value + dispatch Angular-compatible events
-        if (rangeInput) {
+        // 1a. Click dedicated button.mode-stop (or leaf label)
+        if (targetStopBtn) {
+          targetStopBtn.click();
+          await sleep(160);
+        } else {
+          const labelNodes = Array.from(overlayRoot.querySelectorAll("button, span, div, label")).filter((el) => {
+            if (!isVisible(el) || el.children.length > 0) return false;
+            const t = cleanSubModeLabel(el.textContent || "");
+            return new RegExp(`^${targetCanonical}$`, "i").test(t);
+          });
+          if (labelNodes.length > 0) {
+            labelNodes[0].click();
+            await sleep(150);
+          }
+        }
+
+        // 1b. Set native <input type="range"> value + dispatch Angular-compatible events if needed
+        if (detectSubMode("apps").toLowerCase() !== targetCanonical.toLowerCase() && rangeInput) {
           const minV = Number.isFinite(Number(rangeInput.min)) && rangeInput.min !== "" ? Number(rangeInput.min) : 0;
           const maxV = Number.isFinite(Number(rangeInput.max)) && rangeInput.max !== "" ? Number(rangeInput.max) : 2;
           const targetVal = maxV === 2 && minV === 0 ? targetIdx : minV + (maxV - minV) * (targetIdx / 2);
@@ -3182,9 +3233,23 @@
           }
         }
 
+        const calloutTxt = (overlayRoot.querySelector(".mode-callout")?.textContent || "")
+          .replace(/\s+/g, " ")
+          .trim();
         cachedAppsSubModes = ["Default", "Plan", "Max"];
-        dismissAnyOverlay();
-        await sleep(180);
+        await closeAppsModePopover();
+        await sleep(100);
+        const actualSub = detectSubMode("apps");
+        if (actualSub.toLowerCase() !== targetCanonical.toLowerCase()) {
+          if (/only\s+available\s+in\s+new\s+apps/i.test(calloutTxt)) {
+            throw new Error(`MAX_LOCKED_NEW_APP_ONLY: ${calloutTxt}`);
+          }
+          throw new Error(
+            calloutTxt
+              ? `Could not switch Build mode to ${targetCanonical}: ${calloutTxt}`
+              : `Could not switch Build mode to ${targetCanonical} (stayed in ${actualSub})`
+          );
+        }
         return getStatusPayload();
       }
 

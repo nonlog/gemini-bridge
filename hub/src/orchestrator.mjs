@@ -3505,7 +3505,7 @@ export class BridgeOrchestrator {
         }
       } catch (_) {}
     }
-    if (beforeStats.messagesSinceCompact < 2) {
+    if (allMessages.length === 0 || (!options.targetSubMode && beforeStats.messagesSinceCompact < 2)) {
       throw new Error("Not enough messages since last compaction to compact.");
     }
 
@@ -3524,7 +3524,7 @@ export class BridgeOrchestrator {
     const provState = ext?.providers?.[convProvider] || (ext?.provider === convProvider ? ext : null);
     // Always prioritize the conversation's own selected model (e.g. user switched to Gemini Carbon before clicking Compact!)
     const preservedModel = String(conv.model || provState?.model || "").trim();
-    const preservedSubMode = String(provState?.subMode || "").trim();
+    const preservedSubMode = String(options.targetSubMode || provState?.subMode || "").trim();
     const desiredMode =
       convProvider === "gemini"
         ? "chat"
@@ -3600,11 +3600,12 @@ export class BridgeOrchestrator {
         14000
       ).catch(() => {});
     }
-    // For Build (/apps) compaction, temporarily run the plain-text summary turn in "Default" mode
-    // instead of "Max" so AI Studio doesn't burn multi-minute agentic build budget, then restore preservedSubMode after!
-    const compactSubMode =
-      convProvider === "aistudio" && desiredMode === "apps" ? "Default" : preservedSubMode;
-    if (compactSubMode && (!provAfter?.subMode || provAfter.subMode !== compactSubMode)) {
+    // CRITICAL: Google AI Studio Build permanently locks out Max mode ("Max mode is only available in new apps")
+    // if Turn 1 of a newly created /apps tab is submitted in Default or Plan mode!
+    // Never downgrade preservedSubMode ("Max") to "Default" on Turn 1, and ALWAYS apply compactSubMode explicitly
+    // on the freshly navigated /apps landing page (do not skip based on pre-navigation provAfter.subMode).
+    const compactSubMode = preservedSubMode;
+    if (compactSubMode) {
       await this.sendControlCommand(
         {
           action: "select_submode",
@@ -3713,24 +3714,7 @@ export class BridgeOrchestrator {
       if (!turnRes) throw compactDispatchErr;
     }
 
-    if (
-      convProvider === "aistudio" &&
-      desiredMode === "apps" &&
-      preservedSubMode &&
-      preservedSubMode !== "Default" &&
-      typeof compactTabId === "number"
-    ) {
-      this.sendControlCommand(
-        {
-          action: "select_submode",
-          provider: "aistudio",
-          targetMode: "apps",
-          subMode: preservedSubMode,
-          targetTabId: compactTabId,
-        },
-        10000
-      ).catch(() => {});
-    }
+    // Note: compactSubMode was already set BEFORE Turn 1 so Max mode stays permanently unlocked on the new Build app.
 
     let summaryText = stripMcpCallBlocks(turnRes.fullText || "").trim();
     if (!summaryText) {

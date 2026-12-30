@@ -6835,7 +6835,56 @@
     } catch (err) {
       controlGraceUntil = 0;
       if (typeof onRollback === "function") onRollback();
-      showToast(err.message || "Control command failed", 3200);
+      const rawErrMsg = String(err?.message || "Control command failed");
+      if (/^MAX_LOCKED_NEW_APP_ONLY:/i.test(rawErrMsg)) {
+        const cleanReason = rawErrMsg.replace(/^MAX_LOCKED_NEW_APP_ONLY:\s*/i, "").trim();
+        pendingControls.delete(lockKey);
+        renderStudioChromeAndSettings();
+        renderMessages();
+        const conv = conversations.find((c) => c.id === currentConvId);
+        const hasExistingApp = Boolean(currentConvId && (currentMessages.length > 0 || conv?.aistudio_url));
+        if (hasExistingApp && !activeRun) {
+          const confirmed = await openStudioModal({
+            title: "Activate Max mode via Compact?",
+            description: `${cleanReason} Compacting will migrate this conversation's context into a fresh Max-mode Build tab while keeping all chat history above intact.`,
+            hasInput: false,
+            confirmText: "Compact into Max mode",
+            cancelText: "Stay in Default",
+          });
+          if (confirmed) {
+            try {
+              stickToBottom = true;
+              await api(`/api/conversations/${encodeURIComponent(currentConvId)}/compact`, {
+                method: "POST",
+                body: JSON.stringify({ targetSubMode: "Max" }),
+              });
+              showToast("⚡ Compacting into a fresh Max-mode Build tab…", 2600);
+            } catch (compactErr) {
+              showToast(compactErr.message || "Compaction failed", 3200);
+            }
+          }
+        } else if (!hasExistingApp && !activeRun) {
+          try {
+            await api("/api/control", {
+              method: "POST",
+              body: JSON.stringify({ action: "new_session", provider: "aistudio", targetMode: "apps" }),
+            });
+            const retryRes = await api("/api/control", {
+              method: "POST",
+              body: JSON.stringify({ action: "select_submode", provider: "aistudio", targetMode: "apps", subMode: "Max" }),
+            });
+            if (retryRes.extension) extensionState = retryRes.extension;
+            renderStudioChromeAndSettings();
+            showToast("Build mode: Max");
+          } catch (_) {
+            showToast(cleanReason, 3600);
+          }
+        } else {
+          showToast(cleanReason, 3600);
+        }
+        return;
+      }
+      showToast(rawErrMsg, 3200);
     } finally {
       pendingControls.delete(lockKey);
       renderStudioChromeAndSettings();
