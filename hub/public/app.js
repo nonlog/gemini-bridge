@@ -1329,9 +1329,20 @@
   }
 
   function thoughtPreview(text, maxChars = 84) {
-    const lines = String(text || "").split("\n");
-    for (const raw of lines) {
-      let s = raw.trim();
+    const src = String(text || "");
+    if (!src.trim()) return "";
+    // Prefer the LATEST "**Section Heading**" stage in multi-stage Build Max thoughts so the header
+    // reflects current progress instead of remaining stuck on paragraph 1 from 25 minutes ago!
+    const boldHeadings = Array.from(src.matchAll(/(?:^|\n)\s*\*\*([^*\n]{3,100})\*\*\s*(?=\n|$)/g));
+    if (boldHeadings.length > 0) {
+      const latestHeading = boldHeadings[boldHeadings.length - 1][1].replace(/\s+/g, " ").trim();
+      if (latestHeading) {
+        return latestHeading.length > maxChars ? latestHeading.slice(0, maxChars) + "…" : latestHeading;
+      }
+    }
+    const lines = src.split("\n");
+    for (let idx = lines.length - 1; idx >= 0; idx--) {
+      let s = lines[idx].trim();
       s = s.replace(/^[#>*`\s-]+/, "");
       s = s.replace(/\*\*/g, "");
       s = s.replace(/\s+/g, " ").trim();
@@ -4160,22 +4171,7 @@
         livePhaseSuffix = "Synthesizing final summary…";
       }
 
-      if (runningTools.length > 0) {
-        for (const rt of runningTools) {
-          nSteps += 1;
-          pendingStepGroup.push({
-            key: `live-${rt.id || nSteps}`,
-            server: rt.server || "mcp",
-            tool: rt.tool || "call",
-            arguments: rt.arguments || {},
-            output: "",
-            ok: true,
-            durationMs: 0,
-            running: true,
-          });
-        }
-        livePhaseSuffix = runningTools.map((t) => `${t.server}.${t.tool}`).join(", ");
-      } else if (streamPreview) {
+      if (streamPreview) {
         const rawLiveForTodo = String(streamPreview.text || "").trim();
         const isBuildTodoOnly = isUnfinishedBuildTodoBlock(rawLiveForTodo);
         if (streamPreview.thought) {
@@ -4201,10 +4197,29 @@
             flushStepGroup();
             workEntries.push({ kind: "commentary", text: preCallCommentary });
           }
-          livePhaseSuffix = "Preparing MCP tool call…";
+          if (!runningTools.length) {
+            livePhaseSuffix = "Preparing MCP tool call…";
+          }
         } else if (rawLive.trim()) {
           liveFinalStreamingMd = stripMcpCallFences(rawLive);
         }
+      }
+
+      if (runningTools.length > 0) {
+        for (const rt of runningTools) {
+          nSteps += 1;
+          pendingStepGroup.push({
+            key: `live-${rt.id || nSteps}`,
+            server: rt.server || "mcp",
+            tool: rt.tool || "call",
+            arguments: rt.arguments || {},
+            output: "",
+            ok: true,
+            durationMs: 0,
+            running: true,
+          });
+        }
+        livePhaseSuffix = runningTools.map((t) => `${t.server}.${t.tool}`).join(", ");
       }
     }
 
@@ -4735,6 +4750,14 @@
     }
 
     chatColumn.innerHTML = htmlBlocks.join("");
+    if (isRunningHere) {
+      const liveTailEl = chatColumn.lastElementChild;
+      if (liveTailEl) {
+        for (const tb of liveTailEl.querySelectorAll(".claude-thought-body, .tw-thought-body")) {
+          tb.scrollTop = tb.scrollHeight;
+        }
+      }
+    }
     renderTurnTimeline(turns, startIdx);
 
     if (stickToBottom) {
@@ -4769,9 +4792,28 @@
       renderMessages();
       return;
     }
+    const savedThoughtScroll = new Map();
+    for (const tb of existingEl.querySelectorAll(".claude-thought-body[data-lazy-key], .tw-thought-body[data-lazy-key]")) {
+      const k = tb.getAttribute("data-lazy-key") || "";
+      if (!k) continue;
+      const nearBottom = tb.scrollHeight - tb.scrollTop - tb.clientHeight <= 56;
+      savedThoughtScroll.set(k, { top: tb.scrollTop, nearBottom });
+    }
     const prevTs =
       lastIdx > 0 ? turns[lastIdx - 1].userMsg?.created_at || turns[lastIdx - 1].items[0]?.created_at || 0 : 0;
     existingEl.outerHTML = renderTurnHtml(turns[lastIdx], lastIdx, isRunningHere, prevTs);
+    const updatedEl = chatColumn.querySelector(`article.turn-block[data-turn-idx="${lastIdx}"]`);
+    if (updatedEl) {
+      for (const tb of updatedEl.querySelectorAll(".claude-thought-body[data-lazy-key], .tw-thought-body[data-lazy-key]")) {
+        const k = tb.getAttribute("data-lazy-key") || "";
+        const prev = k ? savedThoughtScroll.get(k) : null;
+        if (!prev || prev.nearBottom) {
+          tb.scrollTop = tb.scrollHeight;
+        } else {
+          tb.scrollTop = prev.top;
+        }
+      }
+    }
 
     if (stickToBottom) {
       scrollToChatBottom(false);
@@ -7831,7 +7873,7 @@
             if (msg.tokenText) extensionState.tokenText = msg.tokenText;
           }
           if (msg.conversationId === currentConvId) {
-            runningTools = [];
+            runningTools = runningTools.filter((rt) => rt.outOfBandSandbox);
             streamPreview = {
               round: msg.round || 1,
               phase: msg.phase || "streaming",
@@ -7851,8 +7893,18 @@
           }
           syncActiveRunAlias();
           if (msg.conversationId === currentConvId) {
-            streamPreview = null;
-            runningTools = msg.calls || [];
+            const incomingCalls = Array.isArray(msg.calls) ? msg.calls : [];
+            if (msg.outOfBandSandbox) {
+              // Out-of-band Build wsync calls run MID-TURN while streamPreview holds live Tasks & Thinking — NEVER wipe streamPreview!
+              const incomingIds = new Set(incomingCalls.map((c) => c.id));
+              runningTools = [
+                ...runningTools.filter((rt) => rt.outOfBandSandbox && !incomingIds.has(rt.id)),
+                ...incomingCalls.map((c) => ({ ...c, outOfBandSandbox: true })),
+              ];
+            } else {
+              streamPreview = null;
+              runningTools = incomingCalls;
+            }
             patchLiveTurnDom();
           }
           return;
@@ -7867,7 +7919,16 @@
             }
           }
           if (msg.conversationId === currentConvId) {
-            if (msg.message.role === "assistant") streamPreview = null;
+            if (msg.message.role === "assistant" && !msg.message.meta?.isProgressUpdate) {
+              streamPreview = null;
+            } else if (msg.message.role === "tool") {
+              const doneToolId = msg.message.meta?.id;
+              if (doneToolId) {
+                runningTools = runningTools.filter((rt) => rt.id !== doneToolId);
+              } else {
+                runningTools = [];
+              }
+            }
             if (!currentMessages.some((x) => x.id === msg.message.id)) {
               const optIdx =
                 msg.message.role === "user"

@@ -3529,11 +3529,31 @@
     return clickedAny;
   }
 
-  function parseDurationPhraseMs(minStr, secStr) {
-    const mins = minStr ? Number(minStr) || 0 : 0;
-    const secs = secStr ? Number(secStr) || 0 : 0;
-    const ms = Math.round((mins * 60 + secs) * 1000);
+  const APPS_DURATION_PHRASE_RE =
+    /^(?:(\d+)\s*h(?:ours?|rs?)?\s*)?(?:(\d+)\s*m(?:in(?:ute)?s?)?\s*)?(?:(\d+(?:\.\d+)?)\s*(?:s|sec|seconds?)?)?$/i;
+
+  function parseDurationPhraseMs(a, b, c) {
+    let hrs = 0;
+    let mins = 0;
+    let secs = 0;
+    if (arguments.length >= 3) {
+      hrs = a ? Number(a) || 0 : 0;
+      mins = b ? Number(b) || 0 : 0;
+      secs = c ? Number(c) || 0 : 0;
+    } else {
+      mins = a ? Number(a) || 0 : 0;
+      secs = b ? Number(b) || 0 : 0;
+    }
+    const ms = Math.round((hrs * 3600 + mins * 60 + secs) * 1000);
     return Number.isFinite(ms) && ms > 0 ? ms : 0;
+  }
+
+  function matchAppsDurationMs(rawStr) {
+    const s = String(rawStr || "").trim();
+    if (!s || !/\d/.test(s)) return 0;
+    const m = s.match(APPS_DURATION_PHRASE_RE);
+    if (!m || (!m[1] && !m[2] && !m[3])) return 0;
+    return parseDurationPhraseMs(m[1], m[2], m[3]);
   }
 
   function parseTurnDomMeta(turnEl) {
@@ -3552,27 +3572,24 @@
       if (!ranDurationMs) {
         const durEl = turnEl.querySelector(".turn-header .duration");
         if (durEl) {
-          const dm = (durEl.textContent || "")
-            .trim()
-            .match(/^(?:(\d+)\s*m(?:in(?:ute)?s?)?\s*)?(\d+(?:\.\d+)?)\s*(?:s|sec|seconds?)?$/i);
-          if (dm) ranDurationMs = parseDurationPhraseMs(dm[1], dm[2]);
+          ranDurationMs = matchAppsDurationMs(durEl.textContent || "");
         }
       }
       const rawTxt = (turnEl.textContent || "").replace(/\s+/g, " ").trim().slice(0, 800);
       if (!modelName || !ranDurationMs) {
         const ranM = rawTxt.match(
-          /(?:(Gemini\s+[\w.\s-]+?)\s*(?:•\s*)?)?Ran for\s+(?:(\d+)\s*m(?:in(?:ute)?s?)?\s*)?(\d+(?:\.\d+)?)\s*(?:s|sec|seconds?)\b/i
+          /(?:(Gemini\s+[\w.\s-]+?)\s*(?:•\s*)?)?Ran for\s+((?:\d+\s*h(?:ours?|rs?)?\s*)?(?:\d+\s*m(?:in(?:ute)?s?)?\s*)?(?:\d+(?:\.\d+)?\s*(?:s|sec|seconds?))?)\b/i
         );
         if (ranM) {
           if (!modelName && ranM[1]) modelName = cleanModelLabel(ranM[1]);
-          if (!ranDurationMs) ranDurationMs = parseDurationPhraseMs(ranM[2], ranM[3]);
+          if (!ranDurationMs && ranM[2]) ranDurationMs = matchAppsDurationMs(ranM[2]);
         }
       }
       const thM = rawTxt.match(
-        /(?:Thought|Worked)\s+for\s+(?:(\d+)\s*m(?:in(?:ute)?s?)?\s*)?(\d+(?:\.\d+)?)\s*(?:s|sec|seconds?)\b/i
+        /(?:Thought|Worked)\s+for\s+((?:\d+\s*h(?:ours?|rs?)?\s*)?(?:\d+\s*m(?:in(?:ute)?s?)?\s*)?(?:\d+(?:\.\d+)?\s*(?:s|sec|seconds?))?)\b/i
       );
-      if (thM && !thoughtDurationMs) {
-        thoughtDurationMs = parseDurationPhraseMs(thM[1], thM[2]);
+      if (thM && thM[1] && !thoughtDurationMs) {
+        thoughtDurationMs = matchAppsDurationMs(thM[1]);
       }
     }
     return { modelName, ranDurationMs, thoughtDurationMs, tokenCount, tokenText };
@@ -3710,11 +3727,9 @@
 
     const turnHeaderTxt = (turnEl.querySelector(".turn-header")?.textContent || "").replace(/\s+/g, " ").trim();
     const isHeaderStillRunning = /\bRunning\s+for\b/i.test(turnHeaderTxt);
+    const isAppsHeaderError = /\bRan\s+for\b[\s\S]*\berror\b/i.test(turnHeaderTxt);
     const rawDurTxt = (turnEl.querySelector(".turn-header .duration")?.textContent || "").trim();
-    const durMatch = rawDurTxt.match(
-      /^(?:(\d+)\s*m(?:in(?:ute)?s?)?\s*)?(\d+(?:\.\d+)?)\s*(?:s|sec|seconds?)?$/i
-    );
-    const parsedAppsDurMs = durMatch ? parseDurationPhraseMs(durMatch[1], durMatch[2]) : 0;
+    const parsedAppsDurMs = matchAppsDurationMs(rawDurTxt);
     const workingTrace = turnEl.querySelector(
       ".initial-working-trace:not(.animate-exit), [role='status'].initial-working-trace:not(.animate-exit), ms-thinking-mark.status-running, .loading-line-container:not(.animate-exit), .loading-text:not(.animate-exit), .thinking:not(.animate-exit), .running-spinner:not(.animate-exit)"
     );
@@ -3742,13 +3757,13 @@
       );
     });
     // IMPORTANT: AI Studio Build mounts ".turn-header .duration" with "Running for 4m 52s" (or "Ran for 0s") while STILL thinking/generating!
-    // Only treat duration as completed when strictly > 0ms AND header is NOT "Running for ..." AND neither active thinking/steps panel nor (on tail turn) composer Stop is active!
+    // Every finished or failed turn in AI Studio Build changes ".turn-header" to "Ran for <1h 2m | 18m | 45s>".
     const isAppsTurnNode =
       turnEl.classList?.contains("turn") || Boolean(turnEl.querySelector?.(".turn")) || Boolean(turnEl.querySelector?.(".turn-header"));
     const allAppsTurns = isAppsTurnNode && turnEl.querySelector?.(".turn-header") ? getModelTurnElements("apps") : [];
     const isTailAppsTurn = allAppsTurns.length === 0 || allAppsTurns[allAppsTurns.length - 1] === turnEl;
     const hasCompletedAppsDuration = Boolean(
-      parsedAppsDurMs > 0 &&
+      (parsedAppsDurMs > 0 || isAppsHeaderError) &&
         !isHeaderStillRunning &&
         !hasActiveThinkingPanel &&
         (!isTailAppsTurn || !hasStopControl("apps"))
@@ -3771,7 +3786,7 @@
       .trim();
 
     const META_HEADER_LINE_RE =
-      /^(?:Model\s*•?\s*\d{1,2}:\d{2}\s*(?:AM|PM)?|(?:Gemini\s+[\w.\s-]+?\s*(?:•\s*)?)?(?:Ran|Running)\s+for\s+(?:\d+\s*m(?:in(?:ute)?s?)?\s*)?\d+(?:\.\d+)?\s*(?:s|sec|seconds?)|(?:[a-z][a-z0-9_]{1,32}\s+)*(?:Thought|Worked)(?:\s+for\s+(?:\d+\s*m(?:in(?:ute)?s?)?\s*)?\d+(?:\.\d+)?\s*(?:s|sec|seconds?))?(?:\s+(?:chevron_\w+|expand_\w+|keyboard_arrow_\w+))?|(?:[a-z][a-z0-9_]{1,32}\s+)*Thinking(?:\.{0,3}|…)?(?:\s+(?:chevron_\w+|expand_\w+|keyboard_arrow_\w+))?)$/i;
+      /^(?:Model\s*•?\s*\d{1,2}:\d{2}\s*(?:AM|PM)?|(?:Gemini\s+[\w.\s-]+?\s*(?:•\s*)?)?(?:Ran|Running)\s+for\s+(?:\d+\s*h(?:ours?|rs?)?\s*)?(?:\d+\s*m(?:in(?:ute)?s?)?\s*)?(?:\d+(?:\.\d+)?\s*(?:s|sec|seconds?))?|(?:[a-z][a-z0-9_]{1,32}\s+)*(?:Thought|Worked)(?:\s+for\s+(?:\d+\s*h(?:ours?|rs?)?\s*)?(?:\d+\s*m(?:in(?:ute)?s?)?\s*)?(?:\d+(?:\.\d+)?\s*(?:s|sec|seconds?))?)?(?:\s+(?:chevron_\w+|expand_\w+|keyboard_arrow_\w+))?|(?:[a-z][a-z0-9_]{1,32}\s+)*Thinking(?:\.{0,3}|…)?(?:\s+(?:chevron_\w+|expand_\w+|keyboard_arrow_\w+))?)$/i;
 
     const lines = raw.split("\n");
     while (lines.length > 0) {
@@ -3783,11 +3798,11 @@
       // Also strip combined single-line Build header e.g. "Gemini Helium Ran for 15m 33s history Worked for 15m 33s keyboard_arrow_down"
       const strippedInline = firstTrim
         .replace(
-          /^(?:Gemini\s+[\w.\s-]+?\s*(?:•\s*)?)?(?:Ran|Running)\s+for\s+(?:\d+\s*m(?:in(?:ute)?s?)?\s*)?\d+(?:\.\d+)?\s*(?:s|sec|seconds?)\s*/i,
+          /^(?:Gemini\s+[\w.\s-]+?\s*(?:•\s*)?)?(?:Ran|Running)\s+for\s+(?:\d+\s*h(?:ours?|rs?)?\s*)?(?:\d+\s*m(?:in(?:ute)?s?)?\s*)?(?:\d+(?:\.\d+)?\s*(?:s|sec|seconds?))?(?:sports_esports)?\s*/i,
           ""
         )
         .replace(
-          /^(?:[a-z][a-z0-9_]{1,32}\s+)*(?:(?:Thought|Worked)(?:\s+for\s+(?:\d+\s*m(?:in(?:ute)?s?)?\s*)?\d+(?:\.\d+)?\s*(?:s|sec|seconds?))?|Thinking(?:\.{0,3}|…)?)(?:\s+(?:chevron_\w+|expand_\w+|keyboard_arrow_\w+))?\s*/i,
+          /^(?:[a-z][a-z0-9_]{1,32}\s+)*(?:(?:Thought|Worked)(?:\s+for\s+(?:\d+\s*h(?:ours?|rs?)?\s*)?(?:\d+\s*m(?:in(?:ute)?s?)?\s*)?(?:\d+(?:\.\d+)?\s*(?:s|sec|seconds?))?)?|Working\s+through\s+steps|Thinking(?:\.{0,3}|…)?)(?:\s+(?:chevron_\w+|expand_\w+|keyboard_arrow_\w+))?\s*/i,
           ""
         )
         .trim();
@@ -3810,15 +3825,26 @@
 
     const prose = lines.join("\n").trim();
     const hasOpenMcpCallInProse = /@@MCP-CALL@@/.test(prose);
+    const hasTerminalQuotaBannerInProse =
+      /\b(?:Quota\s+limits?\s+exceeded|Link\s+an\s+API\s+key\s+to\s+continue|reached\s+your\s+Google\s+AI\s+[\w\s]+limit)\b/i.test(
+        prose
+      );
     const isUnfinishedBuildTodoProse = Boolean(
       !hasCompletedAppsDuration &&
+        !isAppsHeaderError &&
+        !hasTerminalQuotaBannerInProse &&
         !hasOpenMcpCallInProse &&
         /(?:^|\n)\s*\d+\.\s+[^\n]+?(?:In progress|Not started)\s*(?=\n|$)/i.test(prose)
     );
 
     let isLiveRunningHeader = false;
     let isProvenTickingAppsRun = false;
-    if (isTailAppsTurn && (isHeaderStillRunning || hasActiveThinkingPanel || isUnfinishedBuildTodoProse)) {
+    if (
+      isTailAppsTurn &&
+      !isAppsHeaderError &&
+      !hasTerminalQuotaBannerInProse &&
+      (isHeaderStillRunning || hasActiveThinkingPanel || isUnfinishedBuildTodoProse)
+    ) {
       const runningSig = `${turnHeaderTxt}|${thought.length}|${prose.length}`;
       if (turnEl.__gbActivitySig === undefined) {
         turnEl.__gbActivitySig = runningSig;
@@ -3830,23 +3856,23 @@
         turnEl.__gbActivityTicks = (turnEl.__gbActivityTicks || 0) + 1;
       }
       const activeStop = Boolean(hasStopControl("apps"));
-      const recentlyMutated = Date.now() - (turnEl.__gbActivityTickAt || 0) < 45000;
+      // Under headless Xvfb, synchronous out-of-band wsync tools (adb / jadx / CI watch) can pause Angular's
+      // .duration DOM text updates for several minutes while "Running for ..." remains mounted.
+      const recentlyMutated = Date.now() - (turnEl.__gbActivityTickAt || 0) < 20 * 60 * 1000;
       isProvenTickingAppsRun = isHeaderStillRunning && (turnEl.__gbActivityTicks || 0) >= 1 && recentlyMutated;
       isLiveRunningHeader = isHeaderStillRunning && (activeStop || recentlyMutated);
     }
 
     const isLiveAppsAgentStep = Boolean(
       !hasCompletedAppsDuration &&
+        !isAppsHeaderError &&
+        !hasTerminalQuotaBannerInProse &&
         !hasOpenMcpCallInProse &&
         (isLiveRunningHeader ||
           (isUnfinishedBuildTodoProse &&
-            (Boolean(hasStopControl("apps")) || Date.now() - (turnEl.__gbActivityTickAt || 0) < 45000)))
+            (Boolean(hasStopControl("apps")) || Date.now() - (turnEl.__gbActivityTickAt || 0) < 20 * 60 * 1000)))
     );
 
-    // In hidden background tabs, Chromium pauses CSS :leave animations (.animate-exit), leaving stale loading traces in DOM.
-    // However, in AI Studio Build (Max mode), Build mounts an early status line or unfinished Todo checklist ("1. ... In progress")
-    // at minute 1 while continuing to execute 20-150 agent steps ("Running for 25m 27s" / "Working through steps").
-    // Keep stillThinking true while Build is actively ticking "Running for ..." or working an unfinished Todo checklist!
     const stillThinking = Boolean(
       !hasCompletedAppsDuration &&
         (isLiveAppsAgentStep ||
@@ -9745,9 +9771,20 @@
       return;
     }
 
-    // Safety guard: NEVER type "继续" into an already-generating page (prevents native "1 queued message: 继续"!)
-    if (!adoptInPlace && /^(?:继续|continue|resume)$/i.test(String(text || "").trim()) && isNativePageGenerating()) {
-      adoptInPlace = true;
+    // Safety guard: if an existing Build session is ALREADY actively generating in the background (e.g. Hub reconnected
+    // or lost activeRun state), auto-adopt the live turn in-place AND forward any non-resume user message as a live Steer
+    // instead of failing with "AI Studio is still generating the previous turn"!
+    let adoptedSteerPending = false;
+    const trimmedOutbound = String(text || "").trim();
+    const isMcpResultPayload = /@@MCP-RESULT@@/.test(trimmedOutbound);
+    if (!adoptInPlace && !isMcpResultPayload && isNativePageGenerating()) {
+      const curModeCheck = detectMode();
+      if (/^(?:继续|continue|resume)$/i.test(trimmedOutbound)) {
+        adoptInPlace = true;
+      } else if (curModeCheck === "apps" && isConcreteExistingStudioUrl("apps")) {
+        adoptInPlace = true;
+        adoptedSteerPending = true;
+      }
     }
 
     if (activeRun && activeRun.timer) {
@@ -9766,6 +9803,7 @@
       lastStreamText: "",
       lastThoughtText: "",
       lastPhase: adoptInPlace ? "streaming" : "thinking",
+      adoptedSteerPending,
       lastActiveAt: Date.now(),
       lastMutationAt: Date.now(),
       stableTicks: 0,
@@ -9801,18 +9839,23 @@
         await waitForConcreteHistoryHydration(preHydrateMode, expectedHasHistory);
         if (runState.cancelled) return;
       }
-      if (/^(?:继续|continue|resume)$/i.test(String(text || "").trim()) && isNativePageGenerating()) {
+      if (!isMcpResultPayload && isNativePageGenerating()) {
         const curMode = detectMode();
-        const curTurns = getModelTurnElements(curMode);
-        const priorTurns = curTurns.length > 0 ? curTurns.slice(0, -1) : [];
-        baselineTurns = new WeakSet(priorTurns);
-        baselineCount = priorTurns.length;
-        baselineUserCount = getUserTurnCount(curMode);
-        baselineLastUserEl = getLastUserTurnElement(curMode);
-        adoptInPlace = true;
-        runState.sawActivity = true;
-        runState.sawStopControl = true;
-        runState.userTurnAccepted = true;
+        if (/^(?:继续|continue|resume)$/i.test(trimmedOutbound) || (curMode === "apps" && isConcreteExistingStudioUrl("apps"))) {
+          const curTurns = getModelTurnElements(curMode);
+          const priorTurns = curTurns.length > 0 ? curTurns.slice(0, -1) : [];
+          baselineTurns = new WeakSet(priorTurns);
+          baselineCount = priorTurns.length;
+          baselineUserCount = getUserTurnCount(curMode);
+          baselineLastUserEl = getLastUserTurnElement(curMode);
+          if (!/^(?:继续|continue|resume)$/i.test(trimmedOutbound)) {
+            runState.adoptedSteerPending = true;
+          }
+          adoptInPlace = true;
+          runState.sawActivity = true;
+          runState.sawStopControl = true;
+          runState.userTurnAccepted = true;
+        }
       }
     }
 
@@ -10316,10 +10359,13 @@
 
       if (
         runState.sawActivity &&
-        (extracted.prose !== runState.lastStreamText ||
+        (runState.adoptedSteerPending ||
+          extracted.prose !== runState.lastStreamText ||
           effectiveThought !== runState.lastThoughtText ||
           phase !== runState.lastPhase)
       ) {
+        const sendAdoptedSteer = Boolean(runState.adoptedSteerPending);
+        runState.adoptedSteerPending = false;
         runState.lastStreamText = extracted.prose;
         runState.lastThoughtText = effectiveThought;
         runState.lastPhase = phase;
@@ -10333,6 +10379,7 @@
           tokenCount: tok.tokenCount,
           tokenText: tok.tokenText,
           url: location.href,
+          ...(sendAdoptedSteer ? { adoptedSteer: true } : {}),
         });
       }
       if (bridgeChatUi) {
@@ -10450,7 +10497,7 @@
         if (lateRpcErr && (lateRpcErr.status === 429 || lateRpcErr.status === 403)) {
           clearInterval(runState.timer);
           if (activeRun === runState) activeRun = null;
-          const errText = `AI Studio 接口返回错误 (${lateRpcErr.rpc} HTTP ${lateRpcErr.status})，未切换当前页面与模型。`;
+          const errText = `AI Studio API error (${lateRpcErr.rpc} HTTP ${lateRpcErr.status}); kept current session and model.`;
           showBridgeToast("⚠️ " + errText, "err");
           const errPayload = {
             type: "turn_error",
@@ -10527,13 +10574,15 @@
         return;
       }
 
-      if (elapsed > 20 * 60 * 1000) {
+      const maxTurnDurationMs = isStillGenerating ? 4 * 60 * 60 * 1000 : 20 * 60 * 1000;
+      if (elapsed > maxTurnDurationMs) {
         clearInterval(runState.timer);
         if (activeRun === runState) activeRun = null;
+        const mins = Math.round(maxTurnDurationMs / 60000);
         const errPayload = {
           type: "turn_error",
           requestId,
-          error: "Generation timed out after 20 minutes.",
+          error: `Generation timed out after ${mins} minutes.`,
         };
         rememberCompletedTurn(requestId, errPayload);
         updateFloatingBar();

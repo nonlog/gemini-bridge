@@ -1832,14 +1832,16 @@
         return;
       }
 
-      if (elapsed > 20 * 60 * 1000) {
+      const maxGeminiTurnMs = stopBtn ? 2 * 60 * 60 * 1000 : 20 * 60 * 1000;
+      if (elapsed > maxGeminiTurnMs) {
         clearInterval(runState.timer);
         if (activeRun === runState) activeRun = null;
+        const mins = Math.round(maxGeminiTurnMs / 60000);
         const errPayload = {
           type: "turn_error",
           provider: "gemini",
           requestId,
-          error: "Gemini Web generation timed out after 20 minutes.",
+          error: `Gemini Web generation timed out after ${mins} minutes.`,
         };
         rememberCompletedTurn(requestId, errPayload);
         updateFloatingBar();

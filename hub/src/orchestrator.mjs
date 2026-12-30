@@ -1750,20 +1750,34 @@ export class BridgeOrchestrator {
     return { steerNoticeText, steerFiles };
   }
 
-  recordSandboxActivity({ convId = "", server = "sandbox", tool = "sync", args = {}, ok = true, text = "", durationMs = 0 }) {
+  recordSandboxActivity({
+    convId = "",
+    server = "sandbox",
+    tool = "sync",
+    args = {},
+    ok = true,
+    text = "",
+    durationMs = 0,
+    callId: providedCallId = "",
+    skipRunningBroadcast = false,
+  }) {
     const targetConvId = this.resolveSandboxTargetConvId(convId);
     if (!targetConvId) return null;
     const run = this._getRun(targetConvId);
     if (run) {
       run.sandboxSteps = (run.sandboxSteps || 0) + 1;
+      run.lastStreamAt = Date.now();
     }
-    const callId = `sb-${crypto.randomBytes(4).toString("hex")}`;
-    this.broadcastToClients({
-      type: "tool_running",
-      conversationId: targetConvId,
-      round: run?.round || 1,
-      calls: [{ id: callId, server, tool, arguments: args }],
-    });
+    const callId = providedCallId || `sb-${crypto.randomBytes(4).toString("hex")}`;
+    if (!skipRunningBroadcast) {
+      this.broadcastToClients({
+        type: "tool_running",
+        conversationId: targetConvId,
+        round: run?.round || 1,
+        outOfBandSandbox: true,
+        calls: [{ id: callId, server, tool, arguments: args, outOfBandSandbox: true }],
+      });
+    }
     const toolMsg = this.db.addMessage(targetConvId, "tool", String(text || "").slice(0, 16000), {
       id: callId,
       server,
@@ -1849,6 +1863,18 @@ export class BridgeOrchestrator {
       }
     } catch (_) {}
 
+    const callId = `sb-${crypto.randomBytes(4).toString("hex")}`;
+    if (targetConvId) {
+      if (run) run.lastStreamAt = Date.now();
+      this.broadcastToClients({
+        type: "tool_running",
+        conversationId: targetConvId,
+        round: run?.round || 1,
+        outOfBandSandbox: true,
+        calls: [{ id: callId, server: srvName, tool: toolName, arguments: effectiveArgs, outOfBandSandbox: true }],
+      });
+    }
+
     try {
       let rtkOriginalArgs = null;
       let callArgs = effectiveArgs;
@@ -1891,6 +1917,8 @@ export class BridgeOrchestrator {
         ok: callOk,
         text: rawText,
         durationMs,
+        callId,
+        skipRunningBroadcast: true,
       });
       const steered = this.consumePendingSteersForSandbox(targetConvId);
       const outTextWithSteer = steered ? `${rawText}\n\n${steered.steerNoticeText}` : rawText;
@@ -1919,6 +1947,8 @@ export class BridgeOrchestrator {
         ok: false,
         text: errMsg,
         durationMs,
+        callId,
+        skipRunningBroadcast: true,
       });
       const steered = this.consumePendingSteersForSandbox(targetConvId);
       const errWithSteer = steered ? `${errMsg}\n\n${steered.steerNoticeText}` : errMsg;
@@ -2499,6 +2529,22 @@ export class BridgeOrchestrator {
       clearTimeout(pending.reconcileAckTimer);
       pending.reconcileAckTimer = null;
     }
+    if (msg.adoptedSteer && !pending.adoptedSteerEnqueued) {
+      pending.adoptedSteerEnqueued = true;
+      const steerRaw = String(pending.rawUserText || "").trim();
+      if (steerRaw && !/^(?:继续|continue|resume)$/i.test(steerRaw)) {
+        this.pendingSteers.push({
+          id: "steer-" + crypto.randomUUID(),
+          conversationId: pending.conversationId,
+          text: steerRaw,
+          attachments: [],
+          attachmentMetas: [],
+          createdAt: Date.now(),
+        });
+        this._saveRunCheckpoint();
+        this.broadcastQueueUpdate();
+      }
+    }
     const run = this._getRunByRequestId(msg.requestId) || this._getRun(pending.conversationId);
     if (run && run.requestId === msg.requestId) {
       run.lastStreamAt = Date.now();
@@ -2927,6 +2973,7 @@ export class BridgeOrchestrator {
         provider: effectiveProvider,
         targetTabId: targetTabId || null,
         promptText: safePrompt,
+        rawUserText: typeof options?.rawUserText === "string" ? options.rawUserText : "",
         attachments: validAtts,
         adoptInPlace,
         dispatched: false,
@@ -3011,6 +3058,7 @@ export class BridgeOrchestrator {
     conversationId,
     conv,
     promptText,
+    rawUserText = "",
     provider = "aistudio",
     targetTabId = null,
     attachments = [],
@@ -3030,7 +3078,7 @@ export class BridgeOrchestrator {
           provider,
           targetTabId,
           attsToSend,
-          { adoptInPlace: adoptRunningTurn }
+          { adoptInPlace: adoptRunningTurn, rawUserText }
         );
       } catch (dispatchErr) {
         const msg = dispatchErr instanceof Error ? dispatchErr.message : String(dispatchErr);
@@ -4285,6 +4333,7 @@ export class BridgeOrchestrator {
             conversationId,
             conv,
             promptText: outboundPrompt,
+            rawUserText: round === startingRound ? String(userText || "") : "",
             provider: convProvider,
             targetTabId: explicitTargetTabId,
             attachments: attsToSend,
