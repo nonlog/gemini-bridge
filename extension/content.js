@@ -1934,6 +1934,12 @@
         "ms-code-assistant-chat .input-container textarea",
         "ms-code-assistant-chat textarea",
         'ms-code-assistant-chat [role="textbox"][contenteditable]',
+        "ms-plan-approval-curtain textarea",
+        'ms-plan-approval-curtain [role="textbox"][contenteditable]',
+        "ms-input-curtain textarea",
+        'ms-input-curtain [role="textbox"][contenteditable]',
+        ".bottom-container textarea",
+        '.bottom-container [role="textbox"][contenteditable]',
         'ms-applet-generator-form ms-autocomplete-textarea [role="textbox"][contenteditable]',
         "ms-applet-generator-form .prompt-textarea[contenteditable]",
         'ms-applet-generator-form [role="textbox"][contenteditable]',
@@ -2230,7 +2236,12 @@
         if (/feedback|thumb|share|copy|voice|mic|attach|upload|add\s+file|mode/i.test(label)) continue;
         if (mode === "apps") {
           const nonIconText = getButtonLabelWithoutIcons(btn);
-          if (nonIconText && !/^(?:send|build|run|submit|发送|提交|↑)$/i.test(nonIconText)) continue;
+          if (
+            nonIconText &&
+            !/^(?:send|build|run|submit|revise(?:\s+plan)?|send\s+feedback|update\s+plan|发送|提交|↑)$/i.test(nonIconText)
+          ) {
+            continue;
+          }
         }
         return btn;
       }
@@ -3430,6 +3441,24 @@
       return serializeTableToMarkdown(el);
     }
 
+    if (tag === "DIV" && /\bmarkdown-alert\b/i.test(cls) && !/\bmarkdown-alert-(?:body|content|title)\b/i.test(cls)) {
+      const kindMatch =
+        (el.getAttribute("aria-label") || "").match(/^(note|tip|important|warning|caution)$/i) ||
+        cls.match(/\bmarkdown-alert-(note|tip|important|warning|caution)\b/i);
+      const alertKind = (kindMatch ? kindMatch[1] : "NOTE").toUpperCase();
+      const contentEl = el.querySelector(".markdown-alert-content") || el;
+      const alertBody = serializeDomToMarkdown(contentEl)
+        .replace(/\r\n/g, "\n")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim();
+      if (!alertBody) return "";
+      const qLines = alertBody
+        .split("\n")
+        .map((l) => (l.trim() ? `> ${l}` : ">"))
+        .join("\n");
+      return `\n\n> [!${alertKind}]\n${qLines}\n\n`;
+    }
+
     let inner = "";
     if (tag === "OL") {
       let itemIdx = 1;
@@ -3571,6 +3600,68 @@
       return stepItems.map((q, idx) => `${idx + 1}. **${q}**`).join("\n");
     }
     return "";
+  }
+
+  function getActivePlanApprovalCurtain() {
+    const el = document.querySelector(
+      "ms-plan-approval-curtain, ms-input-curtain[data-test-id='plan-approval-curtain']"
+    );
+    if (!el || !isVisible(el)) return null;
+    const hasActions = Boolean(
+      el.querySelector(
+        "button.approve-button, button.revise-button, button.reject-button, [data-test-id='plan-approval-content']"
+      )
+    );
+    return hasActions ? el : null;
+  }
+
+  function extractBuildPlanMarkdown(turnEl, allAppsTurns, isTailAppsTurn, isTurnGenerating) {
+    if (!turnEl) return "";
+    const planCurtain = isTailAppsTurn && !isTurnGenerating ? getActivePlanApprovalCurtain() : null;
+    const planIndicatorSel = ".pre-plan-collapse-inner, ms-chat-step[class*='plan'], [data-test-id*='plan-step']";
+    const planTurns = Array.isArray(allAppsTurns)
+      ? allAppsTurns.filter((t) => Boolean(t?.querySelector?.(planIndicatorSel)))
+      : [];
+    const isLatestPlanTurn =
+      !isTurnGenerating && planTurns.length > 0 && planTurns[planTurns.length - 1] === turnEl;
+
+    if (!planCurtain && !isLatestPlanTurn) return "";
+
+    let planBody =
+      document.querySelector(".markdown-viewer-container.ms-plan-comment-host .markdown-body") ||
+      document.querySelector(".ms-plan-comment-host .markdown-body") ||
+      document.querySelector("ms-plan-viewer .markdown-body");
+
+    if (!planBody && planCurtain) {
+      const openBtn = planCurtain.querySelector("button.open-plan-button, button[aria-label='Open plan']");
+      if (openBtn && !openBtn.__bridgePlanAutoOpened) {
+        openBtn.__bridgePlanAutoOpened = true;
+        try {
+          openBtn.click();
+        } catch (_) {}
+      }
+    }
+
+    let planMd = "";
+    if (planBody) {
+      const clone = planBody.cloneNode(true);
+      clone
+        .querySelectorAll("[data-mcp-bridge-mask], button, .plan-review-banner, style, script")
+        .forEach((n) => n.remove());
+      planMd = serializeDomToMarkdown(clone)
+        .replace(/\r\n/g, "\n")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim();
+    }
+
+    const blocks = [];
+    if (planMd) {
+      blocks.push(`:::build-plan-doc\n${planMd}\n:::build-plan-end`);
+    }
+    if (planCurtain) {
+      blocks.push(":::build-plan-approval");
+    }
+    return blocks.join("\n");
   }
 
   // Auto-expands collapsed Gemini 4 <ms-agent-activity-steps>, <ms-thought-chunk>, Build <ms-expandable-turn>, and generic "Thinking… / Worked for Xs" accordions once so Angular mounts thought body
@@ -3911,6 +4002,13 @@
       if (!firstQLine || !prose.includes(firstQLine)) {
         prose = prose ? `${prose}\n\n${askQuestionsMd}` : askQuestionsMd;
       }
+    }
+    const isTurnGeneratingForPlan = Boolean(
+      isHeaderStillRunning || hasActiveThinkingPanel || (isTailAppsTurn && hasStopControl("apps"))
+    );
+    const planBlockMd = extractBuildPlanMarkdown(turnEl, allAppsTurns, isTailAppsTurn, isTurnGeneratingForPlan);
+    if (planBlockMd && !prose.includes(":::build-plan-doc") && !prose.includes(":::build-plan-approval")) {
+      prose = prose ? `${prose}\n\n${planBlockMd}` : planBlockMd;
     }
     const hasOpenMcpCallInProse = /@@MCP-CALL@@/.test(prose);
     const hasTerminalQuotaBannerInProse =
@@ -6733,7 +6831,7 @@
       const line = lines[i];
       const trimmed = line.trim();
 
-      if (!trimmed) {
+      if (!trimmed || /^:::build-plan-(?:doc|end|approval)$/.test(trimmed)) {
         i++;
         continue;
       }
@@ -9713,34 +9811,35 @@
     const tok = detectTokenUsage();
     const acct = detectAccountProfile();
 
-    return {
-      ok: true,
-      provider: "aistudio",
-      url: location.href,
-      title: document.title || "AI Studio",
-      accountPrefix: getAccountPrefix(),
-      accountEmail: acct.accountEmail,
-      accountName: acct.accountName,
-      accountAvatar: acct.accountAvatar,
-      accountTier: acct.accountTier,
-      mode,
-      model,
-      availableModels: mode === "chat" ? cachedChatModels : cachedAppsModels,
-      subMode,
-      availableSubModes: getAvailableSubModes(mode),
-      nativeTools: detectNativeTools(mode),
-      temporaryChat: detectTemporaryChat(mode),
-      legacyMcpDetected: detectLegacyMcpConflict(),
-      tokenCount: tok.tokenCount,
-      tokenText: tok.tokenText,
-      turnCount: turns.length,
-      userTurnCount,
-      hydrating,
-      directIntercept,
-      ready: Boolean(input && !hydrating),
-      busy: Boolean(activeRun || isNativePageGenerating(mode)),
-      navNonce: window.__bridgeNavNonce || "",
-    };
+      const hasPlanCurtain = mode === "apps" && Boolean(getActivePlanApprovalCurtain());
+      return {
+        ok: true,
+        provider: "aistudio",
+        url: location.href,
+        title: document.title || "AI Studio",
+        accountPrefix: getAccountPrefix(),
+        accountEmail: acct.accountEmail,
+        accountName: acct.accountName,
+        accountAvatar: acct.accountAvatar,
+        accountTier: acct.accountTier,
+        mode,
+        model,
+        availableModels: mode === "chat" ? cachedChatModels : cachedAppsModels,
+        subMode,
+        availableSubModes: getAvailableSubModes(mode),
+        nativeTools: detectNativeTools(mode),
+        temporaryChat: detectTemporaryChat(mode),
+        legacyMcpDetected: detectLegacyMcpConflict(),
+        tokenCount: tok.tokenCount,
+        tokenText: tok.tokenText,
+        turnCount: turns.length,
+        userTurnCount,
+        hydrating,
+        directIntercept,
+        ready: Boolean((input || hasPlanCurtain) && !hydrating),
+        busy: Boolean(activeRun || isNativePageGenerating(mode)),
+        navNonce: window.__bridgeNavNonce || "",
+      };
   }
 
   function pushStatusToBackground() {
@@ -9968,8 +10067,9 @@
         await waitForConcreteHistoryHydration(initialMode, expectedHasHistory);
         if (runState.cancelled) return;
       }
-      const input = findComposerInput(initialMode);
-      if (!input) {
+      let input = findComposerInput(initialMode);
+      const initialPlanCurtain = initialMode === "apps" ? getActivePlanApprovalCurtain() : null;
+      if (!input && !initialPlanCurtain) {
         if (activeRun === runState) activeRun = null;
         const errPayload = {
           type: "turn_error",
@@ -10043,18 +10143,12 @@
           baselineLastModelProse = String(extractModelTurn(curTurns[curTurns.length - 1], true).prose || "").trim();
         }
       };
+      let earlyPlanRejectCompleted = false;
       try {
-        if (Array.isArray(attachments) && attachments.length > 0) {
-          await attachFilesInMainWorld(attachments);
-        }
         const dismissAppsPromoDialogIfAny = async () => {
-          const askCurtainClose = document.querySelector(
-            "ms-ask-question-curtain button.close-button, ms-ask-question-curtain button[aria-label='Close'], ms-input-curtain button.close-button"
-          );
-          if (askCurtainClose && isVisible(askCurtainClose)) {
-            askCurtainClose.click();
-            await sleep(160);
-          }
+          // NOTE: Never click ms-ask-question-curtain button.close-button here!
+          // Clicking close-button on ms-ask-question-curtain immediately triggers a "Dismissed without answering"
+          // turn in AI Studio Build, discarding the user's actual composer answers.
           const tosEl = document.querySelector(".cdk-overlay-container .tos-dialog-content");
           if (tosEl && isVisible(tosEl)) {
             const dlgBtns = Array.from(document.querySelectorAll(".cdk-overlay-container button")).filter(isVisible);
@@ -10071,133 +10165,206 @@
           }
         };
 
-        const attemptSubmitOnce = async (targetInput) => {
-          const curMode = detectMode();
-          if (isNativePageGenerating(curMode)) {
-            return false;
-          }
-          if (curMode === "apps") {
-            await dismissAppsPromoDialogIfAny();
-          }
-          const liveBox = findComposerInput(curMode) || targetInput;
-          setComposerText(liveBox, text, { preserveFocus: isolatedInputActive });
-          await sleep(180);
-          if (isNativePageGenerating(curMode)) {
-            setComposerText(liveBox, savedUserDraft, { preserveFocus: isolatedInputActive });
-            return false;
-          }
+        const planCurtainNow = initialMode === "apps" ? getActivePlanApprovalCurtain() : null;
+        const trimmedOutbound = String(text || "").trim();
+        const hasOutboundAttachments = Array.isArray(attachments) && attachments.length > 0;
+        const PLAN_APPROVE_RE =
+          /^(?:\[PLAN_ACTION:PROCEED\]|proceed|approve(?:\s+plan)?|lgtm|ship\s+it|确认(?:方案|执行|实施)?|同意(?:方案)?|通过|开始(?:实施|执行)|按(?:此|该)?方案(?:执行|实施))[\s.!。！]*$/i;
+        const PLAN_REJECT_RE =
+          /^(?:\[PLAN_ACTION:REJECT\]|reject(?:\s+plan)?|拒绝(?:方案)?|放弃(?:方案)?)[\s.!。！]*$/i;
 
-          let clicked = false;
-          const maxSendWaitMs = Array.isArray(attachments) && attachments.length > 0 ? 15000 : 3200;
-          const submitStart = Date.now();
-          while (Date.now() - submitStart < maxSendWaitMs) {
-            if (isNativePageGenerating(curMode)) {
-              setComposerText(liveBox, savedUserDraft, { preserveFocus: isolatedInputActive });
-              return false;
+        if (planCurtainNow && !hasOutboundAttachments && (PLAN_APPROVE_RE.test(trimmedOutbound) || PLAN_REJECT_RE.test(trimmedOutbound))) {
+          const isRejectAction = PLAN_REJECT_RE.test(trimmedOutbound);
+          const actionBtn = isRejectAction
+            ? planCurtainNow.querySelector("button.reject-button")
+            : planCurtainNow.querySelector("button.approve-button");
+          if (actionBtn && isButtonEnabled(actionBtn)) {
+            actionBtn.click();
+            runState.curtainActionSubmitted = true;
+            runState.userTurnAccepted = true;
+            const waitWindowMs = isRejectAction ? 2200 : 3600;
+            const waitStart = Date.now();
+            while (Date.now() - waitStart < waitWindowMs) {
+              const rpcErr = consumeRecentRpcError(runOpenedAt - 200);
+              if (rpcErr && (rpcErr.status === 429 || rpcErr.status === 403)) {
+                abortRpcErr = rpcErr;
+                break;
+              }
+              if (hasStopControl("apps")) {
+                runState.sawStopControl = true;
+                break;
+              }
+              if (
+                getModelTurnElements("apps").length > baselineCount ||
+                (!isRejectAction && (!getActivePlanApprovalCurtain() || getUserTurnCount("apps") > baselineUserCount))
+              ) {
+                break;
+              }
+              await sleep(120);
             }
-            const btn = findSendButton(curMode);
-            if (btn && isButtonEnabled(btn)) {
-              btn.click();
-              clicked = true;
-              break;
+            if (
+              isRejectAction &&
+              !abortRpcErr &&
+              !hasStopControl("apps") &&
+              !isNativePageGenerating("apps") &&
+              getModelTurnElements("apps").length <= baselineCount &&
+              !getActivePlanApprovalCurtain()
+            ) {
+              earlyPlanRejectCompleted = true;
             }
-            if (btn && !isButtonEnabled(btn)) {
-              const disabledReason = getSendButtonDisabledReason(btn);
-              if (isQuotaDisabledReason(disabledReason)) {
-                abortQuotaReason = disabledReason;
-                return false;
+          } else {
+            abortBusyUnsent = true;
+          }
+        } else {
+          if (planCurtainNow) {
+            const reviseBtn = planCurtainNow.querySelector("button.revise-button");
+            if (reviseBtn && isButtonEnabled(reviseBtn)) {
+              reviseBtn.click();
+              const revWaitStart = Date.now();
+              while (Date.now() - revWaitStart < 3200) {
+                const mountedInp = findComposerInput("apps");
+                if (mountedInp) {
+                  input = mountedInp;
+                  break;
+                }
+                await sleep(80);
               }
             }
-            await sleep(140);
           }
-          if (!clicked) {
+
+          if (hasOutboundAttachments) {
+            await attachFilesInMainWorld(attachments);
+          }
+
+          const attemptSubmitOnce = async (targetInput) => {
+            const curMode = detectMode();
+            if (isNativePageGenerating(curMode)) {
+              return false;
+            }
+            if (curMode === "apps") {
+              await dismissAppsPromoDialogIfAny();
+            }
+            const liveBox = findComposerInput(curMode) || targetInput;
+            if (!liveBox) return false;
+            setComposerText(liveBox, text, { preserveFocus: isolatedInputActive });
+            await sleep(180);
             if (isNativePageGenerating(curMode)) {
               setComposerText(liveBox, savedUserDraft, { preserveFocus: isolatedInputActive });
               return false;
             }
-            triggerKeyboardSubmit(liveBox, curMode);
-          }
-          return true;
-        };
 
-        let didActuallySubmit = await attemptSubmitOnce(input);
-        if (!didActuallySubmit && !abortQuotaReason && !runState.cancelled) {
-          const settledIdle = await waitUntilIdleBeforeSend(5000);
-          if (settledIdle && !runState.cancelled) {
-            const retryBox = findComposerInput(detectMode()) || input;
-            didActuallySubmit = await attemptSubmitOnce(retryBox);
-          }
-        }
-        if (!didActuallySubmit && !abortQuotaReason) {
-          abortBusyUnsent = true;
-        }
-
-        const confirmWindowMs = startedOnAppsLanding ? 15000 : 2800;
-        const maxRetries = startedOnAppsLanding ? 2 : 3;
-        for (let retryIdx = 0; !abortQuotaReason && !abortBusyUnsent && retryIdx < maxRetries; retryIdx++) {
-          const confirmStart = Date.now();
-          let confirmed = false;
-          while (Date.now() - confirmStart < confirmWindowMs) {
-            const rpcErr = consumeRecentRpcError(runOpenedAt - 200);
-            if (rpcErr && (rpcErr.status === 429 || rpcErr.status === 403)) {
-              abortRpcErr = rpcErr;
-              break;
+            let clicked = false;
+            const maxSendWaitMs = hasOutboundAttachments ? 15000 : 3200;
+            const submitStart = Date.now();
+            while (Date.now() - submitStart < maxSendWaitMs) {
+              if (isNativePageGenerating(curMode)) {
+                setComposerText(liveBox, savedUserDraft, { preserveFocus: isolatedInputActive });
+                return false;
+              }
+              const btn = findSendButton(curMode);
+              if (btn && isButtonEnabled(btn)) {
+                btn.click();
+                clicked = true;
+                break;
+              }
+              if (btn && !isButtonEnabled(btn)) {
+                const disabledReason = getSendButtonDisabledReason(btn);
+                if (isQuotaDisabledReason(disabledReason)) {
+                  abortQuotaReason = disabledReason;
+                  return false;
+                }
+              }
+              await sleep(140);
             }
-            if (startedOnAppsLanding ? APPS_CONCRETE_RE.test(location.pathname) : location.pathname !== startPathname) {
-              confirmed = true;
-              runState.userTurnAccepted = true;
+            if (!clicked) {
+              if (isNativePageGenerating(curMode)) {
+                setComposerText(liveBox, savedUserDraft, { preserveFocus: isolatedInputActive });
+                return false;
+              }
+              triggerKeyboardSubmit(liveBox, curMode);
+            }
+            return true;
+          };
+
+          let didActuallySubmit = await attemptSubmitOnce(input);
+          if (!didActuallySubmit && !abortQuotaReason && !runState.cancelled) {
+            const settledIdle = await waitUntilIdleBeforeSend(5000);
+            if (settledIdle && !runState.cancelled) {
+              const retryBox = findComposerInput(detectMode()) || input;
+              didActuallySubmit = await attemptSubmitOnce(retryBox);
+            }
+          }
+          if (!didActuallySubmit && !abortQuotaReason) {
+            abortBusyUnsent = true;
+          }
+
+          const confirmWindowMs = startedOnAppsLanding ? 15000 : 2800;
+          const maxRetries = startedOnAppsLanding ? 2 : 3;
+          for (let retryIdx = 0; !abortQuotaReason && !abortBusyUnsent && retryIdx < maxRetries; retryIdx++) {
+            const confirmStart = Date.now();
+            let confirmed = false;
+            while (Date.now() - confirmStart < confirmWindowMs) {
+              const rpcErr = consumeRecentRpcError(runOpenedAt - 200);
+              if (rpcErr && (rpcErr.status === 429 || rpcErr.status === 403)) {
+                abortRpcErr = rpcErr;
+                break;
+              }
+              if (startedOnAppsLanding ? APPS_CONCRETE_RE.test(location.pathname) : location.pathname !== startPathname) {
+                confirmed = true;
+                runState.userTurnAccepted = true;
+                break;
+              }
+              const curMode = detectMode();
+              if (didActuallySubmit && hasStopControl(curMode)) {
+                confirmed = true;
+                runState.userTurnAccepted = true;
+                runState.sawStopControl = true;
+                break;
+              }
+              if (startedOnAppsLanding && getModelTurnElements(curMode).length > baselineCount) {
+                confirmed = true;
+                runState.userTurnAccepted = true;
+                break;
+              }
+              if (
+                !startedOnAppsLanding &&
+                doesDomUserTurnMatchOutbound(curMode, text, baselineLastUserEl, baselineCount, baselineUserCount)
+              ) {
+                confirmed = true;
+                runState.userTurnAccepted = true;
+                break;
+              }
+              await sleep(160);
+            }
+            if (
+              abortRpcErr ||
+              abortQuotaReason ||
+              confirmed ||
+              runState.cancelled ||
+              (startedOnAppsLanding ? APPS_CONCRETE_RE.test(location.pathname) : location.pathname !== startPathname)
+            ) {
               break;
             }
             const curMode = detectMode();
-            if (didActuallySubmit && hasStopControl(curMode)) {
-              confirmed = true;
-              runState.userTurnAccepted = true;
-              runState.sawStopControl = true;
-              break;
-            }
-            if (startedOnAppsLanding && getModelTurnElements(curMode).length > baselineCount) {
-              confirmed = true;
-              runState.userTurnAccepted = true;
-              break;
-            }
             if (
               !startedOnAppsLanding &&
-              doesDomUserTurnMatchOutbound(curMode, text, baselineLastUserEl, baselineCount, baselineUserCount)
+              !hasStopControl(curMode) &&
+              !doesDomUserTurnMatchOutbound(curMode, text, baselineLastUserEl, baselineCount, baselineUserCount) &&
+              (getModelTurnElements(curMode).length > baselineCount || getUserTurnCount(curMode) > baselineUserCount)
             ) {
-              confirmed = true;
-              runState.userTurnAccepted = true;
+              // Angular finished hydrating historical turns while we were submitting and wiped the pre-hydration composer!
+              absorbLateHydratedHistoryInSubmit(curMode);
+            }
+            const retryInput = findComposerInput(curMode);
+            if (retryInput && !isNativePageGenerating(curMode)) {
+              if (!isolatedInputActive) {
+                retryInput.focus();
+              }
+              await sleep(160);
+              didActuallySubmit = (await attemptSubmitOnce(retryInput)) || didActuallySubmit;
+            } else {
               break;
             }
-            await sleep(160);
-          }
-          if (
-            abortRpcErr ||
-            abortQuotaReason ||
-            confirmed ||
-            runState.cancelled ||
-            (startedOnAppsLanding ? APPS_CONCRETE_RE.test(location.pathname) : location.pathname !== startPathname)
-          ) {
-            break;
-          }
-          const curMode = detectMode();
-          if (
-            !startedOnAppsLanding &&
-            !hasStopControl(curMode) &&
-            !doesDomUserTurnMatchOutbound(curMode, text, baselineLastUserEl, baselineCount, baselineUserCount) &&
-            (getModelTurnElements(curMode).length > baselineCount || getUserTurnCount(curMode) > baselineUserCount)
-          ) {
-            // Angular finished hydrating historical turns while we were submitting and wiped the pre-hydration composer!
-            absorbLateHydratedHistoryInSubmit(curMode);
-          }
-          const retryInput = findComposerInput(curMode);
-          if (retryInput && !isNativePageGenerating(curMode)) {
-            if (!isolatedInputActive) {
-              retryInput.focus();
-            }
-            await sleep(160);
-            didActuallySubmit = (await attemptSubmitOnce(retryInput)) || didActuallySubmit;
-          } else {
-            break;
           }
         }
       } finally {
@@ -10280,6 +10447,25 @@
         return;
       }
       setOptimisticNativeUserDraft("");
+      if (earlyPlanRejectCompleted) {
+        if (activeRun === runState) activeRun = null;
+        const tok = detectTokenUsage();
+        const donePayload = {
+          type: "turn_complete",
+          requestId,
+          fullText: "Plan rejected. Describe how you would like to proceed.",
+          thoughtText: "",
+          model: detectCurrentModel("apps"),
+          tokenCount: tok.tokenCount,
+          tokenText: tok.tokenText,
+          url: location.href,
+        };
+        rememberCompletedTurn(requestId, donePayload);
+        updateFloatingBar();
+        chrome.runtime.sendMessage(donePayload);
+        pushStatusToBackground();
+        return;
+      }
     }
 
     runState.startedAt = Date.now();
@@ -10318,7 +10504,7 @@
           : null;
 
       const verifiedUserBubbleNow =
-        adoptInPlace || startedOnAppsLanding
+        adoptInPlace || startedOnAppsLanding || runState.curtainActionSubmitted
           ? true
           : doesDomUserTurnMatchOutbound(mode, text, baselineLastUserEl, baselineCount, baselineUserCount);
       if (!runState.userTurnAccepted && verifiedUserBubbleNow) {
@@ -10388,6 +10574,7 @@
       if (
         !runState.sawActivity &&
         !runState.userTurnAccepted &&
+        !runState.curtainActionSubmitted &&
         !isProgrammaticSubmit &&
         elapsed >= 8000 &&
         (runState.midWaitRetries || 0) < 2 &&

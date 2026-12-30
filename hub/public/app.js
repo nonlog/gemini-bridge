@@ -130,8 +130,9 @@
   const lazyBodyRenderers = new Map();
   const copyPayloadMap = new Map();
   let copyPayloadSeq = 0;
+  const planNoteDrafts = new Map();
   function normalizeCopyableBuildTodos(raw) {
-    const str = String(raw ?? "");
+    const str = String(raw ?? "").replace(/^\s*:::build-plan-(?:doc|end|approval)\s*$/gm, "").replace(/\n{3,}/g, "\n\n").trim();
     if (!/(?:In progress|Not started|Done|Completed|Cancelled|Canceled|Skipped|Failed|Blocked)/.test(str)) {
       return str;
     }
@@ -1794,16 +1795,91 @@
     `;
   }
 
-  function renderMarkdown(rawText) {
+  const BUILD_PLAN_HEAD_ICON_SVG = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.35 1.9A1.35 1.35 0 0 1 4.7 0.55h4.75L13.1 4.2v9.9a1.35 1.35 0 0 1-1.35 1.35h-7.05A1.35 1.35 0 0 1 3.35 14.1V1.9z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M9.35 0.7v3.6h3.6M5.45 7.1h5.6M5.45 9.65h5.6M5.45 12.2h3.6" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+
+  const MD_CALLOUT_ICONS = {
+    note: `<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M8 7.2v3.9M8 4.85h.01" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`,
+    tip: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8a4.35 4.35 0 0 0-2.6 7.84c.42.32.68.81.68 1.34v.47h3.84v-.47c0-.53.26-1.02.68-1.34A4.35 4.35 0 0 0 8 1.8z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/><path d="M6.4 13.45h3.2" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg>`,
+    important: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.85 14.15 8 8 14.15 1.85 8 8 1.85z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/><path d="M8 5.1v3.4M8 10.85h.01" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`,
+    warning: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.1 14.2 13.3H1.8L8 2.1z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/><path d="M8 6.2v3.3M8 11.55h.01" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`,
+    caution: `<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M8 4.8v3.7M8 10.95h.01" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`,
+  };
+
+  const MD_CALLOUT_LABELS = {
+    note: "Note",
+    tip: "Tip",
+    important: "Important",
+    warning: "Warning",
+    caution: "Caution",
+  };
+
+  function renderBuildPlanCardHtml(planBodyHtml, rawPlanMd, hasApproval) {
+    const seed = String(rawPlanMd || "approval")
+      .replace(/^#+\s*/m, "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 56);
+    const planKey = `plan:${seed || "active"}`;
+    const isOpen = uiExpandState.has(planKey) ? Boolean(uiExpandState.get(planKey)) : true;
+    const collapsedCls = isOpen ? "" : "collapsed";
+    const savedNote = planNoteDrafts.get(planKey) || "";
+    const copyBtnHtml = rawPlanMd
+      ? `<button type="button" class="copy-chip-btn build-plan-copy-btn" data-copy-id="${registerCopyPayload(rawPlanMd)}">Copy plan</button>`
+      : "";
+
+    const approvalFootHtml = hasApproval
+      ? `
+        <div class="build-plan-foot" data-plan-approval-foot="1">
+          <div class="build-plan-foot-hint">Approve to start implementation, or enter feedback to revise the plan.</div>
+          <div class="build-plan-foot-controls">
+            <input
+              type="text"
+              class="build-plan-note"
+              data-plan-note="${escapeHtml(planKey)}"
+              value="${escapeHtml(savedNote)}"
+              placeholder="Add revision notes or questions (optional)…"
+            />
+            <div class="build-plan-actions">
+              <button type="button" class="build-plan-btn is-reject" data-plan-action="reject" data-plan-key="${escapeHtml(planKey)}">Reject</button>
+              <button type="button" class="build-plan-btn is-revise ${savedNote.trim() ? "has-note" : ""}" data-plan-action="revise" data-plan-key="${escapeHtml(planKey)}">Revise plan</button>
+              <button type="button" class="build-plan-btn is-proceed" data-plan-action="proceed" data-plan-key="${escapeHtml(planKey)}">Proceed</button>
+            </div>
+          </div>
+        </div>
+      `
+      : "";
+
+    return `
+      <div class="build-plan-card ${collapsedCls}" data-role="claude.plan-card" data-expand-key="${escapeHtml(planKey)}">
+        <div class="build-plan-head">
+          <button type="button" class="build-plan-head-toggle" data-toggle-expand="${escapeHtml(planKey)}">
+            <span class="build-plan-cat">${BUILD_PLAN_HEAD_ICON_SVG}</span>
+            <span class="build-plan-heading">Implementation plan</span>
+            ${hasApproval ? `<span class="build-plan-status-pill">Ready for review</span>` : ""}
+            <span class="build-plan-chevron">${CHEVRON_SVG}</span>
+          </button>
+          ${copyBtnHtml}
+        </div>
+        ${planBodyHtml ? `<div class="build-plan-body prose">${planBodyHtml}</div>` : ""}
+        ${approvalFootHtml}
+      </div>
+    `;
+  }
+
+  function renderMarkdown(rawText, sharedCodeStore = null) {
     const cleaned = stripMcpCallFences(rawText).replace(/\r\n/g, "\n");
     if (!cleaned) return "";
 
-    const codeBlocks = [];
+    const store = sharedCodeStore || { html: [], raw: [] };
+    const restoreRawCodeFences = (str) =>
+      String(str || "").replace(/@@CODEBLOCK_(\d+)@@/g, (_, n) => store.raw[Number(n)] || "");
+
     const withPlaceholders = cleaned.replace(/```([a-zA-Z0-9_+.-]*)\n?([\s\S]*?)```/g, (_, lang, code) => {
       const cleanCode = code.replace(/\n$/, "");
       const label = escapeHtml(lang || "code");
       const html = `<div class="studio-code-card"><div class="studio-code-head"><span>${label}</span><button type="button" class="copy-chip-btn" data-copy-code="1">Copy</button></div><pre><code>${escapeHtml(cleanCode)}</code></pre></div>`;
-      const idx = codeBlocks.push(html) - 1;
+      const idx = store.html.push(html) - 1;
+      store.raw[idx] = `\`\`\`${lang || ""}\n${cleanCode}\n\`\`\``;
       return `\n@@CODEBLOCK_${idx}@@\n`;
     });
 
@@ -1820,9 +1896,46 @@
         continue;
       }
 
+      if (trimmed === ":::build-plan-doc") {
+        i++;
+        const planInnerLines = [];
+        while (i < lines.length && lines[i].trim() !== ":::build-plan-end") {
+          planInnerLines.push(lines[i]);
+          i++;
+        }
+        if (i < lines.length && lines[i].trim() === ":::build-plan-end") {
+          i++;
+        }
+        let scanAfter = i;
+        while (scanAfter < lines.length && lines[scanAfter].trim() === "") {
+          scanAfter++;
+        }
+        let hasApproval = false;
+        if (scanAfter < lines.length && lines[scanAfter].trim() === ":::build-plan-approval") {
+          hasApproval = true;
+          i = scanAfter + 1;
+        }
+        const planInnerJoined = planInnerLines.join("\n").trim();
+        const planBodyHtml = planInnerJoined ? renderMarkdown(planInnerJoined, store) : "";
+        const rawPlanMd = restoreRawCodeFences(planInnerJoined);
+        out.push(renderBuildPlanCardHtml(planBodyHtml, rawPlanMd, hasApproval));
+        continue;
+      }
+
+      if (trimmed === ":::build-plan-approval") {
+        i++;
+        out.push(renderBuildPlanCardHtml("", "", true));
+        continue;
+      }
+
+      if (trimmed === ":::build-plan-end") {
+        i++;
+        continue;
+      }
+
       const cbMatch = trimmed.match(/^@@CODEBLOCK_(\d+)@@$/);
       if (cbMatch) {
-        out.push(codeBlocks[Number(cbMatch[1])] || "");
+        out.push(store.html[Number(cbMatch[1])] || "");
         i++;
         continue;
       }
@@ -1869,11 +1982,24 @@
       }
 
       if (trimmed.startsWith(">")) {
-        const qLines = [];
+        const rawQLines = [];
         while (i < lines.length && lines[i].trim().startsWith(">")) {
-          qLines.push(formatInlineMarkdown(escapeHtml(lines[i].trim().replace(/^>\s?/, ""))));
+          rawQLines.push(lines[i].trim().replace(/^>\s?/, ""));
           i++;
         }
+        const alertMatch = (rawQLines[0] || "").trim().match(/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]$/i);
+        if (alertMatch) {
+          const kind = alertMatch[1].toLowerCase();
+          const bodyJoined = rawQLines.slice(1).join("\n").trim();
+          const bodyHtml = bodyJoined ? renderMarkdown(bodyJoined, store) : "";
+          out.push(
+            `<div class="md-callout is-${kind}" role="note"><div class="md-callout-head">${
+              MD_CALLOUT_ICONS[kind] || MD_CALLOUT_ICONS.note
+            }<span>${MD_CALLOUT_LABELS[kind] || "Note"}</span></div><div class="md-callout-body">${bodyHtml}</div></div>`
+          );
+          continue;
+        }
+        const qLines = rawQLines.map((ql) => formatInlineMarkdown(escapeHtml(ql)));
         out.push(`<blockquote>${qLines.join("<br />")}</blockquote>`);
         continue;
       }
@@ -1974,6 +2100,7 @@
         i < lines.length &&
         lines[i].trim() !== "" &&
         !/^@@CODEBLOCK_\d+@@$/.test(lines[i].trim()) &&
+        !/^:::build-plan-(?:doc|end|approval)$/.test(lines[i].trim()) &&
         !/^(#{1,4})\s+/.test(lines[i]) &&
         !/^\s*[-*+]\s+/.test(lines[i]) &&
         !/^\s*\d+\.\s+/.test(lines[i]) &&
@@ -5190,6 +5317,34 @@
       return;
     }
 
+    const planActionBtn = target.closest("[data-plan-action]");
+    if (planActionBtn) {
+      const action = planActionBtn.getAttribute("data-plan-action") || "";
+      const planKey = planActionBtn.getAttribute("data-plan-key") || "";
+      const cardEl = planActionBtn.closest(".build-plan-card");
+      const noteEl = cardEl?.querySelector(".build-plan-note");
+      const noteTxt = String(noteEl ? noteEl.value : planNoteDrafts.get(planKey) || "").trim();
+      if (action === "proceed") {
+        setPromptText("Proceed");
+        sendCurrentPrompt();
+      } else if (action === "reject") {
+        setPromptText("Reject plan");
+        sendCurrentPrompt();
+      } else if (action === "revise") {
+        if (noteTxt) {
+          planNoteDrafts.set(planKey, "");
+          if (noteEl) noteEl.value = "";
+          setPromptText(noteTxt);
+          sendCurrentPrompt();
+        } else if (noteEl) {
+          noteEl.focus();
+        } else {
+          promptInput?.focus();
+        }
+      }
+      return;
+    }
+
     const copyBtn = target.closest("[data-copy-id], [data-copy-code], [data-copy-encoded]");
     if (copyBtn) {
       let raw = "";
@@ -5216,6 +5371,46 @@
           }, 1300);
         }
       });
+    }
+  });
+
+  chatColumn.addEventListener("input", (e) => {
+    const target = e.target;
+    if (!(target instanceof HTMLInputElement)) return;
+    const askKey = target.getAttribute("data-ask-note");
+    if (askKey) {
+      const st = askCardSelections.get(askKey) || { picks: [], note: "" };
+      st.note = target.value;
+      askCardSelections.set(askKey, st);
+      return;
+    }
+    const planKey = target.getAttribute("data-plan-note");
+    if (planKey) {
+      planNoteDrafts.set(planKey, target.value);
+      const revBtn = target.closest(".build-plan-card")?.querySelector('.build-plan-btn.is-revise');
+      if (revBtn) revBtn.classList.toggle("has-note", Boolean(target.value.trim()));
+    }
+  });
+
+  chatColumn.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+    const target = e.target;
+    if (!(target instanceof HTMLInputElement)) return;
+    if (target.hasAttribute("data-plan-note")) {
+      const val = target.value.trim();
+      if (!val) return;
+      e.preventDefault();
+      const planKey = target.getAttribute("data-plan-note") || "";
+      planNoteDrafts.set(planKey, "");
+      target.value = "";
+      setPromptText(val);
+      sendCurrentPrompt();
+      return;
+    }
+    if (target.hasAttribute("data-ask-note")) {
+      e.preventDefault();
+      const submitBtn = target.closest(".build-ask-card")?.querySelector("[data-ask-submit]");
+      submitBtn?.click();
     }
   });
 
