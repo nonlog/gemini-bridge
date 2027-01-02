@@ -3947,8 +3947,53 @@
     return parts.join("\n\n").trim();
   }
 
+  function cleanNativeStepLabel(rawTxt) {
+    let s = String(rawTxt || "").replace(/\s+/g, " ").trim();
+    if (!s) return "";
+    // Strip Material Symbols ligature tokens at start/end of Build activity step buttons/rows
+    s = s
+      .replace(
+        /^(?:(?:search|terminal|description|edit|edit_note|folder|folder_open|code|build|bolt|check|check_circle|error|warning|progress_activity|hourglass_empty|autorenew|play_arrow|visibility|Insert_drive_file|draft|article|handyman|integration_instructions)\s+)+/i,
+        ""
+      )
+      .replace(/\s+(?:chevron_\w+|expand_\w+|keyboard_arrow_\w+|open_in_new|content_copy)\s*$/i, "")
+      .trim();
+    if (!s || s.length > 110) return "";
+    if (/^(?:thought(?:\s+for\b.*)?|worked\s+for\b.*|thinking(?:\.{0,3}|…)?|ran\s+for\b.*|running\s+for\b.*)$/i.test(s)) {
+      return "";
+    }
+    return s;
+  }
+
+  function extractNativeBuildActivity(turnEl) {
+    if (!turnEl) return { label: "", count: 0, sig: "" };
+    const labels = [];
+    const seen = new Set();
+    const candidates = turnEl.querySelectorAll(
+      "ms-agent-activity-steps .step-item .tool-primary, ms-agent-activity-steps button.tool-summary-row, ms-activity-trace-list .trace-row, .trace-row .trace-label, .function-block .function-name, [class*='tool-summary-row'], .initial-working-trace:not(.animate-exit), .loading-text:not(.animate-exit)"
+    );
+    for (const el of candidates) {
+      if (el.closest?.("ms-code-block") || el.closest?.("[data-mcp-bridge-mask]")) continue;
+      const clone = el.cloneNode(true);
+      clone.querySelectorAll?.(".material-symbols-outlined, svg, [aria-hidden='true']")?.forEach((n) => n.remove());
+      const cleaned = cleanNativeStepLabel(clone.textContent || "");
+      if (!cleaned) continue;
+      const dedupKey = `${labels.length}:${cleaned}`;
+      if (!seen.has(dedupKey)) {
+        seen.add(dedupKey);
+        labels.push(cleaned);
+      }
+    }
+    const latest = labels.length > 0 ? labels[labels.length - 1] : "";
+    return {
+      label: latest,
+      count: labels.length,
+      sig: labels.length > 0 ? `${labels.length}|${latest}` : "",
+    };
+  }
+
   function extractModelTurn(turnEl, autoExpandThought = false) {
-    if (!turnEl) return { prose: "", thought: "", stillThinking: false };
+    if (!turnEl) return { prose: "", thought: "", stillThinking: false, nativeStep: "", nativeStepCount: 0, nativeActivitySig: "" };
 
     const tcEl = turnEl.querySelector(".turn-content");
     if (tcEl && tcEl.children.length === 0) {
@@ -4088,6 +4133,7 @@
         /(?:^|\n)\s*\d+\.\s+[^\n]+?(?:In progress|Not started)\s*(?=\n|$)/i.test(prose)
     );
 
+    const nativeAct = extractNativeBuildActivity(turnEl);
     let isLiveRunningHeader = false;
     let isProvenTickingAppsRun = false;
     if (
@@ -4096,7 +4142,7 @@
       !hasTerminalQuotaBannerInProse &&
       (isHeaderStillRunning || hasActiveThinkingPanel || isUnfinishedBuildTodoProse)
     ) {
-      const runningSig = `${turnHeaderTxt}|${thought.length}|${prose.length}`;
+      const runningSig = `${turnHeaderTxt}|${thought.length}|${prose.length}|${nativeAct.sig}`;
       if (turnEl.__gbActivitySig === undefined) {
         turnEl.__gbActivitySig = runningSig;
         turnEl.__gbActivityTickAt = Date.now();
@@ -4139,6 +4185,9 @@
       isLiveRunningHeader,
       isProvenTickingAppsRun,
       isUnfinishedBuildTodoProse,
+      nativeStep: nativeAct.label,
+      nativeStepCount: nativeAct.count,
+      nativeActivitySig: nativeAct.sig,
     };
   }
 
@@ -10709,12 +10758,16 @@
         (runState.adoptedSteerPending ||
           extracted.prose !== runState.lastStreamText ||
           effectiveThought !== runState.lastThoughtText ||
+          (extracted.nativeActivitySig || "") !== (runState.lastNativeActivitySig || "") ||
           phase !== runState.lastPhase)
       ) {
         const sendAdoptedSteer = Boolean(runState.adoptedSteerPending);
         runState.adoptedSteerPending = false;
         runState.lastStreamText = extracted.prose;
         runState.lastThoughtText = effectiveThought;
+        runState.lastNativeActivitySig = extracted.nativeActivitySig || "";
+        runState.lastNativeStep = extracted.nativeStep || "";
+        runState.lastNativeStepCount = extracted.nativeStepCount || 0;
         runState.lastPhase = phase;
         runState.lastMutationAt = now;
         chrome.runtime.sendMessage({
@@ -10723,6 +10776,9 @@
           phase,
           fullText: extracted.prose,
           thoughtText: effectiveThought,
+          nativeStep: extracted.nativeStep || "",
+          nativeStepCount: extracted.nativeStepCount || 0,
+          nativeActivitySig: extracted.nativeActivitySig || "",
           tokenCount: tok.tokenCount,
           tokenText: tok.tokenText,
           url: location.href,
@@ -11013,6 +11069,9 @@
           phase: activeRun.lastPhase || "thinking",
           fullText: activeRun.lastStreamText || "",
           thoughtText: activeRun.lastThoughtText || "",
+          nativeStep: activeRun.lastNativeStep || "",
+          nativeStepCount: activeRun.lastNativeStepCount || 0,
+          nativeActivitySig: activeRun.lastNativeActivitySig || "",
           tokenCount: tok.tokenCount,
           tokenText: tok.tokenText,
           url: location.href,
@@ -11042,6 +11101,9 @@
           phase: extracted?.prose ? "streaming" : "thinking",
           fullText: extracted?.prose || "",
           thoughtText: extracted?.thought || "",
+          nativeStep: extracted?.nativeStep || "",
+          nativeStepCount: extracted?.nativeStepCount || 0,
+          nativeActivitySig: extracted?.nativeActivitySig || "",
           tokenCount: tok.tokenCount,
           tokenText: tok.tokenText,
           url: location.href,

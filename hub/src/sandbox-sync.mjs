@@ -23,7 +23,7 @@ export const SANDBOX_GATED_FILE_TOOLS = new Set([
 ]);
 
 export function isWorkspaceFileServerName(serverName = "") {
-  return /^(?:log-dev|marble-dev|gemini-workspace)$/i.test(String(serverName || "").trim());
+  return /^(?:ltp-dev|hub-dev|dsk-dev|log-dev|marble-dev|gemini-workspace)$/i.test(String(serverName || "").trim());
 }
 
 export function isGatedSandboxFileTool(serverName, toolName) {
@@ -145,7 +145,7 @@ export function resolveWorkspaceMcpServer(mcpPool, hubSettings, workdir, explici
   });
 
   if (candidates.length === 0) {
-    throw new Error('No connected workspace MCP server with run_command (e.g. "log-dev" or "marble-dev") is enabled.');
+    throw new Error('No connected workspace MCP server with run_command (e.g. "ltp-dev" or "hub-dev") is enabled.');
   }
 
   const hostHint = String(explicitHost || "").trim().toLowerCase();
@@ -158,21 +158,21 @@ export function resolveWorkspaceMcpServer(mcpPool, hubSettings, workdir, explici
 
   const winPath = isWindowsWorkdir(workdir);
   if (winPath) {
-    const logSrv = candidates.find((s) => /log/i.test(s.name));
+    const logSrv = candidates.find((s) => /(?:ltp|log)/i.test(s.name));
     if (logSrv) return logSrv.name;
   } else if (String(workdir || "").trim().startsWith("/")) {
-    const marbleSrv = candidates.find((s) => /marble/i.test(s.name));
+    const marbleSrv = candidates.find((s) => /(?:hub|marble)/i.test(s.name));
     if (marbleSrv) return marbleSrv.name;
   }
 
-  const logDefault = candidates.find((s) => /log/i.test(s.name));
+  const logDefault = candidates.find((s) => /(?:ltp|log)/i.test(s.name));
   return (logDefault || candidates[0]).name;
 }
 
 function buildRemoteNodeEvalCommand(scriptBody, cfgObj) {
   const fullSource = `const __BRIDGE_CFG = ${JSON.stringify(cfgObj)};\n${scriptBody}`;
-  const b64 = Buffer.from(fullSource, "utf8").toString("base64");
-  return `node -e "eval(Buffer.from('${b64}','base64').toString('utf8'))"`;
+  const gzB64 = zlib.gzipSync(Buffer.from(fullSource, "utf8"), { level: 9 }).toString("base64");
+  return `node -e "eval(require('zlib').gunzipSync(Buffer.from('${gzB64}','base64')).toString('utf8'))"`;
 }
 
 // Runs on Log or marble: packages full git-tracked + working source tree + .local/ docs into gzipped JSON and PUTs to Hub stageUrl
@@ -202,6 +202,12 @@ const cp = require("child_process");
     ".db", ".woff", ".woff2", ".ttf", ".otf", ".mp3", ".mp4", ".wav", ".webm", ".pyc", ".keystore", ".jks"
   ]);
 
+  const isExplicitPathsPull = Boolean(
+    Array.isArray(cfg.paths) && cfg.paths.length > 0 && !(cfg.paths.length === 1 && cfg.paths[0] === ".")
+  );
+  // Heavy APK/JADX/decompile archives inside .local/ that would otherwise starve active test evidence & audit reports on default pull
+  const BULK_LOCAL_DIR_RE = /^(?:apk(?:s|_.*)?|jadx.*|.*_dump|classes\\d*)$/i;
+
   let gitBranch = "", gitHead = "", gitStatus = "", gitLog = "";
   let gitRelFiles = null;
   try {
@@ -209,7 +215,7 @@ const cp = require("child_process");
     gitHead = cp.execSync("git rev-parse --short HEAD", { cwd: root, timeout: 4000, stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
     gitStatus = cp.execSync("git status -s", { cwd: root, timeout: 4000, stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
     gitLog = cp.execSync("git log -n 12 --oneline", { cwd: root, timeout: 4000, stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
-    if (!cfg.paths || cfg.paths.length === 0 || (cfg.paths.length === 1 && cfg.paths[0] === ".")) {
+    if (!isExplicitPathsPull) {
       const rawLs = cp.execSync("git ls-files -co --exclude-standard -z", { cwd: root, timeout: 6000, maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
       gitRelFiles = rawLs.toString("utf8").split("\\0").filter(Boolean);
     }
@@ -217,63 +223,163 @@ const cp = require("child_process");
 
   const candidates = [];
   const seen = new Set();
+  const localBinaries = [];
+  const omittedDirs = [];
+  const candidateCap = isExplicitPathsPull ? 4500 : Math.max(2400, (Number(cfg.maxFiles) || 1600) + 800);
+  const maxWalkDepth = isExplicitPathsPull ? 16 : 12;
 
-  function addRel(relInput) {
+  function addRel(relInput, fromLocal = false) {
     const cleanRel = String(relInput || "").replace(/\\\\/g, "/").replace(/^\\/+/, "");
     if (!cleanRel || seen.has(cleanRel)) return;
+    if (cleanRel === ".wsync-manifest.json" || cleanRel === ".wsync-index.md" || cleanRel === ".last-workspace.json") return;
     const firstSeg = cleanRel.split("/")[0];
     if (SKIP_DIRS.has(firstSeg)) return;
-    const ext = path.extname(cleanRel).toLowerCase();
-    if (BINARY_EXTS.has(ext)) return;
     const abs = path.resolve(root, cleanRel);
     const relCheck = path.relative(root, abs);
     if (!relCheck || relCheck.startsWith("..") || path.isAbsolute(relCheck)) return;
     let st;
     try { st = fs.statSync(abs); } catch (_) { return; }
     if (!st.isFile()) return;
+    const ext = path.extname(cleanRel).toLowerCase();
+    if (BINARY_EXTS.has(ext)) {
+      if ((fromLocal || cleanRel.startsWith(".local/")) && localBinaries.length < 300) {
+        seen.add(cleanRel);
+        localBinaries.push({ path: cleanRel, size: st.size, mtimeMs: Math.round(st.mtimeMs || 0) });
+      }
+      return;
+    }
     seen.add(cleanRel);
-    candidates.push({ abs, rel: cleanRel, size: st.size });
+    candidates.push({ abs, rel: cleanRel, size: st.size, mtimeMs: Math.round(st.mtimeMs || 0) });
   }
 
-  function walk(dir, depth) {
-    if (depth > 9 || candidates.length >= 1200) return;
+  function estimateDirLatestMtime(dirPath) {
+    let best = 0;
+    try {
+      const dst = fs.statSync(dirPath);
+      best = dst.mtimeMs || 0;
+      const kids = fs.readdirSync(dirPath, { withFileTypes: true }).slice(0, 80);
+      for (const k of kids) {
+        try {
+          const kst = fs.statSync(path.join(dirPath, k.name));
+          if ((kst.mtimeMs || 0) > best) best = kst.mtimeMs || 0;
+        } catch (_) {}
+      }
+    } catch (_) {}
+    return best;
+  }
+
+  function shouldDeferBulkLocalSubdir(relPosix, dirName) {
+    if (isExplicitPathsPull) return false;
+    if (BULK_LOCAL_DIR_RE.test(dirName)) return true;
+    if (/^\\.local\\/re\\/(?:jadx.*|.*\\/(?:sources|smali[^/]*|original))\\b/i.test(relPosix)) {
+      return true;
+    }
+    return false;
+  }
+
+  function walk(dir, depth, opts = {}) {
+    const activeCeiling = opts.subdirCeiling || candidateCap;
+    if (depth > maxWalkDepth || candidates.length >= activeCeiling) return;
     let entries;
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return; }
+    const inLocal = Boolean(opts.inLocal);
+
+    const fileEntries = [];
+    const dirEntries = [];
+    for (const ent of entries) {
+      if (ent.name.startsWith(".bridge_sync_")) continue;
+      if (ent.isFile()) fileEntries.push(ent);
+      else if (ent.isDirectory() && !SKIP_DIRS.has(ent.name)) dirEntries.push(ent);
+    }
+
+    if (inLocal) {
+      // Inside .local/: always prioritize direct files at this level first (newest first),
+      // then traverse subdirectories ordered by latest modification time DESC so fresh audits & test checks win over old archives!
+      const withFileMtime = fileEntries.map((ent) => {
+        const full = path.join(dir, ent.name);
+        let mtimeMs = 0;
+        try { mtimeMs = fs.statSync(full).mtimeMs || 0; } catch (_) {}
+        return { ent, full, mtimeMs };
+      });
+      withFileMtime.sort((a, b) => b.mtimeMs - a.mtimeMs || a.ent.name.localeCompare(b.ent.name));
+      for (const item of withFileMtime) {
+        if (candidates.length >= activeCeiling) break;
+        addRel(path.relative(root, item.full), true);
+      }
+
+      const withDirMtime = [];
+      for (const ent of dirEntries) {
+        const full = path.join(dir, ent.name);
+        const relPosix = path.relative(root, full).replace(/\\\\/g, "/");
+        if (shouldDeferBulkLocalSubdir(relPosix, ent.name)) {
+          omittedDirs.push({ path: relPosix, reason: "bulk_archive" });
+          continue;
+        }
+        withDirMtime.push({ ent, full, mtimeMs: estimateDirLatestMtime(full) });
+      }
+      withDirMtime.sort((a, b) => b.mtimeMs - a.mtimeMs || a.ent.name.localeCompare(b.ent.name));
+      const perTopSubdirCap = isExplicitPathsPull ? candidateCap : 180;
+      for (const item of withDirMtime) {
+        if (candidates.length >= candidateCap) break;
+        const beforeCount = candidates.length;
+        const nextLimit = depth === 0 ? beforeCount + perTopSubdirCap : (opts.subdirCeiling || candidateCap);
+        walk(item.full, depth + 1, { inLocal: true, subdirCeiling: Math.min(candidateCap, nextLimit) });
+        if (!isExplicitPathsPull && depth === 0 && candidates.length >= nextLimit) {
+          const relPosix = path.relative(root, item.full).replace(/\\\\/g, "/");
+          omittedDirs.push({ path: relPosix, reason: "partial_cap_" + perTopSubdirCap + "_files" });
+        }
+      }
+      return;
+    }
+
     entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const ent of entries) {
       if (ent.name.startsWith(".bridge_sync_")) continue;
       const full = path.join(dir, ent.name);
       if (ent.isDirectory()) {
         if (SKIP_DIRS.has(ent.name)) continue;
-        walk(full, depth + 1);
+        const nextInLocal = ent.name === ".local";
+        walk(full, depth + 1, { inLocal: nextInLocal });
       } else if (ent.isFile()) {
-        addRel(path.relative(root, full));
+        addRel(path.relative(root, full), false);
       }
     }
   }
 
   if (gitRelFiles) {
-    for (const r of gitRelFiles) addRel(r);
+    for (const r of gitRelFiles) addRel(r, false);
     const localNotesDir = path.join(root, ".local");
-    if (fs.existsSync(localNotesDir)) walk(localNotesDir, 0);
+    if (fs.existsSync(localNotesDir)) walk(localNotesDir, 0, { inLocal: true });
   } else {
     const reqPaths = Array.isArray(cfg.paths) && cfg.paths.length > 0 ? cfg.paths : ["."];
     for (const p of reqPaths) {
       const full = path.resolve(root, String(p || "."));
       let st;
       try { st = fs.statSync(full); } catch (_) { continue; }
-      if (st.isFile()) addRel(path.relative(root, full));
-      else if (st.isDirectory()) walk(full, 0);
+      const relPosix = path.relative(root, full).replace(/\\\\/g, "/");
+      const inLocal = relPosix === ".local" || relPosix.startsWith(".local/");
+      if (st.isFile()) addRel(relPosix, inLocal);
+      else if (st.isDirectory()) {
+        walk(full, 0, { inLocal });
+        if (!isExplicitPathsPull && !inLocal) {
+          const localNotesDir = path.join(root, ".local");
+          if (fs.existsSync(localNotesDir)) walk(localNotesDir, 0, { inLocal: true });
+        }
+      }
     }
   }
+
+  localBinaries.sort((a, b) => (b.mtimeMs || 0) - (a.mtimeMs || 0));
 
   const files = [];
   const omitted = [];
   let usedBytes = 0;
+  let localFileCount = 0;
 
   for (const c of candidates) {
     if (files.length >= cfg.maxFiles || c.size > cfg.maxSingleBytes || usedBytes + c.size > cfg.maxTotalBytes) {
-      omitted.push({ path: c.rel, size: c.size, reason: "limit" });
+      const reason = c.size > cfg.maxSingleBytes ? "single_file_size" : "bundle_limit";
+      omitted.push({ path: c.rel, size: c.size, reason });
       continue;
     }
     let buf;
@@ -284,6 +390,7 @@ const cp = require("child_process");
     }
     const sha256 = crypto.createHash("sha256").update(buf).digest("hex");
     usedBytes += buf.length;
+    if (c.rel === ".local" || c.rel.startsWith(".local/")) localFileCount += 1;
     files.push({ path: c.rel, size: buf.length, sha256, b64: buf.toString("base64") });
   }
 
@@ -293,8 +400,11 @@ const cp = require("child_process");
     repoSlug: path.basename(root).replace(/[^A-Za-z0-9_.-]/g, "_") || "repo",
     git: { branch: gitBranch, head: gitHead, status: gitStatus, log: gitLog },
     fileCount: files.length,
+    localFileCount,
     totalBytes: usedBytes,
     omitted,
+    omittedDirs,
+    localBinaries,
     files,
   };
   const gz = zlib.gzipSync(Buffer.from(JSON.stringify(payload), "utf8"), { level: 6 });
@@ -307,7 +417,7 @@ const cp = require("child_process");
     console.error("STAGE_PUT_FAILED HTTP " + res.status);
     process.exit(3);
   }
-  process.stdout.write(JSON.stringify({ ok: true, repoSlug: payload.repoSlug, fileCount: files.length, totalBytes: usedBytes, omittedCount: omitted.length, gzBytes: gz.length }));
+  process.stdout.write(JSON.stringify({ ok: true, repoSlug: payload.repoSlug, fileCount: files.length, localFileCount, totalBytes: usedBytes, omittedCount: omitted.length, omittedDirCount: omittedDirs.length, localBinaryCount: localBinaries.length, gzBytes: gz.length }));
 })();
 `.trim();
 
@@ -423,9 +533,9 @@ export async function stageWorkspaceBundle({ mcpPool, hubSettings, publicHubUrl,
     throw new Error('workdir is required (e.g. "D:\\\\Workspace\\\\ColorOSNative").');
   }
   const serverName = resolveWorkspaceMcpServer(mcpPool, hubSettings, workdir, args.host || args.server, turnForcedServers);
-  const maxFiles = Math.max(1, Math.min(600, Number(args.maxFiles) || 420));
-  const maxTotalBytes = Math.max(32000, Math.min(16 * 1024 * 1024, Number(args.maxTotalBytes) || 10 * 1024 * 1024));
-  const maxSingleBytes = Math.min(maxTotalBytes, Number(args.maxSingleBytes) || 650 * 1024);
+  const maxFiles = Math.max(1, Math.min(3000, Number(args.maxFiles) || 1600));
+  const maxTotalBytes = Math.max(32000, Math.min(24 * 1024 * 1024, Number(args.maxTotalBytes) || 16 * 1024 * 1024));
+  const maxSingleBytes = Math.min(maxTotalBytes, Number(args.maxSingleBytes) || 1024 * 1024);
   const paths = Array.isArray(args.paths)
     ? args.paths.map(String).filter(Boolean)
     : typeof args.path === "string" && args.path.trim()
@@ -686,6 +796,71 @@ async function cmdPull(workdir, extraArgs) {
   }
   fs.writeFileSync(path.join(WS_BASE, ".last-workspace.json"), JSON.stringify({ targetRoot, workdir: data.workdir }, null, 2));
 
+  const bt = String.fromCharCode(96);
+  const fence = bt + bt + bt;
+  const codeSpan = (s) => bt + s + bt;
+  const indexLines = [
+    "# Workspace Sync Index (.wsync-index.md)",
+    "",
+    "- Remote workdir: " + codeSpan(data.workdir),
+    "- Local sandbox mount: " + codeSpan(targetRoot),
+    "- Synced text files: " + data.fileCount + " total (" + (data.localFileCount || 0) + " inside " + codeSpan(".local/") + ", which intentionally BYPASSES " + codeSpan(".gitignore") + " so test evidence, audit reports, and device notes are directly mounted here)",
+  ];
+  const omittedDirs = Array.isArray(data.omittedDirs) ? data.omittedDirs : [];
+  const localBinaries = Array.isArray(data.localBinaries) ? data.localBinaries : [];
+  const omittedFiles = Array.isArray(data.omitted) ? data.omitted : [];
+  const sep = /^[A-Za-z]:/.test(String(data.workdir || "")) ? "\\\\" : "/";
+  const joinRemote = (rel) => String(data.workdir || "").replace(/[\\\\/]+$/, "") + sep + String(rel || "").replace(/\\//g, sep);
+
+  if (localBinaries.length > 0) {
+    indexLines.push(
+      "",
+      "## " + codeSpan(".local/") + " Screenshots & Binary Evidence (" + localBinaries.length + " files — fetch on demand via " + codeSpan("pull-file") + ")",
+      "Fetch any screenshot or binary file below and inspect natively with " + codeSpan("view_file") + ":",
+      fence + "sh",
+      "node /tmp/wsync.cjs pull-file \\"" + joinRemote(localBinaries[0].path) + "\\" /app/applet/ws/.tmp/" + path.basename(localBinaries[0].path),
+      fence,
+      ""
+    );
+    for (const b of localBinaries.slice(0, 120)) {
+      indexLines.push("- " + codeSpan(b.path) + " (" + Math.max(1, Math.round((b.size || 0) / 1024)) + " KB)");
+    }
+    if (localBinaries.length > 120) {
+      indexLines.push("- ... and " + (localBinaries.length - 120) + " older binary files");
+    }
+  }
+
+  if (omittedDirs.length > 0) {
+    indexLines.push(
+      "",
+      "## Deferred Bulk / Decompile Directories in " + codeSpan(".local/") + " (" + omittedDirs.length + " dirs — pull on demand via " + codeSpan("--paths") + ")",
+      "Heavy APK/JADX trees are deferred on initial full-repo pull so active audits & test reports sync immediately. Mount any directory below on demand:",
+      fence + "sh",
+      "node /tmp/wsync.cjs pull \\"" + data.workdir + "\\" --paths \\"" + omittedDirs[0].path + "\\"",
+      fence,
+      ""
+    );
+    for (const d of omittedDirs) {
+      indexLines.push("- " + codeSpan(d.path + "/") + " (" + (d.reason || "deferred") + ")");
+    }
+  }
+
+  if (omittedFiles.length > 0) {
+    indexLines.push(
+      "",
+      "## Additional Omitted Large/Overflow Files (" + omittedFiles.length + " files)",
+      "Pull specific subpaths with " + codeSpan("node /tmp/wsync.cjs pull \\"" + data.workdir + "\\" --paths <subpath>") + " or single large files with " + codeSpan("pull-file") + ":",
+      ""
+    );
+    for (const o of omittedFiles.slice(0, 100)) {
+      indexLines.push("- " + codeSpan(o.path) + " (" + Math.max(1, Math.round((o.size || 0) / 1024)) + " KB, " + o.reason + ")");
+    }
+    if (omittedFiles.length > 100) {
+      indexLines.push("- ... and " + (omittedFiles.length - 100) + " more");
+    }
+  }
+  fs.writeFileSync(path.join(targetRoot, ".wsync-index.md"), indexLines.join("\\n") + "\\n", "utf8");
+
   console.log("=== WSYNC PULLED ===");
   console.log("Local sandbox path : " + targetRoot);
   console.log("Remote workdir     : " + data.workdir);
@@ -693,7 +868,28 @@ async function cmdPull(workdir, extraArgs) {
     console.log("Git branch @ HEAD  : " + data.git.branch + " @ " + data.git.head);
     if (data.git.status) console.log("Git status         :\\n" + data.git.status);
   }
-  console.log("Synced files       : " + data.fileCount + " (" + Math.round((data.totalBytes || 0) / 1024) + " KB)" + (data.omitted?.length ? ", omitted: " + data.omitted.length : ""));
+  console.log(
+    "Synced files       : " +
+      data.fileCount +
+      " (" +
+      Math.round((data.totalBytes || 0) / 1024) +
+      " KB; includes " +
+      (data.localFileCount || 0) +
+      " .local/ evidence/audit files bypassing .gitignore)"
+  );
+  if (localBinaries.length || omittedDirs.length || omittedFiles.length) {
+    console.log(
+      "Index manifest     : " +
+        path.join(targetRoot, ".wsync-index.md") +
+        " (" +
+        localBinaries.length +
+        " .local/ screenshots/binaries, " +
+        omittedDirs.length +
+        " deferred bulk dirs, " +
+        omittedFiles.length +
+        " overflow files — use pull-file or --paths as listed)"
+    );
+  }
   console.log("Next: inspect/edit/test natively inside " + targetRoot + " (view_file / replace_file_content / run_command), then run: node /tmp/wsync.cjs push");
 }
 
@@ -701,7 +897,7 @@ function walkLocal(rootDir) {
   const map = new Map();
   function rec(cur) {
     for (const ent of fs.readdirSync(cur, { withFileTypes: true })) {
-      if (ent.name === ".wsync-manifest.json" || ent.name === ".last-workspace.json") continue;
+      if (ent.name === ".wsync-manifest.json" || ent.name === ".wsync-index.md" || ent.name === ".last-workspace.json") continue;
       if (SKIP_SCAN.has(ent.name)) continue;
       const full = path.join(cur, ent.name);
       if (ent.isDirectory()) rec(full);

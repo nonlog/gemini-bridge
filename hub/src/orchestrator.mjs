@@ -286,12 +286,12 @@ export function buildNativeSystemInstructions(userSystemInstructions = "", optio
     : `node /tmp/wsync.cjs pull "${workdirHint}"`;
   const core = sandboxHybrid
     ? [
-        "[Gemini Bridge Core Protocol — True Out-of-Band Sandbox Hybrid (v3.19)]",
-        "You run inside Google AI Studio Build (/app/applet) with full native file & shell tools (run_command, view_file, replace_file_content, multi_replace_file_content, write_to_file) AND an out-of-band workspace/MCP tunnel (/tmp/wsync.cjs). Per-file MCP read/edit tools on log-dev/marble-dev are MECHANICALLY DISABLED to save 90%+ prompt quota:",
-        `1. MOUNT REPO ON DISK (0 CHAT TOKENS): In your VERY FIRST native Build \`run_command\` call, mount the target repo onto /app/applet/ws/<repo>/ via:\n   ${setupLine}`,
-        "2. 100% NATIVE CODING & TESTING (0 EXTRA PROMPT ROUNDS): Do ALL file browsing, grep/rg searches, multi-file edits, diff reviews, and Python/Node simulation tests natively inside /app/applet/ws/<repo>/ (relative path `ws/<repo>/...`) using your native Build tools within a SINGLE turn. For remote screenshots/logs, run `node /tmp/wsync.cjs pull-file \"<remotePath>\" /app/applet/ws/.tmp/inspect.png` and inspect `ws/.tmp/inspect.png` directly with native `view_file`.",
-        "3. ATOMIC DIFF SYNC BACK: Push ONLY modified/added/deleted files back to the local machine via native `run_command`:\n   `node /tmp/wsync.cjs push --verify \"git status -s && git diff --stat\"`",
-        "4. IN-TURN MCP & PROGRESS (0 EXTRA PROMPT ROUNDS): Invoke central memory (executor), ADB/CI/git/Pi/OMP commands (`log-dev` / `marble-dev` `run_command`), and live Bridge UI progress updates (`node /tmp/wsync.cjs progress \"1 concise sentence\"`) directly from native `run_command` via `node /tmp/wsync.cjs mcp <server> <tool> '<jsonArgs>'` (or `--args-file /tmp/a.json`) so an entire engineering loop finishes inside 1-2 turns! Only emit fenced `@@MCP-CALL@@` if you specifically need an external chat-turn callback.",
+        "[Gemini Bridge Core Protocol — True Out-of-Band Sandbox Hybrid (v3.20)]",
+        "You run inside Google AI Studio Build (/app/applet) with full native file & shell tools (run_command, view_file, replace_file_content, multi_replace_file_content, write_to_file) AND an out-of-band workspace/MCP tunnel (/tmp/wsync.cjs). Per-file MCP read/edit tools on ltp-dev/hub-dev (log-dev/marble-dev) are MECHANICALLY DISABLED to save 90%+ prompt quota:",
+        `1. MOUNT REPO + .local/ EVIDENCE ON DISK (0 CHAT TOKENS): In your VERY FIRST native Build \`run_command\` call, mount the target repo (including \`.local/\` test evidence & audit reports, bypassing \`.gitignore\`, plus \`.wsync-index.md\` for screenshots & deferred bulk decompile trees) onto /app/applet/ws/<repo>/ via:\n   ${setupLine}`,
+        "2. 100% NATIVE CODING & TESTING (0 EXTRA PROMPT ROUNDS): Do ALL file browsing, grep/rg searches, multi-file edits, diff reviews, and Python/Node simulation tests natively inside /app/applet/ws/<repo>/ (relative path `ws/<repo>/...`) using your native Build tools within a SINGLE turn. Check `ws/<repo>/.wsync-index.md` for any `.local/` screenshots (`node /tmp/wsync.cjs pull-file \"<remotePath>\" /app/applet/ws/.tmp/inspect.png` -> native `view_file`) or deferred JADX/APK subtrees (`node /tmp/wsync.cjs pull \"<workdir>\" --paths \".local/re/...\"`).",
+        "3. ATOMIC DIFF SYNC BACK: Push ONLY modified/added/deleted files (including new/updated `.local/` reports) back to the local machine via native `run_command`:\n   `node /tmp/wsync.cjs push --verify \"git status -s && git diff --stat\"`",
+        "4. IN-TURN MCP & MANDATORY LIVE PROGRESS (0 EXTRA PROMPT ROUNDS): Invoke central memory (executor), ADB/CI/git/Pi/OMP commands (`ltp-dev` / `hub-dev` `run_command`), and live Bridge UI progress updates (`node /tmp/wsync.cjs progress \"1 concise sentence\"`) directly from native `run_command` via `node /tmp/wsync.cjs mcp <server> <tool> '<jsonArgs>'` (or `--args-file /tmp/a.json`). During multi-minute Max audits/builds, emit `node /tmp/wsync.cjs progress \"<concrete finding + next step>\"` every ~2-3 minutes or phase change (and IMMEDIATELY after any `[URGENT USER MID-RUN STEER]`) so the user never sees silent voids! Only emit fenced `@@MCP-CALL@@` if you specifically need an external chat-turn callback.",
         "[/Gemini Bridge Core Protocol]",
       ].join("\n")
     : [
@@ -385,13 +385,13 @@ export function buildCompactToolsBootstrap(filteredServers, systemInstructions =
       leadRule,
       ...(sandboxHybrid
         ? [
-            `TRUE OUT-OF-BAND SANDBOX HYBRID (MECHANICALLY ENFORCED — 0 EXTRA QUOTA ROUNDS): Per-file MCP tools (read_file, edit_file, write_file, apply_edits, batch_search, read_slices, quick_outline, execute) on log-dev / marble-dev are MECHANICALLY DISABLED. Do NOT use @@MCP-CALL@@ for code reading/editing! Run this workflow inside your NATIVE Build \`run_command\` tool right inside /app/applet:`,
-            `  1) Mount Full Repo Onto /app/applet/ws/ (2s, 0 chat tokens, 0 12KB truncation):`,
+            `TRUE OUT-OF-BAND SANDBOX HYBRID (MECHANICALLY ENFORCED — 0 EXTRA QUOTA ROUNDS): Per-file MCP tools (read_file, edit_file, write_file, apply_edits, batch_search, read_slices, quick_outline, execute) on ltp-dev / hub-dev (log-dev / marble-dev) are MECHANICALLY DISABLED. Do NOT use @@MCP-CALL@@ for code reading/editing! Run this workflow inside your NATIVE Build \`run_command\` tool right inside /app/applet:`,
+            `  1) Mount Full Repo + .local/ Evidence Onto /app/applet/ws/ (2s, 0 chat tokens, bypasses .gitignore for .local/ & writes .wsync-index.md):`,
             `     curl -fsSL "${wsyncUrl || "https://gemini.414222.xyz/api/sandbox/wsync.cjs"}" -o /tmp/wsync.cjs && node /tmp/wsync.cjs pull "${workdirHint}"`,
-            `  2) Read, Search, Edit & Test Natively in 1 Turn: Use your native Build \`view_file\`, \`replace_file_content\`, \`multi_replace_file_content\`, \`write_to_file\`, and \`run_command\` (grep/rg/python3/node) inside \`/app/applet/ws/<repo>/\` (relative path \`ws/<repo>/...\`). For remote screenshots/logs, run \`node /tmp/wsync.cjs pull-file "<remoteAbsPath>" /app/applet/ws/.tmp/shot.png\` and open \`ws/.tmp/shot.png\` with native \`view_file\`.`,
-            `  3) Atomic Diff Push Back to Local Machine:`,
+            `  2) Read, Search, Edit & Test Natively in 1 Turn: Use your native Build \`view_file\`, \`replace_file_content\`, \`multi_replace_file_content\`, \`write_to_file\`, and \`run_command\` (grep/rg/python3/node) inside \`/app/applet/ws/<repo>/\` (relative path \`ws/<repo>/...\`). Check \`ws/<repo>/.wsync-index.md\` for \`.local/\` screenshots (\`node /tmp/wsync.cjs pull-file "<remoteAbsPath>" /app/applet/ws/.tmp/shot.png\` -> \`view_file\`) or deferred bulk decompile trees (\`node /tmp/wsync.cjs pull "<workdir>" --paths ".local/re/..."\`).`,
+            `  3) Atomic Diff Push Back to Local Machine (syncs both repo edits & new/updated .local/ reports):`,
             `     node /tmp/wsync.cjs push --verify "git status -s && git diff --stat"`,
-            `  4) In-Turn MCP & Live Progress (No Turn Break Needed!): Call \`node /tmp/wsync.cjs progress "<1-sentence update>"\` and \`node /tmp/wsync.cjs mcp <server> <tool> '<jsonArgs>'\` (or \`--args-file /tmp/args.json\`) from native \`run_command\` for central memory (executor), ADB/CI/git/Pi/OMP (\`log-dev\` / \`marble-dev\` \`run_command\`), and UI automation — completing multi-step loops in 1-2 AI Studio turns!`,
+            `  4) In-Turn MCP & Live Progress (No Turn Break Needed!): Call \`node /tmp/wsync.cjs progress "<1-sentence update>"\` at substantive milestones (every ~2-3 min during long Max audits, and immediately after any mid-run Steer) and \`node /tmp/wsync.cjs mcp <server> <tool> '<jsonArgs>'\` (or \`--args-file /tmp/args.json\`) from native \`run_command\` for central memory (executor), ADB/CI/git/Pi/OMP (\`ltp-dev\` / \`hub-dev\` \`run_command\`), and UI automation!`,
           ]
         : [
             "BATCHING RULE (MINIMIZE ROUNDS): Emit all independent @@MCP-CALL@@ blocks in parallel in the same reply. Whenever a server exposes an 'execute' tool (such as executor.execute or gemini-workspace.execute) and you need >=2 sequential searches, reads, or edits, batch them into ONE single 'execute' JavaScript call so the task finishes in 1-2 rounds.",
@@ -1744,6 +1744,7 @@ export class BridgeOrchestrator {
       blocks.join("\n\n---\n\n"),
       "",
       "ACTION REQUIRED: Stop any obsolete checks that conflict with this steer, inspect any attached steer file(s), and incorporate the user's new instruction immediately in this turn!",
+      "MANDATORY IMMEDIATE PROGRESS ACK: In your very next native `run_command`, run `node /tmp/wsync.cjs progress \"<1 concise sentence in user language confirming how you are applying this steer right now>\"` so the user gets immediate live confirmation!",
       "================================================================",
     ].join("\n");
 
@@ -2288,6 +2289,8 @@ export class BridgeOrchestrator {
       round: run.round,
       maxToolRounds: run.maxToolRounds || DEFAULT_MAX_TOOL_ROUNDS,
       phase: run.phase || "thinking",
+      nativeStep: run.nativeStep || "",
+      nativeStepCount: Number(run.nativeStepCount) || 0,
       activeTools: Array.isArray(run.activeTools) ? run.activeTools : [],
       startedAt: run.startedAt,
       lastActivityAt: run.lastContentChangeAt || run.lastStreamAt || run.startedAt,
@@ -2568,16 +2571,25 @@ export class BridgeOrchestrator {
     const run = this._getRunByRequestId(msg.requestId) || this._getRun(pending.conversationId);
     const nextTextLen = String(msg.fullText || "").length;
     const nextThoughtLen = String(msg.thoughtText || "").length;
+    const nextNativeSig = String(msg.nativeActivitySig || "");
     if (run && run.requestId === msg.requestId) {
       const nowTs = Date.now();
       run.lastStreamAt = nowTs;
+      if (msg.nativeStep !== undefined) {
+        run.nativeStep = String(msg.nativeStep || "");
+      }
+      if (typeof msg.nativeStepCount === "number") {
+        run.nativeStepCount = msg.nativeStepCount;
+      }
       if (
         run.lastStreamTextLen !== nextTextLen ||
         run.lastThoughtTextLen !== nextThoughtLen ||
+        (nextNativeSig && run.lastNativeActivitySig !== nextNativeSig) ||
         !run.lastContentChangeAt
       ) {
         run.lastStreamTextLen = nextTextLen;
         run.lastThoughtTextLen = nextThoughtLen;
+        if (nextNativeSig) run.lastNativeActivitySig = nextNativeSig;
         run.lastContentChangeAt = nowTs;
       }
       if (run.phase !== "compacting" && run.phase !== "synthesizing") {
@@ -2615,6 +2627,8 @@ export class BridgeOrchestrator {
       phase: effectivePhase,
       text: msg.fullText || "",
       thought: msg.thoughtText || "",
+      nativeStep: run?.nativeStep || msg.nativeStep || "",
+      nativeStepCount: typeof run?.nativeStepCount === "number" ? run.nativeStepCount : Number(msg.nativeStepCount) || 0,
       lastActivityAt: run?.lastContentChangeAt || run?.startedAt || Date.now(),
       tokenCount: typeof msg.tokenCount === "number" ? msg.tokenCount : undefined,
       tokenText: msg.tokenText || "",

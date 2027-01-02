@@ -2643,6 +2643,7 @@
     );
   });
 
+  const STREAM_QUIET_NOTICE_MS = 3 * 60 * 1000;
   const STREAM_STALL_WARN_MS = 8 * 60 * 1000;
   let stopAndResumeInFlight = false;
 
@@ -2655,6 +2656,68 @@
     const lastTs = Number(activeRun.lastActivityAt || activeRun.startedAt || 0);
     if (!lastTs) return 0;
     return Math.max(0, Date.now() - lastTs);
+  }
+
+  function getActiveRunIdleInfo() {
+    if (!activeRun) return { idleMs: 0, tone: "ok", label: "", showStopResume: false };
+    if (activeRun.reconnecting) {
+      return { idleMs: 0, tone: "quiet", label: "reconnecting…", showStopResume: false };
+    }
+    const hasInFlightTool =
+      runningTools.length > 0 || (Array.isArray(activeRun.activeTools) && activeRun.activeTools.length > 0);
+    if (hasInFlightTool || activeRun.phase === "tool") {
+      return { idleMs: 0, tone: "ok", label: "tool active", showStopResume: false };
+    }
+    if (activeRun.phase === "compacting") {
+      return { idleMs: 0, tone: "ok", label: "compacting", showStopResume: false };
+    }
+    const lastTs = Number(activeRun.lastActivityAt || activeRun.startedAt || 0);
+    const idleMs = lastTs > 0 ? Math.max(0, Date.now() - lastTs) : 0;
+    if (idleMs >= STREAM_STALL_WARN_MS) {
+      const mins = Math.max(1, Math.floor(idleMs / 60000));
+      return { idleMs, tone: "stalled", label: `stalled ${mins}m — no output`, showStopResume: true };
+    }
+    if (idleMs >= STREAM_QUIET_NOTICE_MS) {
+      return { idleMs, tone: "quiet", label: `no new output ${fmtWorkDuration(idleMs)}`, showStopResume: false };
+    }
+    if (idleMs >= 15000) {
+      return { idleMs, tone: "muted", label: `updated ${fmtWorkDuration(idleMs)} ago`, showStopResume: false };
+    }
+    return { idleMs, tone: "ok", label: "active now", showStopResume: false };
+  }
+
+  async function triggerStopAndResume() {
+    if (stopAndResumeInFlight || !activeRun) return;
+    const convId = activeRun.conversationId || currentConvId;
+    if (!convId) return;
+    stopAndResumeInFlight = true;
+    renderAlertBanner();
+    try {
+      await api("/api/cancel", {
+        method: "POST",
+        body: JSON.stringify({ conversationId: convId }),
+      });
+      const waitStart = Date.now();
+      while (Date.now() - waitStart < 7000) {
+        syncActiveRunAlias();
+        if (!activeRun || activeRun.conversationId !== convId) break;
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      await reconcileActiveConversationMessages();
+      syncActiveRunAlias();
+      if (!activeRun || activeRun.conversationId !== convId) {
+        setPromptText("Continue from where you left off.");
+        await sendCurrentPrompt();
+        showToast("Stopped stalled stream and resumed", 2600);
+      } else {
+        showToast("Stop requested — send Continue once idle", 2800);
+      }
+    } catch (err) {
+      showToast(err.message || "Failed to stop and resume", 3000);
+    } finally {
+      stopAndResumeInFlight = false;
+      renderAlertBanner();
+    }
   }
 
   function renderAlertBanner() {
@@ -2721,37 +2784,7 @@
       return;
     }
     if (action === "stop-and-resume") {
-      if (stopAndResumeInFlight || !activeRun) return;
-      const convId = activeRun.conversationId || currentConvId;
-      if (!convId) return;
-      stopAndResumeInFlight = true;
-      renderAlertBanner();
-      try {
-        await api("/api/cancel", {
-          method: "POST",
-          body: JSON.stringify({ conversationId: convId }),
-        });
-        const waitStart = Date.now();
-        while (Date.now() - waitStart < 7000) {
-          syncActiveRunAlias();
-          if (!activeRun || activeRun.conversationId !== convId) break;
-          await new Promise((r) => setTimeout(r, 250));
-        }
-        await reconcileActiveConversationMessages();
-        syncActiveRunAlias();
-        if (!activeRun || activeRun.conversationId !== convId) {
-          setPromptText("Continue from where you left off.");
-          await sendCurrentPrompt();
-          showToast("Stopped stalled stream and resumed", 2600);
-        } else {
-          showToast("Stop requested — send Continue once idle", 2800);
-        }
-      } catch (err) {
-        showToast(err.message || "Failed to stop and resume", 3000);
-      } finally {
-        stopAndResumeInFlight = false;
-        renderAlertBanner();
-      }
+      await triggerStopAndResume();
     }
   });
 
@@ -4125,9 +4158,9 @@
       statusHtml = `<span class="tw-step-status ok">✓</span>`;
     }
 
-    const activeOrFirst = steps.find((s) => s.running) || (nTools === 1 ? steps[0] : null);
-    const targetPreview = activeOrFirst
-      ? extractKeyArgSummary(activeOrFirst.server, activeOrFirst.tool, activeOrFirst.arguments)
+    const activeOrLast = steps.find((s) => s.running) || steps[steps.length - 1] || null;
+    const targetPreview = activeOrLast
+      ? extractKeyArgSummary(activeOrLast.server, activeOrLast.tool, activeOrLast.arguments)
       : "";
     const durText = !hasRunning && tookMs > 0 ? fmtExactDuration(tookMs) : "";
 
@@ -4243,7 +4276,7 @@
         iconName = nShell > 0 ? "bash" : nEdit > 0 ? "edit" : nSearch > 0 ? "search" : "plug";
         title = `Used ${plural(nTools, "tool")}`;
       }
-      const previewStep = steps.find((s) => s.running) || steps[0];
+      const previewStep = steps.find((s) => s.running) || steps[steps.length - 1];
       targetPreview = previewStep
         ? extractKeyArgSummary(previewStep.server, previewStep.tool, previewStep.arguments)
         : "";
@@ -4641,27 +4674,76 @@
           const liveRawTrim = String(liveFinalStreamingMd || "").trim();
           const isBuildTodoStatus = isUnfinishedBuildTodoBlock(liveRawTrim);
           let latestThoughtStep = "";
-          if (isBuildTodoStatus && streamPreview?.thought) {
-            const boldMatches = Array.from(String(streamPreview.thought).matchAll(/\*\*([^*\n]{3,80})\*\*/g));
+          if (streamPreview?.thought) {
+            const boldMatches = Array.from(String(streamPreview.thought).matchAll(/\*\*([^*\n]{3,90})\*\*/g));
             if (boldMatches.length > 0) {
-              latestThoughtStep = boldMatches[boldMatches.length - 1][1].trim();
+              latestThoughtStep = boldMatches[boldMatches.length - 1][1].replace(/\s+/g, " ").trim();
+            } else {
+              latestThoughtStep = thoughtPreview(streamPreview.thought, 62);
             }
           }
+          const nativeStep = String(streamPreview?.nativeStep || activeRun?.nativeStep || "").trim();
+          const nativeStepCount = Number(streamPreview?.nativeStepCount || activeRun?.nativeStepCount || 0);
+          const nativeStepDisplay = nativeStep
+            ? nativeStepCount > 1 && !/\b\d+\s+(?:files?|steps?|commands?)\b/i.test(nativeStep)
+              ? `Build (${nativeStepCount}): ${nativeStep}`
+              : `Build: ${nativeStep}`
+            : "";
+
+          let lastToolBrief = "";
+          if (!livePhaseSuffix && !nativeStepDisplay) {
+            for (let ti = turn.items.length - 1; ti >= 0; ti--) {
+              const it = turn.items[ti];
+              if (it && it.role === "tool" && !(it.meta?.server === "bridge" && it.meta?.tool === "error")) {
+                const fn = `${it.meta?.server || "mcp"}.${it.meta?.tool || "call"}`;
+                const argS = extractKeyArgSummary(it.meta?.server, it.meta?.tool, it.meta?.arguments);
+                const rawBrief = argS ? `${it.meta?.tool || fn}: ${argS}` : fn;
+                lastToolBrief = rawBrief.length > 52 ? rawBrief.slice(0, 52) + "…" : rawBrief;
+                break;
+              }
+            }
+          }
+
           const statusLabel = livePhaseSuffix
             ? livePhaseSuffix
+            : activeRun?.phase === "compacting"
+            ? "Compacting context…"
+            : nativeStepDisplay
+            ? nativeStepDisplay
             : isBuildTodoStatus
             ? latestThoughtStep
-              ? `Working: ${latestThoughtStep}…`
+              ? `Working: ${latestThoughtStep}`
               : "Working through Build steps…"
             : liveFinalStreamingMd
             ? "Generating response…"
-            : activeRun?.phase === "compacting"
-            ? "Compacting context…"
+            : latestThoughtStep
+            ? `Thinking: ${latestThoughtStep}`
             : "Thinking…";
+
+          const idleInfo = getActiveRunIdleInfo();
+          const statusStateCls =
+            idleInfo.tone === "stalled" ? " is-stalled" : idleInfo.tone === "quiet" ? " is-quiet" : "";
+
           modelNodes.push(`
-            <div class="claude-live-status" data-role="agent.claude-live">
+            <div class="claude-live-status${statusStateCls}" data-role="agent.claude-live">
               <span class="claude-live-dot" aria-hidden="true"></span>
-              <span class="tw-shimmer">${escapeHtml(statusLabel)}</span>
+              <span class="claude-live-main tw-shimmer" title="${escapeHtml(statusLabel)}">${escapeHtml(statusLabel)}</span>
+              ${
+                lastToolBrief
+                  ? `<span class="claude-live-sep">·</span><span class="claude-live-last-tool" title="Most recent tool step: ${escapeHtml(
+                      lastToolBrief
+                    )}">last: ${escapeHtml(lastToolBrief)}</span>`
+                  : ""
+              }
+              <span class="claude-live-sep">·</span>
+              <span class="claude-live-freshness tone-${escapeHtml(idleInfo.tone)}" data-live-freshness="1">${escapeHtml(
+                idleInfo.label || "active now"
+              )}</span>
+              <button type="button" class="alert-action-btn claude-live-stall-btn" data-inline-stop-resume="1" ${
+                idleInfo.showStopResume ? "" : "hidden "
+              }${stopAndResumeInFlight ? "disabled" : ""}>${
+                stopAndResumeInFlight ? "Resuming…" : "Stop & Resume"
+              }</button>
               <span class="claude-live-sep">·</span>
               <span class="tw-live-timer" data-live-started-at="${startedAt}">${escapeHtml(elapsedStr)}</span>
             </div>
@@ -5218,6 +5300,23 @@
           el.textContent = fmtWorkDuration(Date.now() - started);
         }
       }
+      const liveBar = tailEl.querySelector(".claude-live-status");
+      if (liveBar) {
+        const idleInfo = getActiveRunIdleInfo();
+        liveBar.classList.toggle("is-quiet", idleInfo.tone === "quiet");
+        liveBar.classList.toggle("is-stalled", idleInfo.tone === "stalled");
+        const freshEl = liveBar.querySelector("[data-live-freshness]");
+        if (freshEl) {
+          freshEl.textContent = idleInfo.label || "active now";
+          freshEl.className = `claude-live-freshness tone-${idleInfo.tone}`;
+        }
+        const stallBtn = liveBar.querySelector("[data-inline-stop-resume]");
+        if (stallBtn) {
+          stallBtn.hidden = !idleInfo.showStopResume;
+          stallBtn.disabled = Boolean(stopAndResumeInFlight);
+          stallBtn.textContent = stopAndResumeInFlight ? "Resuming…" : "Stop & Resume";
+        }
+      }
     }
     if (getActiveRunStallMs() >= STREAM_STALL_WARN_MS || statusAlertBanner.classList.contains("is-stalled")) {
       renderAlertBanner();
@@ -5372,6 +5471,12 @@
         setPromptText(item.prompt);
         sendCurrentPrompt();
       }
+      return;
+    }
+
+    const inlineStallBtn = target.closest("[data-inline-stop-resume]");
+    if (inlineStallBtn) {
+      triggerStopAndResume();
       return;
     }
 
@@ -6899,13 +7004,30 @@
     }
   });
 
+  const optimisticQueueItems = new Map();
+
   function renderPendingQueueStrip() {
     if (!pendingQueueStrip) return;
     const steers = (pendingQueueState?.steers || []).filter((x) => !currentConvId || x.conversationId === currentConvId);
     const queued = (pendingQueueState?.queued || []).filter((x) => !currentConvId || x.conversationId === currentConvId);
+    const confirmedKeys = new Set(
+      [
+        ...steers.map((x) => `steer:${x.conversationId || ""}:${String(x.text || "")}`),
+        ...queued.map((x) => `queue:${x.conversationId || ""}:${String(x.text || "")}`),
+      ]
+    );
+    const optForHere = [];
+    for (const opt of optimisticQueueItems.values()) {
+      if (currentConvId && opt.conversationId && opt.conversationId !== currentConvId) continue;
+      const matchKey = `${opt.mode === "queue" ? "queue" : "steer"}:${opt.conversationId || ""}:${String(opt.text || "")}`;
+      if (confirmedKeys.has(matchKey)) continue;
+      optForHere.push(opt);
+    }
     const all = [
       ...steers.map((x) => ({ ...x, mode: "steer" })),
+      ...optForHere.filter((x) => x.mode !== "queue"),
       ...queued.map((x) => ({ ...x, mode: "queue" })),
+      ...optForHere.filter((x) => x.mode === "queue"),
     ];
     if (all.length === 0) {
       pendingQueueStrip.hidden = true;
@@ -6917,9 +7039,24 @@
       .map((item) => {
         const attNote = item.attachmentCount > 0 ? ` [${item.attachmentCount} file${item.attachmentCount > 1 ? "s" : ""}]` : "";
         const label = (item.text || "(attachment)") + attNote;
+        const badgeLabel = item.mode === "interrupt" ? "Interrupt" : item.mode === "steer" ? "Steer" : "Queued";
+        const badgeCls = item.mode === "queue" ? "queue" : "steer";
+        if (item.optimisticSending) {
+          return `
+            <div class="pending-queue-item is-sending" data-q-id="${escapeHtml(item.id)}">
+              <span class="pending-queue-badge ${badgeCls}">${badgeLabel}</span>
+              <span class="pending-queue-text" title="${escapeHtml(label)}">${escapeHtml(label)}</span>
+              <span class="pending-queue-sending"><span class="spin-ring xs"></span>Sending…</span>
+            </div>
+          `;
+        }
+        const hintTitle =
+          item.mode === "steer"
+            ? "Injects automatically on the next tool step or turn boundary — click Run now to interrupt immediately"
+            : "Queued to run automatically after the current run finishes";
         return `
-          <div class="pending-queue-item" data-q-id="${escapeHtml(item.id)}">
-            <span class="pending-queue-badge ${item.mode === "steer" ? "steer" : "queue"}">${item.mode === "steer" ? "Steer" : "Queued"}</span>
+          <div class="pending-queue-item" data-q-id="${escapeHtml(item.id)}" title="${escapeHtml(hintTitle)}">
+            <span class="pending-queue-badge ${badgeCls}">${badgeLabel}</span>
             <span class="pending-queue-text" title="${escapeHtml(label)}">${escapeHtml(label)}</span>
             <button type="button" class="pending-queue-now" data-interrupt-queue="${escapeHtml(item.id)}" title="Stop current generation immediately and send this now">Run now</button>
             <button type="button" class="pending-queue-edit" data-edit-queue="${escapeHtml(item.id)}" title="Pull back into input to edit">Edit</button>
@@ -6982,6 +7119,8 @@
             .join("\n\n")
         : "";
     const text = quotePrefix ? (rawUserText ? `${quotePrefix}\n\n${rawUserText}` : quotePrefix) : rawUserText;
+    const savedQuotes = pendingQuotes.map((q) => ({ ...q }));
+    const savedAttachments = pendingAttachments.map((a) => ({ ...a }));
     const attachmentsToSend = pendingAttachments.map(({ name, mimeType, size, dataUrl }) => ({
       name,
       mimeType,
@@ -6997,6 +7136,8 @@
     }
 
     closeComposerPopover();
+    let optimisticQueueId = null;
+    let clearedComposer = false;
     try {
       if (!currentConvId) {
         await createNewConversation(false);
@@ -7008,6 +7149,7 @@
       renderQuoteStrip();
       pendingAttachments = [];
       renderAttachmentStrip();
+      clearedComposer = true;
       lockScrollToBottom(2400);
 
       let optimisticMsgId = null;
@@ -7035,6 +7177,19 @@
           },
         });
         renderMessages();
+      } else if (sendMode !== "normal" && currentConvId) {
+        // Instant 0ms visual feedback in #pendingQueueStrip so Steer / Queue never disappears into a multi-second void!
+        optimisticQueueId = `optq-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        optimisticQueueItems.set(optimisticQueueId, {
+          id: optimisticQueueId,
+          conversationId: currentConvId,
+          text,
+          mode: sendMode,
+          attachmentCount: attachmentsToSend.length,
+          createdAt: Date.now(),
+          optimisticSending: true,
+        });
+        renderPendingQueueStrip();
       }
 
       const res = await api(`/api/conversations/${encodeURIComponent(currentConvId)}/send`, {
@@ -7045,6 +7200,9 @@
           ...(sendMode !== "normal" ? { mode: sendMode } : {}),
         }),
       });
+      if (optimisticQueueId) {
+        optimisticQueueItems.delete(optimisticQueueId);
+      }
       if (optimisticMsgId && (res?.enqueued || res?.interrupted)) {
         const optIdx = currentMessages.findIndex((x) => x.id === optimisticMsgId);
         if (optIdx >= 0) {
@@ -7058,20 +7216,39 @@
         if (res.queue) pendingQueueState = res.queue;
         showToast(
           res.mode === "steer"
-            ? "Steered — will inject right after current tool step"
+            ? "Steered — will inject on next tool step (or click Run now)"
             : res.queuedBehindOtherConv
             ? "Queued behind another active session — will run automatically when it finishes"
             : "Queued — will run automatically when current turn finishes",
           2800
         );
       }
+      renderPendingQueueStrip();
       renderStudioChromeAndSettings();
     } catch (err) {
+      if (optimisticQueueId) {
+        optimisticQueueItems.delete(optimisticQueueId);
+        renderPendingQueueStrip();
+      }
       if (currentMessages.some((x) => x.meta?.optimistic)) {
         currentMessages = currentMessages.filter((x) => !x.meta?.optimistic);
         renderMessages();
       }
-      showToast(err.message || "Failed to send prompt", 3200);
+      if (clearedComposer) {
+        if (rawUserText) {
+          const curDraft = getPromptText().trim();
+          setPromptText(curDraft ? `${rawUserText}\n${curDraft}` : rawUserText);
+        }
+        if (savedQuotes.length > 0) {
+          pendingQuotes = [...savedQuotes, ...pendingQuotes];
+          renderQuoteStrip();
+        }
+        if (savedAttachments.length > 0) {
+          pendingAttachments = [...savedAttachments, ...pendingAttachments];
+          renderAttachmentStrip();
+        }
+      }
+      showToast(err.message || "Failed to send — restored your draft", 3400);
     }
   }
 
@@ -8631,6 +8808,8 @@
             targetRun.phase = msg.phase || "streaming";
             targetRun.round = msg.round || targetRun.round || 1;
             targetRun.reconnecting = false;
+            if (msg.nativeStep !== undefined) targetRun.nativeStep = msg.nativeStep || "";
+            if (typeof msg.nativeStepCount === "number") targetRun.nativeStepCount = msg.nativeStepCount;
             if (typeof msg.lastActivityAt === "number" && msg.lastActivityAt > 0) {
               targetRun.lastActivityAt = msg.lastActivityAt;
             } else {
@@ -8657,6 +8836,9 @@
               phase: msg.phase || "streaming",
               text: msg.text || "",
               thought: msg.thought || "",
+              nativeStep: msg.nativeStep || targetRun?.nativeStep || "",
+              nativeStepCount:
+                typeof msg.nativeStepCount === "number" ? msg.nativeStepCount : targetRun?.nativeStepCount || 0,
             };
             if (statusAlertBanner.classList.contains("is-stalled")) renderAlertBanner();
             scheduleLiveStreamPatch();
