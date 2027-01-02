@@ -2584,6 +2584,24 @@ export class BridgeOrchestrator {
         run.phase = msg.phase || "streaming";
       }
       run.reconnecting = false;
+      // Persist the concrete AI Studio /apps/<id> or /prompts/<id> URL IMMEDIATELY on the first stream event!
+      // Otherwise, if Turn 1 is cancelled/stopped/stalled before turn_complete, conv.aistudio_url stays ""
+      // and the next "Continue" message opens a brand-new blank Build app and loses Turn 1 + all pulled files.
+      if (msg.url && isConcreteAiStudioSessionUrl(msg.url) && pending.conversationId) {
+        const convNow = this.db.getConversation?.(pending.conversationId);
+        if (convNow && !isConcreteAiStudioSessionUrl(convNow.aistudio_url)) {
+          const earlyPatch = { aistudio_url: msg.url };
+          if (run.pendingToolsInjected) {
+            earlyPatch.tools_injected = true;
+            earlyPatch.tools_signature = run.pendingToolsSignature || "";
+            run.pendingToolsInjected = false;
+          }
+          const updatedEarly = this.db.updateConversation(pending.conversationId, earlyPatch);
+          if (updatedEarly) {
+            this.broadcastToClients({ type: "conversation_updated", conversation: updatedEarly });
+          }
+        }
+      }
     }
     const effectivePhase =
       run?.phase === "compacting" || run?.phase === "synthesizing"
@@ -4346,6 +4364,8 @@ export class BridgeOrchestrator {
         } else {
           const attsToSend = nextRoundAttachments;
           nextRoundAttachments = [];
+          run.pendingToolsInjected = Boolean(markToolsInjectedAfterRound1);
+          run.pendingToolsSignature = currentSig || "";
           turnRes = await this._dispatchPromptWithAutoHeal({
             conversationId,
             conv,
