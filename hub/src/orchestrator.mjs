@@ -1767,6 +1767,7 @@ export class BridgeOrchestrator {
     if (run) {
       run.sandboxSteps = (run.sandboxSteps || 0) + 1;
       run.lastStreamAt = Date.now();
+      run.lastContentChangeAt = run.lastStreamAt;
     }
     const callId = providedCallId || `sb-${crypto.randomBytes(4).toString("hex")}`;
     if (!skipRunningBroadcast) {
@@ -1875,6 +1876,7 @@ export class BridgeOrchestrator {
     if (targetConvId) {
       if (run) {
         run.lastStreamAt = Date.now();
+        run.lastContentChangeAt = run.lastStreamAt;
         if (!Array.isArray(run.activeTools)) run.activeTools = [];
         run.activeTools = [...run.activeTools.filter((t) => t && t.id !== callId), toolEntry];
       }
@@ -1973,6 +1975,7 @@ export class BridgeOrchestrator {
     } finally {
       if (run && Array.isArray(run.activeTools)) {
         run.activeTools = run.activeTools.filter((t) => t && t.id !== callId);
+        run.lastContentChangeAt = Date.now();
       }
     }
   }
@@ -2287,6 +2290,7 @@ export class BridgeOrchestrator {
       phase: run.phase || "thinking",
       activeTools: Array.isArray(run.activeTools) ? run.activeTools : [],
       startedAt: run.startedAt,
+      lastActivityAt: run.lastContentChangeAt || run.lastStreamAt || run.startedAt,
       reconnecting: Boolean(run.reconnecting),
       steerCount: this.pendingSteers.filter((s) => s.conversationId === run.conversationId).length,
       queueCount: this.pendingQueue.filter((q) => q.conversationId === run.conversationId).length,
@@ -2562,8 +2566,20 @@ export class BridgeOrchestrator {
       }
     }
     const run = this._getRunByRequestId(msg.requestId) || this._getRun(pending.conversationId);
+    const nextTextLen = String(msg.fullText || "").length;
+    const nextThoughtLen = String(msg.thoughtText || "").length;
     if (run && run.requestId === msg.requestId) {
-      run.lastStreamAt = Date.now();
+      const nowTs = Date.now();
+      run.lastStreamAt = nowTs;
+      if (
+        run.lastStreamTextLen !== nextTextLen ||
+        run.lastThoughtTextLen !== nextThoughtLen ||
+        !run.lastContentChangeAt
+      ) {
+        run.lastStreamTextLen = nextTextLen;
+        run.lastThoughtTextLen = nextThoughtLen;
+        run.lastContentChangeAt = nowTs;
+      }
       if (run.phase !== "compacting" && run.phase !== "synthesizing") {
         run.phase = msg.phase || "streaming";
       }
@@ -2581,6 +2597,7 @@ export class BridgeOrchestrator {
       phase: effectivePhase,
       text: msg.fullText || "",
       thought: msg.thoughtText || "",
+      lastActivityAt: run?.lastContentChangeAt || run?.startedAt || Date.now(),
       tokenCount: typeof msg.tokenCount === "number" ? msg.tokenCount : undefined,
       tokenText: msg.tokenText || "",
     });

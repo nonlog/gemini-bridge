@@ -2643,6 +2643,20 @@
     );
   });
 
+  const STREAM_STALL_WARN_MS = 8 * 60 * 1000;
+  let stopAndResumeInFlight = false;
+
+  function getActiveRunStallMs() {
+    if (!activeRun || activeRun.reconnecting) return 0;
+    if (activeRun.phase === "compacting" || activeRun.phase === "tool") return 0;
+    if (runningTools.length > 0 || (Array.isArray(activeRun.activeTools) && activeRun.activeTools.length > 0)) {
+      return 0;
+    }
+    const lastTs = Number(activeRun.lastActivityAt || activeRun.startedAt || 0);
+    if (!lastTs) return 0;
+    return Math.max(0, Date.now() - lastTs);
+  }
+
   function renderAlertBanner() {
     const ext = extensionState || {};
 
@@ -2650,6 +2664,23 @@
       statusAlertBanner.className = "status-alert-banner tone-warn";
       statusAlertBanner.hidden = false;
       statusAlertBanner.innerHTML = `<span class="alert-inline-row">${WIFI_OFF_SVG}<span class="alert-inline-text">Reconnecting (120s grace active)…</span></span>`;
+      return;
+    }
+
+    const stallMs = getActiveRunStallMs();
+    if (stallMs >= STREAM_STALL_WARN_MS) {
+      const mins = Math.max(1, Math.floor(stallMs / 60000));
+      statusAlertBanner.className = "status-alert-banner tone-warn is-stalled";
+      statusAlertBanner.hidden = false;
+      statusAlertBanner.innerHTML = `
+        <span class="alert-inline-row" title="No new thought, prose, or tool activity for ${mins}m — AI Studio stream may be hung">
+          ${WARN_SVG}
+          <span class="alert-inline-text">Stream stalled (${mins}m idle)</span>
+          <button type="button" class="alert-action-btn" data-alert-action="stop-and-resume" ${
+            stopAndResumeInFlight ? "disabled" : ""
+          }>${stopAndResumeInFlight ? "Resuming…" : "Stop & Resume"}</button>
+        </span>
+      `;
       return;
     }
 
@@ -2680,12 +2711,47 @@
   statusAlertBanner.addEventListener("click", async (ev) => {
     const btn = ev.target instanceof Element ? ev.target.closest("[data-alert-action]") : null;
     if (!btn) return;
-    if (btn.getAttribute("data-alert-action") === "disable-temp-chat") {
+    const action = btn.getAttribute("data-alert-action");
+    if (action === "disable-temp-chat") {
       await invokeRemoteControl(
         "tempchat",
         { action: "disable_temporary_chat", provider: getActiveProvider() },
         "Turned off Temporary chat"
       );
+      return;
+    }
+    if (action === "stop-and-resume") {
+      if (stopAndResumeInFlight || !activeRun) return;
+      const convId = activeRun.conversationId || currentConvId;
+      if (!convId) return;
+      stopAndResumeInFlight = true;
+      renderAlertBanner();
+      try {
+        await api("/api/cancel", {
+          method: "POST",
+          body: JSON.stringify({ conversationId: convId }),
+        });
+        const waitStart = Date.now();
+        while (Date.now() - waitStart < 7000) {
+          syncActiveRunAlias();
+          if (!activeRun || activeRun.conversationId !== convId) break;
+          await new Promise((r) => setTimeout(r, 250));
+        }
+        await reconcileActiveConversationMessages();
+        syncActiveRunAlias();
+        if (!activeRun || activeRun.conversationId !== convId) {
+          setPromptText("Continue from where you left off.");
+          await sendCurrentPrompt();
+          showToast("Stopped stalled stream and resumed", 2600);
+        } else {
+          showToast("Stop requested — send Continue once idle", 2800);
+        }
+      } catch (err) {
+        showToast(err.message || "Failed to stop and resume", 3000);
+      } finally {
+        stopAndResumeInFlight = false;
+        renderAlertBanner();
+      }
     }
   });
 
@@ -5144,13 +5210,17 @@
   setInterval(() => {
     if (!activeRun) return;
     const tailEl = chatColumn.lastElementChild;
-    if (!tailEl) return;
-    const nodes = tailEl.querySelectorAll("[data-live-started-at]");
-    for (const el of nodes) {
-      const started = Number(el.getAttribute("data-live-started-at"));
-      if (started > 0) {
-        el.textContent = fmtWorkDuration(Date.now() - started);
+    if (tailEl) {
+      const nodes = tailEl.querySelectorAll("[data-live-started-at]");
+      for (const el of nodes) {
+        const started = Number(el.getAttribute("data-live-started-at"));
+        if (started > 0) {
+          el.textContent = fmtWorkDuration(Date.now() - started);
+        }
       }
+    }
+    if (getActiveRunStallMs() >= STREAM_STALL_WARN_MS || statusAlertBanner.classList.contains("is-stalled")) {
+      renderAlertBanner();
     }
   }, 1000);
 
@@ -8561,6 +8631,19 @@
             targetRun.phase = msg.phase || "streaming";
             targetRun.round = msg.round || targetRun.round || 1;
             targetRun.reconnecting = false;
+            if (typeof msg.lastActivityAt === "number" && msg.lastActivityAt > 0) {
+              targetRun.lastActivityAt = msg.lastActivityAt;
+            } else {
+              const prevLen = Number(targetRun._lastTextLen || 0);
+              const prevThLen = Number(targetRun._lastThoughtLen || 0);
+              const curLen = String(msg.text || "").length;
+              const curThLen = String(msg.thought || "").length;
+              if (curLen !== prevLen || curThLen !== prevThLen) {
+                targetRun._lastTextLen = curLen;
+                targetRun._lastThoughtLen = curThLen;
+                targetRun.lastActivityAt = Date.now();
+              }
+            }
           }
           syncActiveRunAlias();
           if (typeof msg.tokenCount === "number" && msg.tokenCount > 0) {
@@ -8575,6 +8658,7 @@
               text: msg.text || "",
               thought: msg.thought || "",
             };
+            if (statusAlertBanner.classList.contains("is-stalled")) renderAlertBanner();
             scheduleLiveStreamPatch();
           }
           return;
@@ -8585,6 +8669,7 @@
           if (targetRun) {
             targetRun.phase = "tool";
             targetRun.round = msg.round || targetRun.round;
+            targetRun.lastActivityAt = Date.now();
           }
           syncActiveRunAlias();
           if (msg.conversationId === currentConvId) {
@@ -8600,6 +8685,7 @@
               streamPreview = null;
               runningTools = incomingCalls;
             }
+            if (statusAlertBanner.classList.contains("is-stalled")) renderAlertBanner();
             patchLiveTurnDom();
           }
           return;
